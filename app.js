@@ -1657,10 +1657,12 @@ function buildCardInnerHtml(item) {
 }
 
 function preloadUpcomingPosters() {
-  state.deck.slice(0, 4).forEach(it => {
+  state.deck.slice(0, 5).forEach(it => {
     if (it && it.poster_path) {
       const img = new Image();
+      img.decoding = "async";
       img.src = posterUrl(it.poster_path);
+      if (img.decode) img.decode().catch(() => {});
     }
   });
 }
@@ -1694,17 +1696,45 @@ function renderDeck() {
 
 function attachSwipeHandlers(card, item) {
   let startX = 0, startY = 0, dx = 0, dy = 0, dragging = false;
+  let rafId = null;
+  let activeStamp = null;
+
   const stampLike = card.querySelector(".stamp-like");
   const stampNope = card.querySelector(".stamp-nope");
   const stampWatched = card.querySelector(".stamp-watched");
   const stampHide = card.querySelector(".stamp-hide");
 
-  const resetStamps = () => {
-    stampLike.style.opacity = 0;
-    stampNope.style.opacity = 0;
-    stampWatched.style.opacity = 0;
-    stampHide.style.opacity = 0;
+  const clearStamps = () => {
+    if (activeStamp) { activeStamp.style.opacity = "0"; activeStamp = null; }
   };
+
+  const applyFrame = () => {
+    rafId = null;
+    if (!dragging) return;
+    const rot = dx * 0.055;
+    card.style.transform = `translate3d(${dx}px, ${dy}px, 0) rotate(${rot}deg)`;
+
+    let nextStamp = null, op = 0;
+    if (Math.abs(dx) >= Math.abs(dy)) {
+      if (dx > 18) { nextStamp = stampLike; op = Math.min(1, dx / 95); }
+      else if (dx < -18) { nextStamp = stampNope; op = Math.min(1, -dx / 95); }
+    } else {
+      if (dy < -18) { nextStamp = stampWatched; op = Math.min(1, -dy / 95); }
+      else if (dy > 18) { nextStamp = stampHide; op = Math.min(1, dy / 95); }
+    }
+
+    if (activeStamp && activeStamp !== nextStamp) {
+      activeStamp.style.opacity = "0";
+    }
+    if (nextStamp) {
+      nextStamp.style.opacity = op.toFixed(2);
+      activeStamp = nextStamp;
+    } else {
+      activeStamp = null;
+    }
+  };
+
+  card.addEventListener("dragstart", (e) => e.preventDefault());
 
   card.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
@@ -1713,41 +1743,32 @@ function attachSwipeHandlers(card, item) {
     startY = e.clientY;
     dx = 0; dy = 0;
     card.classList.add("dragging");
-    card.setPointerCapture(e.pointerId);
+    try { card.setPointerCapture(e.pointerId); } catch {}
   });
 
   card.addEventListener("pointermove", (e) => {
     if (!dragging) return;
     dx = e.clientX - startX;
     dy = e.clientY - startY;
-    const rot = dx * 0.055;
-    card.style.transform = `translate3d(${dx}px, ${dy}px, 0) rotate(${rot}deg)`;
-
-    resetStamps();
-    if (Math.abs(dx) >= Math.abs(dy)) {
-      if (dx > 18) stampLike.style.opacity = Math.min(1, dx / 95);
-      else if (dx < -18) stampNope.style.opacity = Math.min(1, -dx / 95);
-    } else {
-      if (dy < -18) stampWatched.style.opacity = Math.min(1, -dy / 95);
-      else if (dy > 18) stampHide.style.opacity = Math.min(1, dy / 95);
-    }
+    if (!rafId) rafId = requestAnimationFrame(applyFrame);
   });
 
-  const endDrag = () => {
+  const endDrag = (e) => {
     if (!dragging) return;
     dragging = false;
+    if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+    try { if (e && e.pointerId !== undefined) card.releasePointerCapture(e.pointerId); } catch {}
     card.classList.remove("dragging");
 
     const dist = Math.hypot(dx, dy);
     if (dist < 10) {
-      // לחיצה רגילה -> פתיחת בועת הפרטים
       card.style.transform = "";
-      resetStamps();
+      clearStamps();
       openDetailModal(item);
       return;
     }
 
-    const threshold = 90;
+    const threshold = 85;
     if (Math.abs(dx) >= Math.abs(dy)) {
       if (dx > threshold) return commitSwipe("like", card, item);
       if (dx < -threshold) return commitSwipe("nope", card, item);
@@ -1756,9 +1777,9 @@ function attachSwipeHandlers(card, item) {
       if (dy > threshold) return commitSwipe("hide", card, item);
     }
 
-    // חזרה למרכז
+    // חזרה חלקה למרכז
     card.style.transform = "";
-    resetStamps();
+    clearStamps();
   };
 
   card.addEventListener("pointerup", endDrag);
