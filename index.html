@@ -39,6 +39,7 @@
       </div>
     </div>
     <div class="header-actions">
+      <button id="btnQuickTonight" class="icon-btn" title="מה לראות הערב?">🎲</button>
       <button id="btnInstallPwa" class="icon-btn hidden" title="התקן אפליקציה">📲</button>
       <button id="btnQuickNotif" class="icon-btn" title="בדיקת התראות פרקים">🔔</button>
       <button id="btnHeaderAccount" class="avatar-btn" title="חשבון והגדרות">
@@ -97,15 +98,19 @@
       <div class="swipe-hints" data-i18n="swipeHints">ימינה: LIKE • שמאלה: NOPE • למעלה: WATCHED • למטה: HIDE • לחיצה: פרטים מלאים וטריילר</div>
     </section>
 
-    <!-- דף 2: הבחירות שלי לפי קטגוריות (עם עריכה מלאה) -->
+    <!-- דף 2: הבחירות שלי לפי קטגוריות (עם עריכה מלאה + בורר "מה לראות הערב") -->
     <section id="view-library" class="view">
       <div class="section-header">
-        <h2 data-i18n="navLibrary">הרשימות שלי</h2>
+        <div class="header-title-row">
+          <h2 data-i18n="navLibrary">הרשימות שלי</h2>
+          <button id="btnOpenTonightPicker" class="btn btn-sm btn-accent">🎲 <span data-i18n="tonightBtn">מה לראות הערב?</span></button>
+        </div>
         <div class="library-tools">
           <input id="librarySearchInput" type="search" class="input-glass" placeholder="חפש ברשימות, הערות או קישורים..." data-i18n-placeholder="searchLibraryPlaceholder" />
           <select id="librarySortSelect" class="input-glass">
             <option value="updated" data-i18n="sortNewest">עודכן לאחרונה</option>
-            <option value="rating" data-i18n="sortRating">דירוג גבוה</option>
+            <option value="myrating" data-i18n="sortMyRating">הדירוג שלי</option>
+            <option value="rating" data-i18n="sortRating">ציון הבמאי / דירוג</option>
             <option value="title" data-i18n="sortTitle">לפי שם</option>
             <option value="year" data-i18n="sortYear">שנת יציאה</option>
           </select>
@@ -123,15 +128,36 @@
       <div id="libraryGrid" class="media-grid"></div>
     </section>
 
-    <!-- דף 3: מנוע המלצות חכם -->
+    <!-- דף 3: מנוע המלצות חכם + עוזר AI חופשי (Gemini) -->
     <section id="view-recs" class="view">
       <div class="section-header">
         <div>
           <h2 data-i18n="navRecs">מנוע המלצות חכם</h2>
-          <p class="section-sub" data-i18n="recsSubtitle">מותאם אוטומטית על בסיס הז'אנרים והתכנים שסימנת כ-LIKE ו-WATCHED</p>
+          <p class="section-sub" data-i18n="recsSubtitle">מותאם אוטומטית על בסיס הטעם, הדירוגים האישיים והתכנים שלך</p>
         </div>
         <button id="btnRefreshRecs" class="btn btn-glass">🔄 <span data-i18n="refresh">רענן המלצות</span></button>
       </div>
+
+      <!-- תיבת בקשה חופשית ל-AI -->
+      <div class="glass panel-box ai-ask-box">
+        <div class="label-with-link">
+          <h3 data-i18n="aiRecsTitle">🧠 שאל את עוזר הקולנוע החכם (Gemini AI)</h3>
+          <span class="badge badge-match" data-i18n="aiTag">מותאם אישית</span>
+        </div>
+        <form id="aiAskForm" class="ai-ask-row">
+          <input id="aiAskInput" type="text" class="input-glass" placeholder="למשל: 5 מיני-סדרות מתח חכמות שאפשר לסיים בסופ״ש, או סרט בסגנון Inception..." data-i18n-placeholder="aiPromptPlaceholder" />
+          <button type="submit" id="btnAiAskSubmit" class="btn btn-primary">✨ <span data-i18n="askAiBtn">המלץ לי</span></button>
+        </form>
+        <div class="ai-chips">
+          <button type="button" class="chip-btn" data-ai-preset="5 מיני-סדרות מתח חכמות וממכרות שאפשר לסיים בסופ״ש">⚡ מיני-סדרות מתח</button>
+          <button type="button" class="chip-btn" data-ai-preset="סרטי מדע בדיוני ומתח פסיכולוגי מפתיעים שהם לא מיינסטרים">🛸 פניני מד״ב נסתרות</button>
+          <button type="button" class="chip-btn" data-ai-preset="סרטי אקשן או קומדיה קלילים ומעולים לערב רגוע עד שעתיים">🍿 קליל לערב (עד שעתיים)</button>
+          <button type="button" class="chip-btn" data-ai-preset="אנימה בוגרת עם עלילה גאונית ופיתולים מפתיעים">🎌 אנימה גאונית</button>
+        </div>
+        <div id="aiRecsStatus" class="small-status"></div>
+        <div id="aiRecsResults" class="media-grid"></div>
+      </div>
+
       <div id="recsTasteSummary" class="taste-summary glass"></div>
       <div id="recsSections" class="recs-sections"></div>
     </section>
@@ -255,7 +281,7 @@
         <!-- התראות פרקים חדשים -->
         <div class="glass panel-box">
           <h3 data-i18n="notificationsTitle">🔔 התראות פרקים חדשים</h3>
-          <p class="muted-text" data-i18n="notificationsDesc">קבל התראה לטלפון/דפדפן ברגע שיוצא פרק חדש בסדרות שסימנת כ-LIKE או WATCHED.</p>
+          <p class="muted-text" data-i18n="notificationsDesc">קבל התראה לטלפון/דפדפן ברגע שיוצא פרק חדש בסדרות שסימנת כ-LIKE או WATCHED (משולב עם TVMaze לזמני שידור מדויקים).</p>
           <div class="btn-row">
             <button id="btnEnableNotifs" class="btn btn-accent">🔔 <span data-i18n="enableNotifications">הפעל התראות</span></button>
             <button id="btnTestNotif" class="btn btn-glass">🧪 <span data-i18n="testNotification">בדוק התראה עכשיו</span></button>
@@ -263,10 +289,16 @@
           <div id="notifStatusLabel" class="small-status"></div>
         </div>
 
-       <!-- מפתחות API -->
+        <!-- מקורות חינמיים אוטומטיים -->
+        <div class="glass panel-box">
+          <h3>⚡ מקורות חכמים פעילים אוטומטית (ללא צורך במפתח)</h3>
+          <p class="muted-text">• <strong>TVMaze API</strong> — תאריך ושעת שידור מדויקים לפרק הבא בסדרות רצות.<br>• <strong>Jikan / MyAnimeList API</strong> — דירוג MAL אמיתי אוטומטי לכל תוכן אנימה.<br>• <strong>ציון הבמאי המשוקלל</strong> — שקלול אוטומטי של כל אתרי הדירוג הפעילים.</p>
+        </div>
+
+        <!-- מפתחות API -->
         <div class="glass panel-box full-span">
           <h3 data-i18n="apiKeysTitle">🔑 מפתחות API והגדרות (נשמרים ומסונכרנים בחשבון הענן שלך)</h3>
-          <p class="muted-text" data-i18n="apiKeysDesc">כל המפתחות, ההגדרות וההיסטוריה נשמרים בצורה מאובטחת ומבודדת בחשבון ה-Google שלך בענן ומסתנכרנים אוטומטית לכל המכשירים.</p>
+          <p class="muted-text" data-i18n="apiKeysDesc">כל המפתחות, ההגדרות וההיסטוריה נשמרים בצורה מאובטחת ומבודדת בחשבון ה-Google שלך ומסתנכרנים אוטומטית בין כל המכשירים.</p>
 
           <div class="api-fields-grid">
             <div class="form-group">
@@ -276,21 +308,38 @@
               </div>
               <input id="inputTmdbKey" type="password" class="input-glass" placeholder="הדבק כאן את ה-API Key (v3 auth) מ-TMDB..." />
             </div>
+
             <div class="form-group">
               <div class="label-with-link">
-                <label for="inputOmdbKey">OMDb API Key (אופציונלי — דירוגי IMDb, RT ו-Metacritic)</label>
+                <label for="inputMdblistKey">MDBList API Key (מומלץ! IMDb, RT מבקרים+קהל, Letterboxd, Metacritic, Trakt)</label>
+                <a href="https://mdblist.com/preferences/" target="_blank" rel="noopener noreferrer" class="api-direct-link">🏆 השג מפתח MDBList ↗</a>
+              </div>
+              <input id="inputMdblistKey" type="password" class="input-glass" placeholder="הדבק כאן מפתח MDBList חינמי..." />
+            </div>
+
+            <div class="form-group">
+              <div class="label-with-link">
+                <label for="inputOmdbKey">OMDb API Key (אופציונלי — גיבוי ל-IMDb, RT ו-Metacritic)</label>
                 <a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener noreferrer" class="api-direct-link">🔗 השג מפתח OMDb ↗</a>
               </div>
               <input id="inputOmdbKey" type="password" class="input-glass" placeholder="הדבק כאן מפתח OMDb..." />
+            </div>
+
+            <div class="form-group">
+              <div class="label-with-link">
+                <label for="inputGeminiKey">Google Gemini API Key (לעוזר AI, המלצות חופשיות ורענון זיכרון ללא ספוילרים)</label>
+                <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer" class="api-direct-link">🧠 השג מפתח Gemini ↗</a>
+              </div>
+              <input id="inputGeminiKey" type="password" class="input-glass" placeholder="הדבק כאן מפתח Gemini (AIza...)..." />
             </div>
           </div>
 
           <div class="form-group">
             <div class="label-with-link">
-              <label for="inputFirebaseJson" data-i18n="firebaseConfigLabel">הגדרות Firebase Config (ניתן להדביק ישירות את הקוד מ-Firebase Console או JSON)</label>
+              <label for="inputFirebaseJson" data-i18n="firebaseConfigLabel">הגדרות Firebase Config (אופציונלי — כבר מוטמע מוכן ב-app.js)</label>
               <a href="https://console.firebase.google.com/" target="_blank" rel="noopener noreferrer" class="api-direct-link">☁️ פתח Firebase Console ↗</a>
             </div>
-            <textarea id="inputFirebaseJson" rows="5" class="input-glass code-input" placeholder='הדבק ישירות את const firebaseConfig = { apiKey: "...", authDomain: "...", projectId: "...", ... }; מ-Firebase'></textarea>
+            <textarea id="inputFirebaseJson" rows="4" class="input-glass code-input" placeholder='הדבק רק אם ברצונך להחליף פרויקט Firebase...'></textarea>
           </div>
 
           <div class="btn-row">
@@ -364,6 +413,46 @@
         <button id="btnDownloadShareCard" class="btn btn-accent">⬇️ <span data-i18n="downloadPng">הורד כתמונה</span></button>
         <button id="btnCopyShareText" class="btn btn-glass">📋 <span data-i18n="copyText">העתק טקסט וקישורים</span></button>
       </div>
+    </div>
+  </div>
+
+  <!-- בועת "מה לראות הערב?" (Tonight Picker) -->
+  <div id="tonightModalOverlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div class="modal-bubble tonight-bubble glass">
+      <button id="btnCloseTonightModal" class="modal-close-btn" aria-label="סגור">✕</button>
+      <h3 data-i18n="tonightTitle">🎲 מה לראות הערב?</h3>
+      <p class="muted-text" data-i18n="tonightDesc">בחר כמה זמן פנוי יש לך ומה בא לך — והאפליקציה תבחר עבורך את ההתאמה הכי טובה.</p>
+      <div class="tonight-filters">
+        <select id="tonightSource" class="input-glass">
+          <option value="like">💚 מרשימת ה-LIKE שלי</option>
+          <option value="discover">✨ הפתעה חדשה מהמאגר (TMDB)</option>
+        </select>
+        <select id="tonightType" class="input-glass">
+          <option value="all">🎬 הכל (סרט או סדרה)</option>
+          <option value="movie">🎞️ סרט בלבד</option>
+          <option value="tv">📺 סדרה בלבד</option>
+        </select>
+        <select id="tonightMaxTime" class="input-glass">
+          <option value="0">⏱️ בלי הגבלת זמן</option>
+          <option value="125">⏱️ עד שעתיים</option>
+          <option value="190">⏱️ עד 3 שעות</option>
+          <option value="600">⏱️ סדרה קצרה (עד 10 שעות)</option>
+        </select>
+        <select id="tonightGenre" class="input-glass">
+          <option value="">🎭 כל ז'אנר / מצב רוח</option>
+          <option value="28">אקשן / Action</option>
+          <option value="35">קומדיה / Comedy</option>
+          <option value="18">דרמה / Drama</option>
+          <option value="53">מתח / Thriller</option>
+          <option value="878">מדע בדיוני / Sci-Fi</option>
+          <option value="80">פשע / Crime</option>
+          <option value="9648">מסתורין / Mystery</option>
+          <option value="16">אנימציה / Animation</option>
+          <option value="27">אימה / Horror</option>
+        </select>
+      </div>
+      <button id="btnSpinTonight" class="btn btn-accent btn-lg full-width">🎲 הגרל לי בחירה להערב!</button>
+      <div id="tonightResultBox" class="tonight-result hidden"></div>
     </div>
   </div>
 
