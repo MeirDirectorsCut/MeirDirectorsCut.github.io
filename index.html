@@ -270,18 +270,27 @@
 
           <div class="api-fields-grid">
             <div class="form-group">
-              <label for="inputTmdbKey">TMDB API Key (חינמי — נדרש לקטלוג אינסופי, טריילרים, שחקנים וסטרימינג)</label>
-              <input id="inputTmdbKey" type="password" class="input-glass" placeholder="הדבק מפתח TMDB API Key (v3)..." />
+              <div class="label-with-link">
+                <label for="inputTmdbKey">TMDB API Key (חינמי — חובה לפיד אינסופי, טריילרים וסטרימינג)</label>
+                <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener noreferrer" class="api-direct-link">🔗 השג מפתח TMDB ↗</a>
+              </div>
+              <input id="inputTmdbKey" type="password" class="input-glass" placeholder="הדבק כאן את ה-API Key (v3 auth) מ-TMDB..." />
             </div>
             <div class="form-group">
-              <label for="inputOmdbKey">OMDb API Key (אופציונלי — לדירוגי IMDb, Rotten Tomatoes ו-Metacritic)</label>
-              <input id="inputOmdbKey" type="password" class="input-glass" placeholder="הדבק מפתח OMDb API Key..." />
+              <div class="label-with-link">
+                <label for="inputOmdbKey">OMDb API Key (אופציונלי — דירוגי IMDb, RT ו-Metacritic)</label>
+                <a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener noreferrer" class="api-direct-link">🔗 השג מפתח OMDb ↗</a>
+              </div>
+              <input id="inputOmdbKey" type="password" class="input-glass" placeholder="הדבק כאן מפתח OMDb..." />
             </div>
           </div>
 
           <div class="form-group">
-            <label for="inputFirebaseJson" data-i18n="firebaseConfigLabel">הגדרות Firebase Config (JSON — אופציונלי אם כבר הוטמע ב-app.js)</label>
-            <textarea id="inputFirebaseJson" rows="4" class="input-glass code-input" placeholder='{"apiKey":"...","authDomain":"...","projectId":"...","storageBucket":"...","messagingSenderId":"...","appId":"..."}'></textarea>
+            <div class="label-with-link">
+              <label for="inputFirebaseJson" data-i18n="firebaseConfigLabel">הגדרות Firebase Config (ניתן להדביק ישירות את הקוד מ-Firebase Console או JSON)</label>
+              <a href="https://console.firebase.google.com/" target="_blank" rel="noopener noreferrer" class="api-direct-link">☁️ פתח Firebase Console ↗</a>
+            </div>
+            <textarea id="inputFirebaseJson" rows="5" class="input-glass code-input" placeholder='הדבק ישירות את const firebaseConfig = { apiKey: "...", authDomain: "...", projectId: "...", ... }; מ-Firebase'></textarea>
           </div>
 
           <div class="btn-row">
