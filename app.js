@@ -1,6 +1,6 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
 import {
-  getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged
+  getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, signOut, onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
@@ -33,7 +33,8 @@ const STORAGE_KEYS = {
   LIBRARY: "mdc_library_v1",
   SETTINGS: "mdc_settings_v1",
   NOTIFIED_EPS: "mdc_notified_eps_v1",
-  LOCAL_BYPASS: "mdc_local_bypass_v1"
+  LOCAL_BYPASS: "mdc_local_bypass_v1",
+  FEED_MEMORY: "mdc_feed_memory_v1"
 };
 
 // =========================================================================
@@ -352,8 +353,10 @@ const state = {
   library: loadLocalLibrary(),
   deck: [],
   deckType: "all",
-  discoverPage: 1,
-  seenKeys: new Set(),
+  discoverPage: loadFeedMemory().discoverPage,
+  seenKeys: new Set(loadFeedMemory().seenKeys),
+  usedSeedKeys: new Set(loadFeedMemory().usedSeedKeys),
+  demoExhausted: false,
   swipeHistory: [],
   activeLibraryCat: "like",
   currentModalItem: null,
@@ -409,6 +412,27 @@ function loadLocalLibrary() {
 
 function saveLocalLibrary() {
   localStorage.setItem(STORAGE_KEYS.LIBRARY, JSON.stringify(state.library));
+}
+
+function loadFeedMemory() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STORAGE_KEYS.FEED_MEMORY) || "{}");
+    return {
+      discoverPage: Number(raw.discoverPage) >= 1 ? Number(raw.discoverPage) : 1,
+      seenKeys: Array.isArray(raw.seenKeys) ? raw.seenKeys : [],
+      usedSeedKeys: Array.isArray(raw.usedSeedKeys) ? raw.usedSeedKeys : []
+    };
+  } catch {
+    return { discoverPage: 1, seenKeys: [], usedSeedKeys: [] };
+  }
+}
+
+function saveFeedMemory() {
+  localStorage.setItem(STORAGE_KEYS.FEED_MEMORY, JSON.stringify({
+    discoverPage: state.discoverPage,
+    seenKeys: Array.from(state.seenKeys).slice(-2500),
+    usedSeedKeys: Array.from(state.usedSeedKeys).slice(-300)
+  }));
 }
 
 function formatDuration(totalMins) {
@@ -491,6 +515,27 @@ function getActiveFirebaseConfig() {
   return null;
 }
 
+function parseFirebaseConfigInput(rawText) {
+  const text = (rawText || "").trim();
+  if (!text) return null;
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start === -1 || end === -1 || end <= start) {
+    throw new Error("לא נמצא אובייקט הגדרות תקין בתוך הטקסט");
+  }
+  let objStr = text.slice(start, end + 1)
+    .replace(/\/\/.*$/gm, "")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(['"])?([a-zA-Z0-9_]+)\1\s*:/g, '"$2":')
+    .replace(/'([^']*)'/g, '"$1"')
+    .replace(/,\s*}/g, "}");
+  const parsed = JSON.parse(objStr);
+  if (!parsed.apiKey || !parsed.authDomain || !parsed.projectId) {
+    throw new Error("חסרים שדות חובה (apiKey, authDomain, projectId)");
+  }
+  return parsed;
+}
+
 function initFirebaseIfConfigured() {
   const cfg = getActiveFirebaseConfig();
   if (!cfg) {
@@ -503,6 +548,11 @@ function initFirebaseIfConfigured() {
       state.auth = getAuth(state.fbApp);
       state.db = initializeFirestore(state.fbApp, {
         localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+      });
+
+      getRedirectResult(state.auth).catch((err) => {
+        console.error("Google redirect login error:", err);
+        showToast(`שגיאה בהתחברות Google: ${err.code || err.message}`, "error");
       });
 
       onAuthStateChanged(state.auth, async (user) => {
@@ -665,20 +715,45 @@ async function pushLocalItemsToCloud(uid) {
 
 async function signInWithGoogle() {
   if (!getActiveFirebaseConfig()) {
-    showToast("יש להזין Firebase Config במסך 'חשבון' או בקובץ app.js תחילה", "error");
     switchView("account");
     document.getElementById("authGate").classList.add("hidden");
+    const fbBox = document.getElementById("inputFirebaseJson");
+    if (fbBox) {
+      fbBox.scrollIntoView({ behavior: "smooth", block: "center" });
+      fbBox.focus();
+      fbBox.classList.add("input-highlight");
+      setTimeout(() => fbBox.classList.remove("input-highlight"), 3500);
+    }
+    showToast("הדבק כאן את ה-Firebase Config מ-Firebase Console ולחץ 'שמור הגדרות'", "info");
     return;
   }
-  initFirebaseIfConfigured();
+
+  const ok = initFirebaseIfConfigured();
+  if (!ok || !state.auth) return;
+
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: "select_account" });
+
   try {
-    const provider = new GoogleAuthProvider();
     await signInWithPopup(state.auth, provider);
     localStorage.removeItem(STORAGE_KEYS.LOCAL_BYPASS);
     showToast("התחברת בהצלחה לחשבון גוגל!", "success");
   } catch (err) {
-    console.error(err);
-    showToast(`ההתחברות בוטלה או נכשלה: ${err.code || err.message}`, "error");
+    console.error("Google Sign-In error:", err);
+    if (err.code === "auth/popup-blocked" || err.code === "auth/operation-not-supported-in-this-environment") {
+      showToast("החלון הקופץ נחסם — מעביר להתחברות מלאה בדף...", "info");
+      await signInWithRedirect(state.auth, provider);
+      return;
+    }
+    if (err.code === "auth/unauthorized-domain") {
+      showToast(`הדומיין ${location.hostname} לא מאושר! הוסף אותו ב-Firebase -> Authentication -> Settings -> Authorized domains`, "error");
+    } else if (err.code === "auth/operation-not-allowed") {
+      showToast("התחברות Google לא מופעלת ב-Firebase! הפעל אותה ב-Authentication -> Sign-in method", "error");
+    } else if (err.code === "auth/invalid-api-key") {
+      showToast("מפתח ה-apiKey ב-Firebase Config שגוי — הדבק מחדש מ-Firebase Console", "error");
+    } else if (err.code !== "auth/popup-closed-by-user") {
+      showToast(`שגיאה בהתחברות: ${err.code || err.message}`, "error");
+    }
   }
 }
 
@@ -857,6 +932,7 @@ async function enrichMediaItem(raw) {
       notes: existing?.notes || "",
       links: existing?.links || [],
       watchedEpisodes: existing?.watchedEpisodes || {},
+      matchScore: raw.matchScore || null,
       createdAt: existing?.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       enriched: true
@@ -889,19 +965,110 @@ async function enrichMediaItem(raw) {
 }
 
 // =========================================================================
-// 🎯 חישוב פרופיל טעם אישי ומילוי חפיסת טינדר אינסופית
+// 🎯 מנוע למידת טעם חכם (חיובי + שלילי) ופיד טינדר אינסופי ללא חזרות
 // =========================================================================
-function getTopUserGenres() {
-  const counts = {};
+function buildTasteProfile() {
+  const genreScores = {};
+  const genreNames = {};
+  const positiveItems = [];
+  let likedYearSum = 0, likedYearCount = 0;
+  let likedRatingSum = 0, likedRatingCount = 0;
+
   Object.values(state.library).forEach(item => {
-    if (item.category === "like" || item.category === "watched") {
-      const weight = item.category === "like" ? 2 : 1.5;
-      (item.genres || []).forEach(g => {
-        counts[g.id] = { id: g.id, name: g.name, score: (counts[g.id]?.score || 0) + weight };
-      });
+    let weight = 0;
+    if (item.category === "like") weight = 3.0;
+    else if (item.category === "watched") {
+      const eps = Object.keys(item.watchedEpisodes || {}).length;
+      weight = eps >= 5 ? 3.2 : 2.2;
+    } else if (item.category === "nope") weight = -2.2;
+    else if (item.category === "hide") weight = -4.0;
+
+    if (weight > 0) {
+      positiveItems.push(item);
+      const yr = Number(item.release_year);
+      if (yr >= 1950 && yr <= 2030) { likedYearSum += yr; likedYearCount++; }
+      if (item.vote_average > 0) { likedRatingSum += Number(item.vote_average); likedRatingCount++; }
+    }
+
+    (item.genres || []).forEach(g => {
+      genreScores[g.id] = (genreScores[g.id] || 0) + weight;
+      genreNames[g.id] = g.name;
+    });
+  });
+
+  const allGenres = Object.entries(genreScores).map(([id, score]) => ({
+    id: Number(id),
+    name: genreNames[id] || "",
+    score
+  }));
+
+  const positiveGenres = allGenres.filter(g => g.score > 0).sort((a, b) => b.score - a.score);
+  const negativeGenres = allGenres.filter(g => g.score <= -3).sort((a, b) => a.score - b.score);
+
+  positiveItems.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
+
+  return {
+    genreScores,
+    positiveGenres,
+    negativeGenres,
+    positiveItems,
+    avgYear: likedYearCount ? Math.round(likedYearSum / likedYearCount) : null,
+    avgRating: likedRatingCount ? (likedRatingSum / likedRatingCount) : 7.0
+  };
+}
+
+function getTopUserGenres() {
+  return buildTasteProfile().positiveGenres;
+}
+
+function scoreCandidateForUser(raw, profile) {
+  let score = 0;
+  const gIds = raw.genre_ids || (raw.genres || []).map(g => g.id);
+
+  gIds.forEach(gid => {
+    const aff = profile.genreScores[gid] || 0;
+    score += aff * 2.4;
+  });
+
+  if (raw._fromSeed) score += 7.5;
+  const rating = Number(raw.vote_average) || 6.5;
+  score += (rating - 6.0) * 2.2;
+
+  const yr = Number((raw.release_date || raw.first_air_date || "").slice(0, 4));
+  if (profile.avgYear && yr) {
+    const diff = Math.abs(yr - profile.avgYear);
+    if (diff <= 6) score += 2.2;
+    else if (diff >= 25) score -= 1.5;
+  }
+
+  // תוספת אקראית עדינה לגילוי תכנים מפתיעים בלי להיתקע בבועה
+  score += Math.random() * 2.5;
+
+  const matchPct = Math.max(62, Math.min(99, Math.round(70 + score * 1.45)));
+  return { rawScore: score, matchScore: matchPct };
+}
+
+function renderDemoFinishedCard() {
+  const stack = document.getElementById("cardStack");
+  stack.innerHTML = `
+    <div class="glass" style="height:100%;border-radius:26px;padding:28px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:14px;">
+      <div style="font-size:3rem;">🎬✨</div>
+      <h3>סיימת את כל פריטי ההדגמה!</h3>
+      <p class="muted-text">כדי לפתוח פיד אינסופי אמיתי של מאות אלפי סרטים וסדרות מותאמים אישית לטעם שלך — הזן מפתח TMDB חינמי במסך "חשבון".</p>
+      <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener noreferrer" class="btn btn-accent">🔗 השג מפתח TMDB חינמי ↗</a>
+      <button id="btnGoEnterTmdb" class="btn btn-primary">⚙️ הדבק מפתח במסך חשבון</button>
+    </div>
+  `;
+  document.getElementById("btnGoEnterTmdb")?.addEventListener("click", () => {
+    switchView("account");
+    const inp = document.getElementById("inputTmdbKey");
+    if (inp) {
+      inp.scrollIntoView({ behavior: "smooth", block: "center" });
+      inp.focus();
+      inp.classList.add("input-highlight");
+      setTimeout(() => inp.classList.remove("input-highlight"), 3000);
     }
   });
-  return Object.values(counts).sort((a, b) => b.score - a.score);
 }
 
 async function refillDeckIfNeeded() {
@@ -914,72 +1081,129 @@ async function refillDeckIfNeeded() {
     document.getElementById("apiNoticeBanner").classList.toggle("hidden", Boolean(tmdbKey));
 
     if (!tmdbKey) {
-      // מצב דמו אינסופי — ממחזר כרטיסים שטרם הוחלקו או פותח סבב נוסף
-      const pool = STARTER_CATALOG.filter(x =>
-        (state.deckType === "all" || x.media_type === state.deckType) &&
-        !state.library[itemKey(x.media_type, x.id)] &&
-        !state.deck.some(d => d.id === x.id && d.media_type === x.media_type)
-      );
-      const source = pool.length > 0 ? pool : STARTER_CATALOG.filter(x => state.deckType === "all" || x.media_type === state.deckType);
-      source.forEach(item => state.deck.push({ ...item, key: itemKey(item.media_type, item.id), enriched: true }));
+      // מצב דמו — לעולם לא חוזר על פריטים שכבר הוחלקו
+      const inDeckKeys = new Set(state.deck.map(d => itemKey(d.media_type, d.id)));
+      const pool = STARTER_CATALOG.filter(x => {
+        const k = itemKey(x.media_type, x.id);
+        return (state.deckType === "all" || x.media_type === state.deckType) &&
+               !state.library[k] && !inDeckKeys.has(k);
+      });
+      if (pool.length === 0 && state.deck.length === 0) {
+        state.demoExhausted = true;
+        renderDemoFinishedCard();
+        return;
+      }
+      state.demoExhausted = false;
+      pool.forEach(item => state.deck.push({ ...item, key: itemKey(item.media_type, item.id), enriched: true }));
       renderDeck();
       return;
     }
 
-    const topGenres = getTopUserGenres();
-    const genreParam = topGenres.length > 0 ? topGenres.slice(0, 2).map(g => g.id).join("|") : "";
-    const page = state.discoverPage++;
+    state.demoExhausted = false;
+    const profile = buildTasteProfile();
+    const withoutGenres = profile.negativeGenres.slice(0, 3).map(g => g.id).join(",");
+    const inDeckKeys = new Set(state.deck.map(d => itemKey(d.media_type, d.id)));
+    const freshCandidates = [];
+    const batchSeen = new Set();
 
-    const requests = [];
-    if (state.deckType === "all" || state.deckType === "movie") {
-      requests.push(tmdbFetch("/discover/movie", {
-        sort_by: "popularity.desc",
-        "vote_count.gte": 120,
-        with_genres: page % 2 === 1 ? genreParam : "",
-        page
-      }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "movie" }))));
-    }
-    if (state.deckType === "all" || state.deckType === "tv") {
-      requests.push(tmdbFetch("/discover/tv", {
-        sort_by: "popularity.desc",
-        "vote_count.gte": 80,
-        with_genres: page % 2 === 1 ? genreParam : "",
-        page
-      }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "tv" }))));
-    }
+    const sortModes = ["popularity.desc", "vote_average.desc", "vote_count.desc"];
 
-    // הוספת המלצות ישירות מהפריט האהוב האחרון
-    const likedItems = Object.values(state.library).filter(i => i.category === "like" || i.category === "watched");
-    if (likedItems.length > 0) {
-      const seed = likedItems[page % likedItems.length];
-      if (state.deckType === "all" || state.deckType === seed.media_type) {
+    // לולאה חכמה שמדלגת אוטומטית על עמודים שכבר נצפו עד שנאספים לפחות 10 תכנים חדשים לגמרי
+    for (let attempt = 0; attempt < 6 && freshCandidates.length < 10; attempt++) {
+      const page = ((state.discoverPage - 1) % 350) + 1;
+      state.discoverPage++;
+
+      const sortBy = sortModes[(page + attempt) % sortModes.length];
+      // בוחר זוג ז'אנרים מתחלף מתוך הטעם החיובי של המשתמש
+      let genreParam = "";
+      if (profile.positiveGenres.length > 0 && attempt % 3 !== 2) {
+        const g1 = profile.positiveGenres[attempt % Math.min(profile.positiveGenres.length, 4)].id;
+        const g2 = profile.positiveGenres[(attempt + 1) % Math.min(profile.positiveGenres.length, 5)]?.id;
+        genreParam = g2 && g2 !== g1 ? `${g1}|${g2}` : String(g1);
+      }
+
+      const requests = [];
+      const minVotes = sortBy === "vote_average.desc" ? 300 : 80;
+
+      if (state.deckType === "all" || state.deckType === "movie") {
+        requests.push(
+          tmdbFetch("/discover/movie", {
+            sort_by: sortBy,
+            "vote_count.gte": minVotes,
+            "vote_average.gte": Math.max(5.5, Number((profile.avgRating - 1.5).toFixed(1))),
+            with_genres: genreParam,
+            without_genres: withoutGenres,
+            page
+          }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "movie" }))).catch(() => [])
+        );
+      }
+
+      if (state.deckType === "all" || state.deckType === "tv") {
+        requests.push(
+          tmdbFetch("/discover/tv", {
+            sort_by: sortBy,
+            "vote_count.gte": Math.max(40, Math.round(minVotes * 0.6)),
+            "vote_average.gte": Math.max(5.5, Number((profile.avgRating - 1.5).toFixed(1))),
+            with_genres: genreParam,
+            without_genres: withoutGenres,
+            page
+          }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "tv" }))).catch(() => [])
+        );
+      }
+
+      // משיכת המלצות ישירות (recommendations + similar) מתוך הסרטים/סדרות שהמשתמש אהב
+      const eligibleSeeds = profile.positiveItems.filter(s =>
+        (state.deckType === "all" || s.media_type === state.deckType)
+      );
+      if (eligibleSeeds.length > 0) {
+        let seed = eligibleSeeds.find(s => !state.usedSeedKeys.has(s.key));
+        if (!seed) {
+          state.usedSeedKeys.clear();
+          seed = eligibleSeeds[attempt % eligibleSeeds.length];
+        }
+        state.usedSeedKeys.add(seed.key);
+
         requests.push(
           tmdbFetch(`/${seed.media_type}/${seed.id}/recommendations`, { page: 1 })
-            .then(r => (r?.results || []).slice(0, 6).map(x => ({ ...x, media_type: seed.media_type })))
+            .then(r => (r?.results || []).map(x => ({ ...x, media_type: seed.media_type, _fromSeed: true })))
+            .catch(() => [])
+        );
+        requests.push(
+          tmdbFetch(`/${seed.media_type}/${seed.id}/similar`, { page: 1 })
+            .then(r => (r?.results || []).slice(0, 8).map(x => ({ ...x, media_type: seed.media_type, _fromSeed: true })))
             .catch(() => [])
         );
       }
+
+      const batches = await Promise.all(requests);
+      const merged = batches.flat();
+
+      for (const item of merged) {
+        if (!item || !item.id || !item.poster_path) continue;
+        const k = itemKey(item.media_type, item.id);
+        if (state.library[k] || state.seenKeys.has(k) || inDeckKeys.has(k) || batchSeen.has(k)) continue;
+        batchSeen.add(k);
+        const scored = scoreCandidateForUser(item, profile);
+        freshCandidates.push({ ...item, _rawScore: scored.rawScore, matchScore: scored.matchScore });
+      }
     }
 
-    const batches = await Promise.all(requests);
-    const merged = batches.flat().sort(() => Math.random() - 0.5);
+    // ממיין לפי ההתאמה הגבוהה ביותר לטעם המשתמש
+    freshCandidates.sort((a, b) => b._rawScore - a._rawScore);
+    const chosen = freshCandidates.slice(0, 10);
+    chosen.forEach(item => state.seenKeys.add(itemKey(item.media_type, item.id)));
+    saveFeedMemory();
 
-    const freshCandidates = [];
-    for (const item of merged) {
-      const k = itemKey(item.media_type, item.id);
-      if (state.library[k] || state.seenKeys.has(k)) continue;
-      state.seenKeys.add(k);
-      freshCandidates.push(item);
-      if (freshCandidates.length >= 8) break;
+    if (chosen.length === 0) {
+      showToast("לא נמצאו פריטים נוספים בעמוד זה — נסה שוב בעוד רגע", "info");
+      return;
     }
 
-    // מעשירים את 3 הראשונים מיד כדי שיופיעו כל הפרטים על הקאבר
-    const firstBatch = await Promise.all(freshCandidates.slice(0, 3).map(enrichMediaItem));
-    state.deck.push(...firstBatch, ...freshCandidates.slice(3));
+    const firstBatch = await Promise.all(chosen.slice(0, 3).map(enrichMediaItem));
+    state.deck.push(...firstBatch, ...chosen.slice(3));
     renderDeck();
 
-    // ממשיכים להעשיר את שאר החפיסה ברקע
-    freshCandidates.slice(3).forEach(async (raw) => {
+    chosen.slice(3).forEach(async (raw) => {
       const rich = await enrichMediaItem(raw);
       const idx = state.deck.findIndex(d => d.id === raw.id && d.media_type === raw.media_type);
       if (idx !== -1) {
@@ -995,7 +1219,6 @@ async function refillDeckIfNeeded() {
     document.getElementById("deckLoader").classList.add("hidden");
   }
 }
-
 // =========================================================================
 // 🃏 רינדור כרטיס טינדר ופיזיקת החלקה ל-4 כיוונים
 // =========================================================================
@@ -2297,15 +2520,14 @@ function bindEvents() {
   document.getElementById("btnHeaderAccount").addEventListener("click", () => switchView("account"));
   document.getElementById("btnGoToApiSettings").addEventListener("click", () => switchView("account"));
 
-  // פילטר סוג בחפיסת טינדר
+  // פילטר סוג בחפיסת טינדר (לא מאפס את היסטוריית הפריטים שכבר ראית!)
   document.querySelectorAll("[data-deck-type]").forEach(pill => {
     pill.addEventListener("click", () => {
       document.querySelectorAll("[data-deck-type]").forEach(p => p.classList.remove("active"));
       pill.classList.add("active");
       state.deckType = pill.getAttribute("data-deck-type");
       state.deck = [];
-      state.discoverPage = 1;
-      state.seenKeys.clear();
+      state.demoExhausted = false;
       renderDeck();
       refillDeckIfNeeded();
     });
@@ -2407,8 +2629,6 @@ function bindEvents() {
     saveSettingsToLocal();
     applyLanguage();
     state.deck = [];
-    state.discoverPage = 1;
-    state.seenKeys.clear();
     renderDeck();
     refillDeckIfNeeded();
     renderLibrary();
@@ -2421,25 +2641,38 @@ function bindEvents() {
   });
 
   document.getElementById("btnSaveApiSettings").addEventListener("click", () => {
+    const prevFbId = state.settings.firebaseConfig?.projectId || "";
     state.settings.tmdbKey = document.getElementById("inputTmdbKey").value.trim();
     state.settings.omdbKey = document.getElementById("inputOmdbKey").value.trim();
     const fbRaw = document.getElementById("inputFirebaseJson").value.trim();
+
     if (fbRaw) {
       try {
-        state.settings.firebaseConfig = JSON.parse(fbRaw);
-      } catch {
-        return showToast("שגיאה בפורמט ה-JSON של Firebase Config", "error");
+        const parsedFb = parseFirebaseConfigInput(fbRaw);
+        state.settings.firebaseConfig = parsedFb;
+        document.getElementById("inputFirebaseJson").value = JSON.stringify(parsedFb, null, 2);
+      } catch (err) {
+        return showToast(`שגיאה ב-Firebase Config: ${err.message}`, "error");
       }
     } else {
       state.settings.firebaseConfig = null;
     }
+
     saveSettingsToLocal();
+    const newFbId = state.settings.firebaseConfig?.projectId || "";
+
+    // אם פרויקט Firebase הוחלף, מרעננים את הדף כדי לאתחל חיבור נקי
+    if (state.fbApp && newFbId && newFbId !== prevFbId) {
+      showToast("הגדרות Firebase נשמרו! טוען מחדש לחיבור לענן...", "success");
+      setTimeout(() => location.reload(), 700);
+      return;
+    }
+
     initFirebaseIfConfigured();
     state.deck = [];
-    state.discoverPage = 1;
-    state.seenKeys.clear();
+    state.demoExhausted = false;
     refillDeckIfNeeded();
-    showToast("הגדרות ה-API נשמרו בהצלחה!", "success");
+    showToast("הגדרות ה-API והענן נשמרו בהצלחה!", "success");
   });
 
   document.getElementById("btnTestApis").addEventListener("click", testApiKeys);
