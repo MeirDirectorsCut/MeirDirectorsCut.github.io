@@ -1164,9 +1164,43 @@ async function enrichMediaItem(raw) {
 }
 
 // =========================================================================
-// 🎯 מנוע למידת טעם חכם (חיובי + שלילי) ופיד טינדר אינסופי ללא חזרות
+// 🎯 מנוע למידת טעם מאוזן ומגוון (אמיתי + מצויר + פנינים נסתרות + סגנונות חדשים)
 // =========================================================================
+const ANIMATION_GENRE_ID = 16;
+const EXPLORE_MOVIE_GENRES = [28, 12, 35, 80, 18, 14, 27, 9648, 878, 53, 36, 10752, 10749];
+const EXPLORE_TV_GENRES = [10759, 35, 80, 18, 9648, 10765, 99, 10768];
+const ERA_WINDOWS = [
+  { gte: "1985-01-01", lte: "1999-12-31" },
+  { gte: "2000-01-01", lte: "2012-12-31" },
+  { gte: "2013-01-01", lte: "2020-12-31" },
+  { gte: "2021-01-01", lte: "2026-12-31" }
+];
+
+function isAnimatedItem(raw) {
+  const gIds = raw.genre_ids || (raw.genres || []).map(g => g.id);
+  return gIds.includes(ANIMATION_GENRE_ID);
+}
+
+function mapGenresForMediaType(ids, mediaType) {
+  const mapped = new Set();
+  ids.forEach(id => {
+    if (mediaType === "tv") {
+      if (id === 28 || id === 12) mapped.add(10759);
+      else if (id === 878 || id === 14) mapped.add(10765);
+      else if (id === 10752) mapped.add(10768);
+      else if (id !== 27 && id !== 53 && id !== 36) mapped.add(id);
+    } else {
+      if (id === 10759) { mapped.add(28); mapped.add(12); }
+      else if (id === 10765) { mapped.add(878); mapped.add(14); }
+      else if (id === 10768) mapped.add(10752);
+      else mapped.add(id);
+    }
+  });
+  return Array.from(mapped);
+}
+
 function buildTasteProfile() {
+  const rawGenreScores = {};
   const genreScores = {};
   const genreNames = {};
   const positiveItems = [];
@@ -1190,9 +1224,15 @@ function buildTasteProfile() {
     }
 
     (item.genres || []).forEach(g => {
-      genreScores[g.id] = (genreScores[g.id] || 0) + weight;
+      rawGenreScores[g.id] = (rawGenreScores[g.id] || 0) + weight;
       genreNames[g.id] = g.name;
     });
+  });
+
+  // ריסון לוגריתמי: מונע מז'אנר אחד (כמו אנימציה) להשתלט על כל הניקוד
+  Object.entries(rawGenreScores).forEach(([id, raw]) => {
+    const damped = Math.sign(raw) * Math.min(6.5, Math.log2(1 + Math.abs(raw)) * 2.1);
+    genreScores[id] = Number(id) === ANIMATION_GENRE_ID ? damped * 0.72 : damped;
   });
 
   const allGenres = Object.entries(genreScores).map(([id, score]) => ({
@@ -1202,15 +1242,19 @@ function buildTasteProfile() {
   }));
 
   const positiveGenres = allGenres.filter(g => g.score > 0).sort((a, b) => b.score - a.score);
-  const negativeGenres = allGenres.filter(g => g.score <= -3).sort((a, b) => a.score - b.score);
+  const liveActionGenres = positiveGenres.filter(g => g.id !== ANIMATION_GENRE_ID);
+  const negativeGenres = allGenres.filter(g => g.score <= -2.5).sort((a, b) => a.score - b.score);
 
   positiveItems.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
 
   return {
     genreScores,
     positiveGenres,
+    liveActionGenres,
     negativeGenres,
     positiveItems,
+    liveSeeds: positiveItems.filter(it => !isAnimatedItem(it)),
+    animSeeds: positiveItems.filter(it => isAnimatedItem(it)),
     avgYear: likedYearCount ? Math.round(likedYearSum / likedYearCount) : null,
     avgRating: likedRatingCount ? (likedRatingSum / likedRatingCount) : 7.0
   };
@@ -1226,25 +1270,88 @@ function scoreCandidateForUser(raw, profile) {
 
   gIds.forEach(gid => {
     const aff = profile.genreScores[gid] || 0;
-    score += aff * 2.4;
+    score += aff * 1.35;
   });
 
-  if (raw._fromSeed) score += 7.5;
+  if (raw._bucket === "seed") score += 3.2;
+  if (raw._bucket === "gem") score += 2.6;
+  if (raw._bucket === "explore") score += 1.6;
+
   const rating = Number(raw.vote_average) || 6.5;
-  score += (rating - 6.0) * 2.2;
+  score += (rating - 6.0) * 2.1;
 
   const yr = Number((raw.release_date || raw.first_air_date || "").slice(0, 4));
   if (profile.avgYear && yr) {
     const diff = Math.abs(yr - profile.avgYear);
-    if (diff <= 6) score += 2.2;
-    else if (diff >= 25) score -= 1.5;
+    if (diff <= 8) score += 1.6;
   }
 
-  // תוספת אקראית עדינה לגילוי תכנים מפתיעים בלי להיתקע בבועה
-  score += Math.random() * 2.5;
-
-  const matchPct = Math.max(62, Math.min(99, Math.round(70 + score * 1.45)));
+  score += Math.random() * 3.8;
+  const matchPct = Math.max(66, Math.min(98, Math.round(72 + score * 1.45)));
   return { rawScore: score, matchScore: matchPct };
+}
+
+function selectDiverseBatch(candidates, limit = 10) {
+  const sorted = candidates.slice().sort((a, b) => b._rawScore - a._rawScore);
+  const picked = [];
+  const usedKeys = new Set();
+  const primaryGenreCounts = {};
+  const bucketCounts = { taste: 0, gem: 0, explore: 0, seed: 0 };
+  let animCount = 0;
+
+  // תקרות גיוון קשיחות: מקסימום 2 מצוירים מתוך 10, ומקסימום 3 מכל ז'אנר ראשי
+  const maxAnim = 2;
+  const maxPerBucket = { taste: 4, gem: 3, explore: 3, seed: 3 };
+
+  const tryPick = (strict) => {
+    for (const item of sorted) {
+      if (picked.length >= limit) break;
+      const k = itemKey(item.media_type, item.id);
+      if (usedKeys.has(k)) continue;
+
+      const anim = isAnimatedItem(item);
+      const b = item._bucket || "taste";
+      const gIds = item.genre_ids || [];
+      const mainGenre = gIds.find(g => g !== ANIMATION_GENRE_ID) || gIds[0] || 0;
+
+      if (strict) {
+        if (anim && animCount >= maxAnim) continue;
+        if ((bucketCounts[b] || 0) >= (maxPerBucket[b] || 4)) continue;
+        if (mainGenre && (primaryGenreCounts[mainGenre] || 0) >= 3) continue;
+      } else {
+        // מעבר משלים עדיין שומר שלא יהיה רוב מצויר אם יש תוכן מצולם זמין
+        if (anim && animCount >= 3) continue;
+      }
+
+      picked.push(item);
+      usedKeys.add(k);
+      if (anim) animCount++;
+      bucketCounts[b] = (bucketCounts[b] || 0) + 1;
+      if (mainGenre) primaryGenreCounts[mainGenre] = (primaryGenreCounts[mainGenre] || 0) + 1;
+    }
+  };
+
+  tryPick(true);
+  if (picked.length < limit) tryPick(false);
+  if (picked.length < limit) {
+    for (const item of sorted) {
+      if (picked.length >= limit) break;
+      const k = itemKey(item.media_type, item.id);
+      if (!usedKeys.has(k)) { picked.push(item); usedKeys.add(k); }
+    }
+  }
+
+  // סידור מחדש כך שלעולם לא יופיעו 2 מצוירים ברצף ויתקבל ערבוב טבעי של סרטים/סדרות
+  const liveList = picked.filter(i => !isAnimatedItem(i));
+  const animList = picked.filter(i => isAnimatedItem(i));
+  const ordered = [];
+  while (liveList.length || animList.length) {
+    if (liveList.length) ordered.push(liveList.shift());
+    if (liveList.length) ordered.push(liveList.shift());
+    if (liveList.length) ordered.push(liveList.shift());
+    if (animList.length) ordered.push(animList.shift());
+  }
+  return ordered;
 }
 
 function renderDemoFinishedCard() {
@@ -1280,7 +1387,6 @@ async function refillDeckIfNeeded() {
     document.getElementById("apiNoticeBanner").classList.toggle("hidden", Boolean(tmdbKey));
 
     if (!tmdbKey) {
-      // מצב דמו — לעולם לא חוזר על פריטים שכבר הוחלקו
       const inDeckKeys = new Set(state.deck.map(d => itemKey(d.media_type, d.id)));
       const pool = STARTER_CATALOG.filter(x => {
         const k = itemKey(x.media_type, x.id);
@@ -1300,79 +1406,146 @@ async function refillDeckIfNeeded() {
 
     state.demoExhausted = false;
     const profile = buildTasteProfile();
-    const withoutGenres = profile.negativeGenres.slice(0, 3).map(g => g.id).join(",");
+    const negIds = profile.negativeGenres.slice(0, 3).map(g => g.id);
+    const withoutNeg = negIds.join(",");
+    const withoutAnimAndNeg = Array.from(new Set([...negIds, ANIMATION_GENRE_ID])).join(",");
     const inDeckKeys = new Set(state.deck.map(d => itemKey(d.media_type, d.id)));
     const freshCandidates = [];
     const batchSeen = new Set();
 
-    const sortModes = ["popularity.desc", "vote_average.desc", "vote_count.desc"];
+    const wantMovie = state.deckType === "all" || state.deckType === "movie";
+    const wantTv = state.deckType === "all" || state.deckType === "tv";
 
-    // לולאה חכמה שמדלגת אוטומטית על עמודים שכבר נצפו עד שנאספים לפחות 10 תכנים חדשים לגמרי
-    for (let attempt = 0; attempt < 6 && freshCandidates.length < 10; attempt++) {
-      const page = ((state.discoverPage - 1) % 350) + 1;
+    for (let attempt = 0; attempt < 4 && freshCandidates.length < 24; attempt++) {
+      const page = ((state.discoverPage - 1) % 200) + 1;
       state.discoverPage++;
 
-      const sortBy = sortModes[(page + attempt) % sortModes.length];
-      // בוחר זוג ז'אנרים מתחלף מתוך הטעם החיובי של המשתמש
-      let genreParam = "";
-      if (profile.positiveGenres.length > 0 && attempt % 3 !== 2) {
-        const g1 = profile.positiveGenres[attempt % Math.min(profile.positiveGenres.length, 4)].id;
-        const g2 = profile.positiveGenres[(attempt + 1) % Math.min(profile.positiveGenres.length, 5)]?.id;
-        genreParam = g2 && g2 !== g1 ? `${g1}|${g2}` : String(g1);
-      }
-
       const requests = [];
-      const minVotes = sortBy === "vote_average.desc" ? 300 : 80;
+      const era = ERA_WINDOWS[(page + attempt) % ERA_WINDOWS.length];
+      const randomGemPage = Math.floor(Math.random() * 25) + 1;
+      const randomExplorePage = Math.floor(Math.random() * 35) + 1;
 
-      if (state.deckType === "all" || state.deckType === "movie") {
+      // 1) ערוץ טעם אישי מצולם (Live-Action) — מונע השתלטות של מצוירים
+      const liveGenresRaw = profile.liveActionGenres.slice(0, 4).map(g => g.id);
+      if (wantMovie) {
+        const mGenres = mapGenresForMediaType(liveGenresRaw, "movie").slice(0, 2).join("|");
         requests.push(
           tmdbFetch("/discover/movie", {
-            sort_by: sortBy,
-            "vote_count.gte": minVotes,
-            "vote_average.gte": Math.max(5.5, Number((profile.avgRating - 1.5).toFixed(1))),
-            with_genres: genreParam,
-            without_genres: withoutGenres,
-            page
-          }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "movie" }))).catch(() => [])
+            sort_by: attempt % 2 === 0 ? "vote_average.desc" : "popularity.desc",
+            "vote_count.gte": 180,
+            "vote_average.gte": 6.6,
+            with_genres: mGenres,
+            without_genres: withoutAnimAndNeg,
+            page: Math.floor(Math.random() * 18) + 1
+          }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "movie", _bucket: "taste" }))).catch(() => [])
+        );
+
+        // 2) ערוץ פנינים נסתרות וקלאסיקות (לא מה שטרנדי/מיינסטרים!)
+        requests.push(
+          tmdbFetch("/discover/movie", {
+            sort_by: "vote_average.desc",
+            "vote_count.gte": 45,
+            "vote_count.lte": 1100,
+            "vote_average.gte": 7.0,
+            "primary_release_date.gte": era.gte,
+            "primary_release_date.lte": era.lte,
+            without_genres: withoutAnimAndNeg,
+            page: randomGemPage
+          }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "movie", _bucket: "gem" }))).catch(() => [])
+        );
+
+        // 3) ערוץ גילוי סגנונות מגוונים (מתחלף בין כל הז'אנרים)
+        const expMovieGenre = EXPLORE_MOVIE_GENRES[(page * 3 + attempt) % EXPLORE_MOVIE_GENRES.length];
+        requests.push(
+          tmdbFetch("/discover/movie", {
+            sort_by: "vote_count.desc",
+            "vote_count.gte": 90,
+            "vote_average.gte": 6.7,
+            with_genres: String(expMovieGenre),
+            without_genres: withoutAnimAndNeg,
+            page: randomExplorePage
+          }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "movie", _bucket: "explore" }))).catch(() => [])
         );
       }
 
-      if (state.deckType === "all" || state.deckType === "tv") {
+      if (wantTv) {
+        const tvGenres = mapGenresForMediaType(liveGenresRaw, "tv").slice(0, 2).join("|");
         requests.push(
           tmdbFetch("/discover/tv", {
-            sort_by: sortBy,
-            "vote_count.gte": Math.max(40, Math.round(minVotes * 0.6)),
-            "vote_average.gte": Math.max(5.5, Number((profile.avgRating - 1.5).toFixed(1))),
-            with_genres: genreParam,
-            without_genres: withoutGenres,
-            page
-          }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "tv" }))).catch(() => [])
+            sort_by: attempt % 2 === 0 ? "vote_average.desc" : "popularity.desc",
+            "vote_count.gte": 90,
+            "vote_average.gte": 6.8,
+            with_genres: tvGenres,
+            without_genres: withoutAnimAndNeg,
+            page: Math.floor(Math.random() * 15) + 1
+          }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "tv", _bucket: "taste" }))).catch(() => [])
+        );
+
+        // פנינים נסתרות בסדרות (מיני-סדרות, איכות לא טרנדית)
+        requests.push(
+          tmdbFetch("/discover/tv", {
+            sort_by: "vote_average.desc",
+            "vote_count.gte": 35,
+            "vote_count.lte": 750,
+            "vote_average.gte": 7.2,
+            "first_air_date.gte": era.gte,
+            "first_air_date.lte": era.lte,
+            without_genres: withoutAnimAndNeg,
+            page: Math.floor(Math.random() * 18) + 1
+          }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "tv", _bucket: "gem" }))).catch(() => [])
+        );
+
+        // גילוי סגנונות מגוונים בסדרות
+        const expTvGenre = EXPLORE_TV_GENRES[(page * 2 + attempt) % EXPLORE_TV_GENRES.length];
+        requests.push(
+          tmdbFetch("/discover/tv", {
+            sort_by: "vote_count.desc",
+            "vote_count.gte": 60,
+            "vote_average.gte": 6.8,
+            with_genres: String(expTvGenre),
+            without_genres: withoutAnimAndNeg,
+            page: Math.floor(Math.random() * 20) + 1
+          }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "tv", _bucket: "explore" }))).catch(() => [])
         );
       }
 
-      // משיכת המלצות ישירות (recommendations + similar) מתוך הסרטים/סדרות שהמשתמש אהב
-      const eligibleSeeds = profile.positiveItems.filter(s =>
-        (state.deckType === "all" || s.media_type === state.deckType)
-      );
-      if (eligibleSeeds.length > 0) {
-        let seed = eligibleSeeds.find(s => !state.usedSeedKeys.has(s.key));
+      // 4) ערוץ אנימציה/אנימה מאוזן (מוסיף קצת מזה רק אם לא נדחה על ידי המשתמש)
+      if (!negIds.includes(ANIMATION_GENRE_ID) && attempt === 0) {
+        const animType = wantMovie && wantTv ? (page % 2 === 0 ? "tv" : "movie") : (wantTv ? "tv" : "movie");
+        requests.push(
+          tmdbFetch(`/discover/${animType}`, {
+            sort_by: "vote_average.desc",
+            "vote_count.gte": 120,
+            "vote_average.gte": 7.3,
+            with_genres: String(ANIMATION_GENRE_ID),
+            without_genres: withoutNeg,
+            page: Math.floor(Math.random() * 16) + 1
+          }).then(r => (r?.results || []).slice(0, 5).map(x => ({ ...x, media_type: animType, _bucket: "taste" }))).catch(() => [])
+        );
+      }
+
+      // 5) המלצות ישירות מהיסטוריית המשתמש — מעדיף זרע מצולם + זרע נוסף בצורה מאוזנת
+      const pickSeed = (list) => {
+        const eligible = list.filter(s => state.deckType === "all" || s.media_type === state.deckType);
+        if (!eligible.length) return null;
+        let seed = eligible.find(s => !state.usedSeedKeys.has(s.key));
         if (!seed) {
-          state.usedSeedKeys.clear();
-          seed = eligibleSeeds[attempt % eligibleSeeds.length];
+          eligible.forEach(s => state.usedSeedKeys.delete(s.key));
+          seed = eligible[attempt % eligible.length];
         }
         state.usedSeedKeys.add(seed.key);
+        return seed;
+      };
 
+      const liveSeed = pickSeed(profile.liveSeeds);
+      const animSeed = attempt === 0 ? pickSeed(profile.animSeeds) : null;
+      [liveSeed, animSeed].filter(Boolean).forEach(seed => {
         requests.push(
           tmdbFetch(`/${seed.media_type}/${seed.id}/recommendations`, { page: 1 })
-            .then(r => (r?.results || []).map(x => ({ ...x, media_type: seed.media_type, _fromSeed: true })))
+            .then(r => (r?.results || []).slice(0, 6).map(x => ({ ...x, media_type: seed.media_type, _bucket: "seed" })))
             .catch(() => [])
         );
-        requests.push(
-          tmdbFetch(`/${seed.media_type}/${seed.id}/similar`, { page: 1 })
-            .then(r => (r?.results || []).slice(0, 8).map(x => ({ ...x, media_type: seed.media_type, _fromSeed: true })))
-            .catch(() => [])
-        );
-      }
+      });
 
       const batches = await Promise.all(requests);
       const merged = batches.flat();
@@ -1387,9 +1560,7 @@ async function refillDeckIfNeeded() {
       }
     }
 
-    // ממיין לפי ההתאמה הגבוהה ביותר לטעם המשתמש
-    freshCandidates.sort((a, b) => b._rawScore - a._rawScore);
-    const chosen = freshCandidates.slice(0, 10);
+    const chosen = selectDiverseBatch(freshCandidates, 10);
     chosen.forEach(item => state.seenKeys.add(itemKey(item.media_type, item.id)));
     saveFeedMemory();
 
@@ -1398,16 +1569,17 @@ async function refillDeckIfNeeded() {
       return;
     }
 
-    const firstBatch = await Promise.all(chosen.slice(0, 3).map(enrichMediaItem));
-    state.deck.push(...firstBatch, ...chosen.slice(3));
+    // מעשירים מיד את 4 הראשונים כדי שגם הכרטיס העליון וגם הכרטיס שמתחתיו יהיו מוכנים ב-100%
+    const firstBatch = await Promise.all(chosen.slice(0, 4).map(enrichMediaItem));
+    state.deck.push(...firstBatch, ...chosen.slice(4));
     renderDeck();
 
-    chosen.slice(3).forEach(async (raw) => {
+    chosen.slice(4).forEach(async (raw) => {
       const rich = await enrichMediaItem(raw);
       const idx = state.deck.findIndex(d => d.id === raw.id && d.media_type === raw.media_type);
       if (idx !== -1) {
         state.deck[idx] = rich;
-        if (idx === 0) renderDeck();
+        if (idx === 0 && !document.querySelector(".tinder-card.dragging")) renderDeck();
       }
     });
   } catch (err) {
@@ -1484,6 +1656,24 @@ function buildCardInnerHtml(item) {
   `;
 }
 
+function preloadUpcomingPosters() {
+  state.deck.slice(0, 4).forEach(it => {
+    if (it && it.poster_path) {
+      const img = new Image();
+      img.src = posterUrl(it.poster_path);
+    }
+  });
+}
+
+function createDeckCardElement(item, isTop) {
+  const card = document.createElement("div");
+  card.className = `tinder-card ${isTop ? "top-card" : "under-card"}`;
+  card.dataset.key = item.key || itemKey(item.media_type, item.id);
+  card.innerHTML = buildCardInnerHtml(item);
+  if (isTop) attachSwipeHandlers(card, item);
+  return card;
+}
+
 function renderDeck() {
   const stack = document.getElementById("cardStack");
   stack.innerHTML = "";
@@ -1493,14 +1683,10 @@ function renderDeck() {
     return;
   }
 
-  // מציירים מהתחתון לעליון
+  preloadUpcomingPosters();
   visible.slice().reverse().forEach((item, revIdx) => {
     const isTop = revIdx === visible.length - 1;
-    const card = document.createElement("div");
-    card.className = `tinder-card ${isTop ? "top-card" : "under-card"}`;
-    card.innerHTML = buildCardInnerHtml(item);
-    if (isTop) attachSwipeHandlers(card, item);
-    stack.appendChild(card);
+    stack.appendChild(createDeckCardElement(item, isTop));
   });
 
   document.getElementById("btnUndoSwipe").disabled = state.swipeHistory.length === 0;
@@ -1583,9 +1769,13 @@ async function commitSwipe(action, cardEl = null, itemObj = null) {
   const item = itemObj || state.deck[0];
   if (!item) return;
   if (navigator.vibrate) navigator.vibrate(14);
-  const card = cardEl || document.querySelector(".tinder-card.top-card");
+
+  const stack = document.getElementById("cardStack");
+  const card = cardEl || stack.querySelector(".tinder-card.top-card");
 
   if (card) {
+    card.classList.remove("top-card", "dragging");
+    card.classList.add("exiting-card");
     const stampMap = { like: ".stamp-like", nope: ".stamp-nope", watched: ".stamp-watched", hide: ".stamp-hide" };
     const stamp = card.querySelector(stampMap[action]);
     if (stamp) stamp.style.opacity = 1;
@@ -1596,14 +1786,31 @@ async function commitSwipe(action, cardEl = null, itemObj = null) {
       watched: "translate3d(0, -620px, 0) scale(0.95)",
       hide: "translate3d(0, 620px, 0) scale(0.92)"
     };
-    card.style.transition = "transform 0.34s ease, opacity 0.3s ease";
+    card.style.transition = "transform 0.32s cubic-bezier(.22,.61,.36,1), opacity 0.28s ease";
     card.style.transform = vectors[action];
     card.style.opacity = "0";
+    setTimeout(() => card.remove(), 330);
   }
 
-  // מסיר מהחפיסה ושומר היסטוריה ל-Undo
+  // מקדם מיד את הכרטיס שכבר קיים מתחת — בלי למחוק ולהבהב
   state.deck.shift();
   state.swipeHistory.push({ item, previousEntry: state.library[item.key] ? { ...state.library[item.key] } : null });
+  document.getElementById("btnUndoSwipe").disabled = state.swipeHistory.length === 0;
+
+  const promoted = stack.querySelector(".tinder-card.under-card");
+  if (promoted && state.deck[0]) {
+    promoted.classList.remove("under-card");
+    promoted.classList.add("top-card");
+    attachSwipeHandlers(promoted, state.deck[0]);
+    if (state.deck[1]) {
+      stack.insertBefore(createDeckCardElement(state.deck[1], false), promoted);
+    }
+    preloadUpcomingPosters();
+  } else if (state.deck.length > 0) {
+    renderDeck();
+  }
+
+  refillDeckIfNeeded();
 
   const richItem = item.enriched ? item : await enrichMediaItem(item);
   const entry = {
@@ -1614,13 +1821,8 @@ async function commitSwipe(action, cardEl = null, itemObj = null) {
   };
 
   await saveItemToCloud(entry);
-
-  setTimeout(() => {
-    renderDeck();
-    refillDeckIfNeeded();
-    renderLibrary();
-    renderStats();
-  }, 240);
+  renderLibrary();
+  renderStats();
 }
 
 async function undoLastSwipe() {
@@ -1645,6 +1847,7 @@ async function openDetailModal(rawItem) {
   const overlay = document.getElementById("detailModalOverlay");
   const content = document.getElementById("detailModalContent");
   overlay.classList.remove("hidden");
+  content.scrollTop = 0;
   content.innerHTML = `<div class="deck-loader" style="position:relative;min-height:260px;"><div class="spinner"></div></div>`;
 
   const key = itemKey(rawItem.media_type, rawItem.id);
@@ -1654,6 +1857,7 @@ async function openDetailModal(rawItem) {
   }
   state.currentModalItem = item;
   renderDetailModal(item);
+  content.scrollTop = 0;
 }
 
 function closeDetailModal() {
