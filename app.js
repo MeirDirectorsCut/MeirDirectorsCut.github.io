@@ -14,12 +14,12 @@ import {
 // או הזן אותם ישירות במסך "חשבון" באפליקציה.
 // =========================================================================
 const DEFAULT_FIREBASE_CONFIG = {
-  apiKey: "",
-  authDomain: "",
-  projectId: "",
-  storageBucket: "",
-  messagingSenderId: "",
-  appId: ""
+  apiKey: "AIzaSyDFCsC4xvo0BAo_5dFVAi5UML8tOE4WBj4",
+  authDomain: "meirdirectorscut.firebaseapp.com",
+  projectId: "meirdirectorscut",
+  storageBucket: "meirdirectorscut.firebasestorage.app",
+  messagingSenderId: "67021846339",
+  appId: "1:67021846339:web:d473c9a7cd1cc76639e1f6"
 };
 
 // כתובות מנהל (עוברות אישור אוטומטי גם מול חוקי Firestore)
@@ -1261,6 +1261,7 @@ function buildCardInnerHtml(item) {
     <div class="card-top-bar">
       <div class="badge-cluster">
         <span class="badge ${isTv ? "badge-tv" : "badge-movie"}">${isTv ? t("series") : t("movie")}</span>
+        ${item.matchScore ? `<span class="badge badge-match">🎯 ${item.matchScore}% התאמה</span>` : ""}
         ${item.release_year ? `<span class="badge">📅 ${escapeHtml(item.release_year)}</span>` : ""}
         <span class="badge ${isOngoing ? "badge-ongoing" : "badge-ended"}">${statusText}</span>
         ${nextEpBadge}
