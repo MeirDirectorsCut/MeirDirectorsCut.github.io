@@ -1,5 +1,5 @@
 // גרסה 1.0 — Meir Director's Cut (Self-Healing & Auth-Safe)
-const CACHE_NAME = 'MeirDirectorsCut-v1.1';
+const CACHE_NAME = 'MeirDirectorsCut-v1.2';
 
 const urlsToCache = [
   './',
