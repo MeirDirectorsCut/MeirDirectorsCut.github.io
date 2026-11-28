@@ -1269,7 +1269,7 @@ function buildCardInnerHtml(item) {
     </div>
 
     <div class="card-bottom-info">
-      <div class="card-big-title">${escapeHtml(item.title)}</div>
+      <div class="card-big-title" dir="auto">${escapeHtml(item.title)}</div>
       <div class="card-ratings-row">${ratingsHtml}</div>
       <div class="card-meta-row">
         <span>${countText}</span>
@@ -1279,7 +1279,7 @@ function buildCardInnerHtml(item) {
         <strong>${t("watchOn")}:</strong> ${providersHtml}
       </div>
       <div class="card-genres-row">${genresHtml}</div>
-      <p class="card-overview">${escapeHtml(item.overview || "")}</p>
+      <p class="card-overview" dir="auto">${escapeHtml(item.overview || "")}</p>
       <div class="card-tap-hint">${t("tapForDetails")}</div>
     </div>
   `;
@@ -1383,6 +1383,7 @@ function attachSwipeHandlers(card, item) {
 async function commitSwipe(action, cardEl = null, itemObj = null) {
   const item = itemObj || state.deck[0];
   if (!item) return;
+  if (navigator.vibrate) navigator.vibrate(14);
   const card = cardEl || document.querySelector(".tinder-card.top-card");
 
   if (card) {
@@ -1528,7 +1529,7 @@ function renderDetailModal(item) {
         </div>
         <div class="card-providers-row"><strong>${t("watchOn")}:</strong> ${providersHtml}</div>
         <div class="card-genres-row">${(item.genres || []).map(g => `<span class="genre-pill">${escapeHtml(g.name)}</span>`).join("")}</div>
-        <p style="line-height:1.6;color:#e2e8f0;font-size:0.93rem;">${escapeHtml(item.overview || "")}</p>
+        <p dir="auto" style="line-height:1.6;color:#e2e8f0;font-size:0.93rem;unicode-bidi:plaintext;">${escapeHtml(item.overview || "")}</p>
       </div>
 
       <!-- שינוי קטגוריה מהיר + שיתוף -->
@@ -2495,12 +2496,14 @@ async function importJsonBackup(file) {
 // 🧭 ניווט ואתחול האפליקציה
 // =========================================================================
 function switchView(viewName) {
+  document.body.classList.toggle("is-discover-view", viewName === "discover");
   document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
   document.getElementById(`view-${viewName}`)?.classList.add("active");
   document.querySelectorAll(".nav-item").forEach(btn => {
     btn.classList.toggle("active", btn.getAttribute("data-view") === viewName);
   });
 
+  if (viewName !== "discover") window.scrollTo({ top: 0 });
   if (viewName === "library") renderLibrary();
   if (viewName === "recs") renderSmartRecommendations();
   if (viewName === "stats") renderStats();
@@ -2514,7 +2517,20 @@ function registerServiceWorker() {
 }
 
 function bindEvents() {
-  // ניווט
+  // ניווט + לחיצה על הלוגו בפינה העליונה מחזירה לפיד הראשי וסוגרת חלונות פתוחים
+  const goHome = () => {
+    closeDetailModal();
+    document.getElementById("shareModalOverlay")?.classList.add("hidden");
+    switchView("discover");
+  };
+  const homeBtn = document.getElementById("btnHeaderHome");
+  if (homeBtn) {
+    homeBtn.addEventListener("click", goHome);
+    homeBtn.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); goHome(); }
+    });
+  }
+
   document.querySelectorAll(".nav-item").forEach(btn => {
     btn.addEventListener("click", () => switchView(btn.getAttribute("data-view")));
   });
@@ -2720,6 +2736,7 @@ function bindEvents() {
 
 // הפעלה ראשית
 (function boot() {
+  document.body.classList.add("is-discover-view");
   registerServiceWorker();
   applyLanguage();
   bindEvents();
