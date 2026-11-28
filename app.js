@@ -92,8 +92,8 @@ const I18N = {
     notificationsDesc: "קבל התראה לטלפון/דפדפן ברגע שיוצא פרק חדש בסדרות שסימנת כ-LIKE או WATCHED.",
     enableNotifications: "הפעל התראות",
     testNotification: "בדוק התראה עכשיו",
-    apiKeysTitle: "🔑 מפתחות API (נשמרים מקומית במכשיר בלבד)",
-    apiKeysDesc: "מפתחות ה-API נשמרים ב-localStorage בלבד ולא נשלחים לענן, בדומה למנגנון האבטחה של MHLMP.",
+    apiKeysTitle: "🔑 מפתחות API והגדרות (מסונכרן לענן)",
+    apiKeysDesc: "כל המפתחות, ההגדרות וההיסטוריה נשמרים בצורה מאובטחת ומבודדת בחשבון ה-Google שלך ומסתנכרנים אוטומטית בין כל המכשירים.",
     firebaseConfigLabel: "הגדרות Firebase Config (JSON — אופציונלי אם כבר הוטמע ב-app.js)",
     saveSettings: "שמור הגדרות",
     testApis: "בדוק מפתחות",
@@ -189,8 +189,8 @@ const I18N = {
     notificationsDesc: "Get notified as soon as a new episode airs for shows in your LIKE or WATCHED lists.",
     enableNotifications: "Enable Alerts",
     testNotification: "Test Alert Now",
-    apiKeysTitle: "🔑 API Keys (Stored Locally Only)",
-    apiKeysDesc: "API keys are stored only in browser localStorage and never uploaded to Firestore.",
+    apiKeysTitle: "🔑 API Keys & Settings (Cloud Synced)",
+    apiKeysDesc: "All API keys, preferences, and feed history are securely stored in your private Google Cloud account and synced across all devices.",
     firebaseConfigLabel: "Firebase Config (JSON — optional if already embedded in app.js)",
     saveSettings: "Save Settings",
     testApis: "Test Keys",
@@ -369,6 +369,8 @@ const state = {
   db: null,
   user: null,
   unsubSnapshot: null,
+  unsubUserDoc: null,
+  profileSyncTimer: null,
   isApproved: false
 };
 
@@ -383,6 +385,10 @@ function itemKey(mediaType, id) {
   return `${mediaType}_${id}`;
 }
 
+function sanitizeForFirestore(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
 function loadSettings() {
   try {
     const raw = JSON.parse(localStorage.getItem(STORAGE_KEYS.SETTINGS) || "{}");
@@ -391,10 +397,11 @@ function loadSettings() {
       region: raw.region || "IL",
       tmdbKey: raw.tmdbKey || "",
       omdbKey: raw.omdbKey || "",
-      firebaseConfig: raw.firebaseConfig || null
+      firebaseConfig: raw.firebaseConfig || null,
+      updatedAt: raw.updatedAt || ""
     };
   } catch {
-    return { lang: "he", region: "IL", tmdbKey: "", omdbKey: "", firebaseConfig: null };
+    return { lang: "he", region: "IL", tmdbKey: "", omdbKey: "", firebaseConfig: null, updatedAt: "" };
   }
 }
 
@@ -427,12 +434,17 @@ function loadFeedMemory() {
   }
 }
 
-function saveFeedMemory() {
+function saveFeedMemoryToLocal() {
   localStorage.setItem(STORAGE_KEYS.FEED_MEMORY, JSON.stringify({
     discoverPage: state.discoverPage,
     seenKeys: Array.from(state.seenKeys).slice(-2500),
     usedSeedKeys: Array.from(state.usedSeedKeys).slice(-300)
   }));
+}
+
+function saveFeedMemory() {
+  saveFeedMemoryToLocal();
+  scheduleUserProfileCloudSave();
 }
 
 function formatDuration(totalMins) {
@@ -563,6 +575,7 @@ function initFirebaseIfConfigured() {
         } else {
           state.isApproved = false;
           if (state.unsubSnapshot) { state.unsubSnapshot(); state.unsubSnapshot = null; }
+          if (state.unsubUserDoc) { state.unsubUserDoc(); state.unsubUserDoc = null; }
           updateSyncBadge("local");
           renderAccountCard();
           if (!localStorage.getItem(STORAGE_KEYS.LOCAL_BYPASS)) {
@@ -632,8 +645,11 @@ async function handleSignedInUser(user) {
     document.getElementById("authGate").classList.add("hidden");
     updateSyncBadge("synced");
     renderAccountCard();
+    // 1. מיזוג וסנכרון מלא של מפתחות API, הגדרות, זיכרון פיד והתראות
+    await syncUserProfileWithCloud(user.uid);
+    // 2. הפעלת סנכרון חי לספרייה ולפרופיל
     startRealtimeSync(user.uid);
-    // העלאת נתונים מקומיים קיימים לענן במיזוג חכם
+    // 3. העלאת פריטי ספרייה מקומיים לענן
     await pushLocalItemsToCloud(user.uid);
   } catch (err) {
     console.error("Cloud auth check error:", err);
@@ -643,8 +659,166 @@ async function handleSignedInUser(user) {
   }
 }
 
+function buildUserProfilePayload() {
+  let notifiedEps = {};
+  try {
+    notifiedEps = JSON.parse(localStorage.getItem(STORAGE_KEYS.NOTIFIED_EPS) || "{}");
+  } catch { notifiedEps = {}; }
+
+  return sanitizeForFirestore({
+    settings: {
+      lang: state.settings.lang || "he",
+      region: state.settings.region || "IL",
+      tmdbKey: state.settings.tmdbKey || "",
+      omdbKey: state.settings.omdbKey || "",
+      firebaseConfig: state.settings.firebaseConfig || null,
+      updatedAt: state.settings.updatedAt || new Date().toISOString()
+    },
+    feedMemory: {
+      discoverPage: state.discoverPage || 1,
+      seenKeys: Array.from(state.seenKeys).slice(-2500),
+      usedSeedKeys: Array.from(state.usedSeedKeys).slice(-300)
+    },
+    notifiedEps,
+    updatedAt: new Date().toISOString()
+  });
+}
+
+async function saveUserProfileToCloud(showErrorToast = false) {
+  if (!state.user || !state.isApproved || !state.db) return false;
+  try {
+    const userRef = doc(state.db, "users", state.user.uid);
+    await setDoc(userRef, buildUserProfilePayload(), { merge: true });
+    updateSyncBadge("synced");
+    return true;
+  } catch (err) {
+    console.error("Cloud profile save failed:", err);
+    updateSyncBadge("error");
+    if (showErrorToast) {
+      showToast(`שמירה בענן נכשלה: ${err.code || err.message}`, "error");
+    }
+    return false;
+  }
+}
+
+function scheduleUserProfileCloudSave() {
+  if (!state.user || !state.isApproved || !state.db) return;
+  clearTimeout(state.profileSyncTimer);
+  state.profileSyncTimer = setTimeout(() => {
+    saveUserProfileToCloud(false);
+  }, 1000);
+}
+
+async function syncUserProfileWithCloud(uid) {
+  const userRef = doc(state.db, "users", uid);
+  const snap = await getDoc(userRef);
+  const cloudData = snap.exists() ? snap.data() : {};
+
+  const prevTmdb = state.settings.tmdbKey || "";
+  const prevLang = state.settings.lang || "he";
+  const cloudSettings = cloudData.settings || {};
+  const localTs = state.settings.updatedAt || "";
+  const cloudTs = cloudSettings.updatedAt || "";
+
+  // מיזוג חכם: אם יש הגדרות עדכניות יותר בענן (או שהמכשיר הנוכחי חדש וריק) — מושכים מהענן
+  if (cloudTs && (!localTs || cloudTs > localTs)) {
+    state.settings = {
+      lang: cloudSettings.lang || state.settings.lang || "he",
+      region: cloudSettings.region || state.settings.region || "IL",
+      tmdbKey: cloudSettings.tmdbKey !== undefined ? cloudSettings.tmdbKey : (state.settings.tmdbKey || ""),
+      omdbKey: cloudSettings.omdbKey !== undefined ? cloudSettings.omdbKey : (state.settings.omdbKey || ""),
+      firebaseConfig: state.settings.firebaseConfig || cloudSettings.firebaseConfig || null,
+      updatedAt: cloudTs
+    };
+  } else if (!localTs && !cloudTs) {
+    state.settings = {
+      lang: cloudSettings.lang || state.settings.lang || "he",
+      region: cloudSettings.region || state.settings.region || "IL",
+      tmdbKey: state.settings.tmdbKey || cloudSettings.tmdbKey || "",
+      omdbKey: state.settings.omdbKey || cloudSettings.omdbKey || "",
+      firebaseConfig: state.settings.firebaseConfig || cloudSettings.firebaseConfig || null,
+      updatedAt: new Date().toISOString()
+    };
+  }
+  saveSettingsToLocal();
+
+  // מיזוג זיכרון הפיד (איחוד מלא ללא איבוד היסטוריה)
+  const cloudFeed = cloudData.feedMemory || {};
+  state.discoverPage = Math.max(state.discoverPage || 1, Number(cloudFeed.discoverPage) || 1);
+  (cloudFeed.seenKeys || []).forEach(k => state.seenKeys.add(k));
+  (cloudFeed.usedSeedKeys || []).forEach(k => state.usedSeedKeys.add(k));
+  saveFeedMemoryToLocal();
+
+  // מיזוג התראות שכבר נשלחו
+  let localNotif = {};
+  try { localNotif = JSON.parse(localStorage.getItem(STORAGE_KEYS.NOTIFIED_EPS) || "{}"); } catch { localNotif = {}; }
+  const mergedNotif = { ...(cloudData.notifiedEps || {}), ...localNotif };
+  localStorage.setItem(STORAGE_KEYS.NOTIFIED_EPS, JSON.stringify(mergedNotif));
+
+  // כתיבת המצב הממוזג לענן כדי שכל המכשירים יהיו זהים
+  await saveUserProfileToCloud(true);
+
+  // החלת ההגדרות שהגיעו מהענן מיד על המסך והפיד
+  populateSettingsInputs();
+  if (state.settings.lang !== prevLang) applyLanguage();
+  document.getElementById("apiNoticeBanner").classList.toggle("hidden", Boolean(state.settings.tmdbKey.trim()));
+
+  if (state.settings.tmdbKey.trim() && state.settings.tmdbKey.trim() !== prevTmdb.trim()) {
+    state.deck = [];
+    state.demoExhausted = false;
+    renderDeck();
+    refillDeckIfNeeded();
+  }
+}
+
 function startRealtimeSync(uid) {
   if (state.unsubSnapshot) state.unsubSnapshot();
+  if (state.unsubUserDoc) state.unsubUserDoc();
+
+  // סנכרון חי להגדרות, מפתחות API וזיכרון פיד מכל מכשיר אחר
+  const userRef = doc(state.db, "users", uid);
+  state.unsubUserDoc = onSnapshot(userRef, (snap) => {
+    if (!snap.exists() || snap.metadata.hasPendingWrites) return;
+    const cloudData = snap.data() || {};
+
+    const cloudSettings = cloudData.settings || {};
+    if (cloudSettings.updatedAt && cloudSettings.updatedAt > (state.settings.updatedAt || "")) {
+      const prevTmdb = state.settings.tmdbKey || "";
+      const prevLang = state.settings.lang || "he";
+      state.settings = {
+        ...state.settings,
+        ...cloudSettings,
+        firebaseConfig: state.settings.firebaseConfig || cloudSettings.firebaseConfig || null
+      };
+      saveSettingsToLocal();
+      populateSettingsInputs();
+      if (state.settings.lang !== prevLang) applyLanguage();
+      document.getElementById("apiNoticeBanner").classList.toggle("hidden", Boolean(state.settings.tmdbKey.trim()));
+      if (state.settings.tmdbKey.trim() !== prevTmdb.trim()) {
+        state.deck = [];
+        state.demoExhausted = false;
+        renderDeck();
+        refillDeckIfNeeded();
+      }
+    }
+
+    if (cloudData.feedMemory) {
+      state.discoverPage = Math.max(state.discoverPage || 1, Number(cloudData.feedMemory.discoverPage) || 1);
+      (cloudData.feedMemory.seenKeys || []).forEach(k => state.seenKeys.add(k));
+      (cloudData.feedMemory.usedSeedKeys || []).forEach(k => state.usedSeedKeys.add(k));
+      saveFeedMemoryToLocal();
+    }
+
+    if (cloudData.notifiedEps) {
+      let localNotif = {};
+      try { localNotif = JSON.parse(localStorage.getItem(STORAGE_KEYS.NOTIFIED_EPS) || "{}"); } catch { localNotif = {}; }
+      localStorage.setItem(STORAGE_KEYS.NOTIFIED_EPS, JSON.stringify({ ...cloudData.notifiedEps, ...localNotif }));
+    }
+  }, (err) => {
+    console.error("User profile snapshot error:", err);
+  });
+
+  // סנכרון חי לספריית הסרטים והסדרות
   const colRef = collection(state.db, "users", uid, "media");
   state.unsubSnapshot = onSnapshot(colRef, (snapshot) => {
     let changed = false;
@@ -661,6 +835,7 @@ function startRealtimeSync(uid) {
     });
     if (changed) {
       saveLocalLibrary();
+      saveFeedMemoryToLocal();
       renderLibrary();
       renderStats();
       checkNewEpisodeNotifications(false);
@@ -674,17 +849,28 @@ function startRealtimeSync(uid) {
 
 async function saveItemToCloud(entry) {
   const key = entry.key;
-  state.library[key] = entry;
+  const existing = state.library[key];
+  const cleanEntry = sanitizeForFirestore({
+    ...entry,
+    key,
+    createdAt: existing?.createdAt || entry.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  });
+
+  state.library[key] = cleanEntry;
   state.seenKeys.add(key);
   saveLocalLibrary();
+  saveFeedMemory();
 
   if (state.user && state.isApproved && state.db) {
     try {
       const ref = doc(state.db, "users", state.user.uid, "media", key);
-      await setDoc(ref, entry, { merge: true });
+      await setDoc(ref, cleanEntry, { merge: true });
+      updateSyncBadge("synced");
     } catch (err) {
       console.error("Cloud write failed:", err);
       updateSyncBadge("error");
+      showToast(`שגיאה בשמירת הפריט לענן: ${err.code || err.message}`, "error");
     }
   }
 }
@@ -698,6 +884,7 @@ async function deleteItemFromCloud(key) {
       await deleteDoc(doc(state.db, "users", state.user.uid, "media", key));
     } catch (err) {
       console.error("Cloud delete failed:", err);
+      showToast(`שגיאה במחיקה מהענן: ${err.code || err.message}`, "error");
     }
   }
 }
@@ -706,13 +893,17 @@ async function pushLocalItemsToCloud(uid) {
   const entries = Object.values(state.library);
   for (const entry of entries) {
     try {
-      await setDoc(doc(state.db, "users", uid, "media", entry.key), entry, { merge: true });
+      const clean = sanitizeForFirestore({
+        ...entry,
+        createdAt: entry.createdAt || new Date().toISOString(),
+        updatedAt: entry.updatedAt || new Date().toISOString()
+      });
+      await setDoc(doc(state.db, "users", uid, "media", clean.key), clean, { merge: true });
     } catch (e) {
       console.warn("Merge item skipped:", entry.key, e);
     }
   }
 }
-
 async function signInWithGoogle() {
   if (!getActiveFirebaseConfig()) {
     switchView("account");
@@ -760,8 +951,16 @@ async function signInWithGoogle() {
 async function signOutAndClean() {
   if (!state.auth) return;
   try {
+    if (state.isApproved) await saveUserProfileToCloud(false);
     if (state.unsubSnapshot) { state.unsubSnapshot(); state.unsubSnapshot = null; }
+    if (state.unsubUserDoc) { state.unsubUserDoc(); state.unsubUserDoc = null; }
     await signOut(state.auth);
+    if (state.isApproved) {
+      localStorage.removeItem(STORAGE_KEYS.LIBRARY);
+      localStorage.removeItem(STORAGE_KEYS.FEED_MEMORY);
+      localStorage.removeItem(STORAGE_KEYS.NOTIFIED_EPS);
+      localStorage.removeItem(STORAGE_KEYS.SETTINGS);
+    }
     if (state.db) {
       await terminate(state.db);
       await clearIndexedDbPersistence(state.db);
@@ -2360,6 +2559,7 @@ async function checkNewEpisodeNotifications(isManualTest = false) {
     }
   }
   localStorage.setItem(STORAGE_KEYS.NOTIFIED_EPS, JSON.stringify(notified));
+  if (foundToday > 0) scheduleUserProfileCloudSave();
 
   if (isManualTest) {
     if (foundToday === 0) {
@@ -2459,8 +2659,10 @@ async function testApiKeys() {
 function exportJsonBackup() {
   const payload = {
     app: "Meir Director's Cut",
-    schema: 1,
+    schema: 2,
     exportedAt: new Date().toISOString(),
+    settings: state.settings,
+    feedMemory: loadFeedMemory(),
     items: state.library
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
@@ -2468,13 +2670,25 @@ function exportJsonBackup() {
   a.href = URL.createObjectURL(blob);
   a.download = `Meir_Directors_Cut_Backup_${new Date().toISOString().slice(0, 10)}.json`;
   a.click();
-  showToast("קובץ הגיבוי הורד בהצלחה!", "success");
+  showToast("קובץ הגיבוי המלא הורד בהצלחה!", "success");
 }
 
 async function importJsonBackup(file) {
   try {
     const text = await file.text();
     const parsed = JSON.parse(text);
+    if (parsed.settings) {
+      state.settings = { ...state.settings, ...parsed.settings, updatedAt: new Date().toISOString() };
+      saveSettingsToLocal();
+      populateSettingsInputs();
+      applyLanguage();
+    }
+    if (parsed.feedMemory) {
+      state.discoverPage = Math.max(state.discoverPage, Number(parsed.feedMemory.discoverPage) || 1);
+      (parsed.feedMemory.seenKeys || []).forEach(k => state.seenKeys.add(k));
+      (parsed.feedMemory.usedSeedKeys || []).forEach(k => state.usedSeedKeys.add(k));
+      saveFeedMemoryToLocal();
+    }
     const items = parsed.items || parsed;
     let count = 0;
     for (const [k, val] of Object.entries(items)) {
@@ -2484,14 +2698,14 @@ async function importJsonBackup(file) {
         count++;
       }
     }
+    await saveUserProfileToCloud(true);
     renderLibrary();
     renderStats();
-    showToast(`יובאו ${count} פריטים בהצלחה!`, "success");
+    showToast(`יובאו ${count} פריטים וההגדרות סונכרנו לענן!`, "success");
   } catch {
     showToast("קובץ JSON אינו תקין", "error");
   }
 }
-
 // =========================================================================
 // 🧭 ניווט ואתחול האפליקציה
 // =========================================================================
@@ -2641,23 +2855,27 @@ function bindEvents() {
   document.getElementById("advancedSearchForm").addEventListener("submit", runAdvancedSearch);
 
   // הגדרות וחשבון
-  document.getElementById("settingLang").addEventListener("change", (e) => {
+  document.getElementById("settingLang").addEventListener("change", async (e) => {
     state.settings.lang = e.target.value;
+    state.settings.updatedAt = new Date().toISOString();
     saveSettingsToLocal();
     applyLanguage();
     state.deck = [];
     renderDeck();
     refillDeckIfNeeded();
     renderLibrary();
+    await saveUserProfileToCloud(true);
   });
 
-  document.getElementById("settingRegion").addEventListener("change", (e) => {
+  document.getElementById("settingRegion").addEventListener("change", async (e) => {
     state.settings.region = e.target.value;
+    state.settings.updatedAt = new Date().toISOString();
     saveSettingsToLocal();
-    showToast("אזור הסטרימינג עודכן!", "success");
+    const synced = await saveUserProfileToCloud(true);
+    showToast(synced ? "אזור הסטרימינג עודכן וסונכרן לענן! ☁️" : "אזור הסטרימינג עודכן מקומית!", "success");
   });
 
-  document.getElementById("btnSaveApiSettings").addEventListener("click", () => {
+  document.getElementById("btnSaveApiSettings").addEventListener("click", async () => {
     const prevFbId = state.settings.firebaseConfig?.projectId || "";
     state.settings.tmdbKey = document.getElementById("inputTmdbKey").value.trim();
     state.settings.omdbKey = document.getElementById("inputOmdbKey").value.trim();
@@ -2675,10 +2893,10 @@ function bindEvents() {
       state.settings.firebaseConfig = null;
     }
 
+    state.settings.updatedAt = new Date().toISOString();
     saveSettingsToLocal();
     const newFbId = state.settings.firebaseConfig?.projectId || "";
 
-    // אם פרויקט Firebase הוחלף, מרעננים את הדף כדי לאתחל חיבור נקי
     if (state.fbApp && newFbId && newFbId !== prevFbId) {
       showToast("הגדרות Firebase נשמרו! טוען מחדש לחיבור לענן...", "success");
       setTimeout(() => location.reload(), 700);
@@ -2686,12 +2904,17 @@ function bindEvents() {
     }
 
     initFirebaseIfConfigured();
+    const synced = await saveUserProfileToCloud(true);
     state.deck = [];
     state.demoExhausted = false;
     refillDeckIfNeeded();
-    showToast("הגדרות ה-API והענן נשמרו בהצלחה!", "success");
+    showToast(
+      synced
+        ? "כל המפתחות וההגדרות נשמרו וסונכרנו לענן בהצלחה! ☁️"
+        : "המפתחות נשמרו מקומית — התחבר ל-Google כדי לסנכרן אותם לענן",
+      "success"
+    );
   });
-
   document.getElementById("btnTestApis").addEventListener("click", testApiKeys);
   document.getElementById("btnEnableNotifs").addEventListener("click", requestNotificationPermission);
   document.getElementById("btnTestNotif").addEventListener("click", () => checkNewEpisodeNotifications(true));
@@ -2705,10 +2928,11 @@ function bindEvents() {
     document.getElementById("authGate").classList.add("hidden");
   });
   document.getElementById("btnGoogleSignOut").addEventListener("click", signOutAndClean);
-  document.getElementById("btnForceCloudSync").addEventListener("click", async () => {
+ document.getElementById("btnForceCloudSync").addEventListener("click", async () => {
     if (state.user && state.isApproved) {
+      const ok = await saveUserProfileToCloud(true);
       await pushLocalItemsToCloud(state.user.uid);
-      showToast("הנתונים סונכרנו לענן!", "success");
+      if (ok) showToast("כל הנתונים, המפתחות וההגדרות סונכרנו לענן! ☁️", "success");
     }
   });
 
