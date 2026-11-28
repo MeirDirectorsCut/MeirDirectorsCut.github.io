@@ -1641,10 +1641,20 @@ async function undoLastSwipe() {
 // =========================================================================
 // 🫧 בועת פרטים מלאים (טריילר אוטומטי, שחקנים, עונות/פרקים, הערות וקישורים)
 // =========================================================================
+function syncModalScrollLock() {
+  const detailOpen = !document.getElementById("detailModalOverlay")?.classList.contains("hidden");
+  const shareOpen = !document.getElementById("shareModalOverlay")?.classList.contains("hidden");
+  const anyOpen = detailOpen || shareOpen;
+  document.documentElement.classList.toggle("modal-open", anyOpen);
+  document.body.classList.toggle("modal-open", anyOpen);
+}
+
 async function openDetailModal(rawItem) {
   const overlay = document.getElementById("detailModalOverlay");
   const content = document.getElementById("detailModalContent");
   overlay.classList.remove("hidden");
+  syncModalScrollLock();
+  content.scrollTop = 0;
   content.innerHTML = `<div class="deck-loader" style="position:relative;min-height:260px;"><div class="spinner"></div></div>`;
 
   const key = itemKey(rawItem.media_type, rawItem.id);
@@ -1654,6 +1664,7 @@ async function openDetailModal(rawItem) {
   }
   state.currentModalItem = item;
   renderDetailModal(item);
+  content.scrollTop = 0;
 }
 
 function closeDetailModal() {
@@ -1662,8 +1673,13 @@ function closeDetailModal() {
   // עוצר את נגן הטריילר מיד עם הסגירה
   document.getElementById("detailModalContent").innerHTML = "";
   state.currentModalItem = null;
+  syncModalScrollLock();
 }
 
+function closeShareModal() {
+  document.getElementById("shareModalOverlay")?.classList.add("hidden");
+  syncModalScrollLock();
+}
 function renderDetailModal(item) {
   const content = document.getElementById("detailModalContent");
   const isTv = item.media_type === "tv";
@@ -1942,6 +1958,7 @@ async function loadSeasonEpisodes(item, seasonNum) {
 function openShareModal(item) {
   state.currentShareItem = item;
   document.getElementById("shareModalOverlay").classList.remove("hidden");
+  syncModalScrollLock();
   drawShareCard(item);
 }
 
@@ -2710,14 +2727,20 @@ async function importJsonBackup(file) {
 // 🧭 ניווט ואתחול האפליקציה
 // =========================================================================
 function switchView(viewName) {
-  document.body.classList.toggle("is-discover-view", viewName === "discover");
+  const isDiscover = viewName === "discover";
+  document.documentElement.classList.toggle("is-discover-view", isDiscover);
+  document.body.classList.toggle("is-discover-view", isDiscover);
   document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
   document.getElementById(`view-${viewName}`)?.classList.add("active");
   document.querySelectorAll(".nav-item").forEach(btn => {
     btn.classList.toggle("active", btn.getAttribute("data-view") === viewName);
   });
 
-  if (viewName !== "discover") window.scrollTo({ top: 0 });
+  if (!isDiscover) {
+    document.documentElement.scrollTop = 0;
+    document.body.scrollTop = 0;
+    window.scrollTo(0, 0);
+  }
   if (viewName === "library") renderLibrary();
   if (viewName === "recs") renderSmartRecommendations();
   if (viewName === "stats") renderStats();
@@ -2734,7 +2757,7 @@ function bindEvents() {
   // ניווט + לחיצה על הלוגו בפינה העליונה מחזירה לפיד הראשי וסוגרת חלונות פתוחים
   const goHome = () => {
     closeDetailModal();
-    document.getElementById("shareModalOverlay")?.classList.add("hidden");
+    closeShareModal();
     switchView("discover");
   };
   const homeBtn = document.getElementById("btnHeaderHome");
@@ -2774,7 +2797,7 @@ function bindEvents() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if (!document.getElementById("shareModalOverlay").classList.contains("hidden")) {
-        document.getElementById("shareModalOverlay").classList.add("hidden");
+        closeShareModal();
       } else if (!document.getElementById("detailModalOverlay").classList.contains("hidden")) {
         closeDetailModal();
       }
@@ -2800,9 +2823,9 @@ function bindEvents() {
 
   const shareOverlay = document.getElementById("shareModalOverlay");
   shareOverlay.addEventListener("click", (e) => {
-    if (e.target === shareOverlay) shareOverlay.classList.add("hidden");
+    if (e.target === shareOverlay) closeShareModal();
   });
-  document.getElementById("btnCloseShareModal").addEventListener("click", () => shareOverlay.classList.add("hidden"));
+  document.getElementById("btnCloseShareModal").addEventListener("click", closeShareModal);
 
   // שיתוף כרטיס
   document.getElementById("btnDownloadShareCard").addEventListener("click", () => {
@@ -2960,6 +2983,7 @@ function bindEvents() {
 
 // הפעלה ראשית
 (function boot() {
+  document.documentElement.classList.add("is-discover-view");
   document.body.classList.add("is-discover-view");
   registerServiceWorker();
   applyLanguage();
