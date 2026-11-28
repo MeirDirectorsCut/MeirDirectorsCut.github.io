@@ -1,0 +1,24 @@
+{
+  "id": "./",
+  "name": "Meir Director's Cut",
+  "short_name": "Director's Cut",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#090d16",
+  "theme_color": "#090d16",
+  "orientation": "portrait-primary",
+  "description": "מעקב סרטים וסדרות חכם בסגנון טינדר עם המלצות אישיות וסנכרון מאובטח בענן של גוגל",
+  "categories": [
+    "entertainment",
+    "lifestyle"
+  ],
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
