@@ -123,6 +123,28 @@
         <button class="cat-tab" data-cat="nope">❌ <span data-i18n="catNope">NOPE</span> <span class="count-badge" id="cnt-nope">0</span></button>
         <button class="cat-tab" data-cat="hide">🚫 <span data-i18n="catHide">HIDE</span> <span class="count-badge" id="cnt-hide">0</span></button>
         <button class="cat-tab" data-cat="all">📚 <span data-i18n="catAll">הכל</span> <span class="count-badge" id="cnt-all">0</span></button>
+        <button id="btnToggleTonightPicker" class="cat-tab tonight-tab" type="button">🎲 מה לראות הערב?</button>
+      </div>
+
+      <div id="tonightPickerPanel" class="tonight-panel glass hidden">
+        <div class="tonight-controls">
+          <select id="tonightType" class="input-glass">
+            <option value="all">סרט או סדרה</option>
+            <option value="movie">סרט בלבד</option>
+            <option value="tv">סדרה בלבד</option>
+          </select>
+          <select id="tonightDuration" class="input-glass">
+            <option value="any">כל אורך</option>
+            <option value="120">עד שעתיים</option>
+            <option value="180">עד 3 שעות</option>
+            <option value="600">מיני-סדרה (עד 10 שעות)</option>
+          </select>
+          <select id="tonightGenre" class="input-glass">
+            <option value="">כל ז'אנר</option>
+          </select>
+          <button id="btnSpinTonight" type="button" class="btn btn-accent">🎲 הגרל מהרשימה</button>
+        </div>
+        <div id="tonightResult" class="tonight-result hidden"></div>
       </div>
 
       <div id="libraryGrid" class="media-grid"></div>
@@ -159,6 +181,19 @@
       </div>
 
       <div id="recsTasteSummary" class="taste-summary glass"></div>
+
+      <form id="aiDirectorForm" class="ai-box glass">
+        <div class="ai-box-header">
+          <strong>🤖 שאל את במאי ה-AI (Gemini)</strong>
+          <span class="muted-text">בקש המלצות חופשיות לפי מצב רוח — התוצאות נפתחות מיד ככרטיסים חיים</span>
+        </div>
+        <div class="ai-prompt-row">
+          <input id="aiDirectorInput" type="text" class="input-glass" placeholder="למשל: 5 מיני-סדרות מתח חכמות בסגנון Severance שאפשר לסיים בסופ״ש..." />
+          <button id="btnRunAiDirector" type="submit" class="btn btn-primary">✨ המלץ לי</button>
+        </div>
+        <div id="aiDirectorResults" class="ai-results-wrap hidden"></div>
+      </form>
+
       <div id="recsSections" class="recs-sections"></div>
     </section>
 
@@ -308,31 +343,29 @@
               </div>
               <input id="inputTmdbKey" type="password" class="input-glass" placeholder="הדבק כאן את ה-API Key (v3 auth) מ-TMDB..." />
             </div>
-
             <div class="form-group">
               <div class="label-with-link">
-                <label for="inputMdblistKey">MDBList API Key (מומלץ! IMDb, RT מבקרים+קהל, Letterboxd, Metacritic, Trakt)</label>
-                <a href="https://mdblist.com/preferences/" target="_blank" rel="noopener noreferrer" class="api-direct-link">🏆 השג מפתח MDBList ↗</a>
+                <label for="inputMdblistKey">MDBList API Key (מומלץ! IMDb, RT מבקרים+קהל, MC, Letterboxd ו-Trakt)</label>
+                <a href="https://mdblist.com/preferences/" target="_blank" rel="noopener noreferrer" class="api-direct-link">🔗 השג מפתח MDBList ↗</a>
               </div>
               <input id="inputMdblistKey" type="password" class="input-glass" placeholder="הדבק כאן מפתח MDBList חינמי..." />
             </div>
-
             <div class="form-group">
               <div class="label-with-link">
-                <label for="inputOmdbKey">OMDb API Key (אופציונלי — גיבוי ל-IMDb, RT ו-Metacritic)</label>
+                <label for="inputOmdbKey">OMDb API Key (גיבוי לדירוגי IMDb, RT ו-Metacritic)</label>
                 <a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener noreferrer" class="api-direct-link">🔗 השג מפתח OMDb ↗</a>
               </div>
               <input id="inputOmdbKey" type="password" class="input-glass" placeholder="הדבק כאן מפתח OMDb..." />
             </div>
-
             <div class="form-group">
               <div class="label-with-link">
-                <label for="inputGeminiKey">Google Gemini API Key (לעוזר AI, המלצות חופשיות ורענון זיכרון ללא ספוילרים)</label>
-                <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer" class="api-direct-link">🧠 השג מפתח Gemini ↗</a>
+                <label for="inputGeminiKey">Google Gemini API Key (אופציונלי — במאי AI ורענון זיכרון ללא ספוילרים)</label>
+                <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer" class="api-direct-link">✨ השג מפתח Gemini ↗</a>
               </div>
               <input id="inputGeminiKey" type="password" class="input-glass" placeholder="הדבק כאן מפתח Gemini (AIza...)..." />
             </div>
           </div>
+          <p class="small-status">✅ מקורות חינמיים פעילים אוטומטית ללא צורך במפתח: <strong>TVMaze</strong> (תאריך ושעת פרק הבא) + <strong>MyAnimeList / Jikan</strong> (דירוג אנימה).</p>
 
           <div class="form-group">
             <div class="label-with-link">
