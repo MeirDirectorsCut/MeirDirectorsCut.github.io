@@ -123,28 +123,6 @@
         <button class="cat-tab" data-cat="nope">❌ <span data-i18n="catNope">NOPE</span> <span class="count-badge" id="cnt-nope">0</span></button>
         <button class="cat-tab" data-cat="hide">🚫 <span data-i18n="catHide">HIDE</span> <span class="count-badge" id="cnt-hide">0</span></button>
         <button class="cat-tab" data-cat="all">📚 <span data-i18n="catAll">הכל</span> <span class="count-badge" id="cnt-all">0</span></button>
-        <button id="btnToggleTonightPicker" class="cat-tab tonight-tab" type="button">🎲 מה לראות הערב?</button>
-      </div>
-
-      <div id="tonightPickerPanel" class="tonight-panel glass hidden">
-        <div class="tonight-controls">
-          <select id="tonightType" class="input-glass">
-            <option value="all">סרט או סדרה</option>
-            <option value="movie">סרט בלבד</option>
-            <option value="tv">סדרה בלבד</option>
-          </select>
-          <select id="tonightDuration" class="input-glass">
-            <option value="any">כל אורך</option>
-            <option value="120">עד שעתיים</option>
-            <option value="180">עד 3 שעות</option>
-            <option value="600">מיני-סדרה (עד 10 שעות)</option>
-          </select>
-          <select id="tonightGenre" class="input-glass">
-            <option value="">כל ז'אנר</option>
-          </select>
-          <button id="btnSpinTonight" type="button" class="btn btn-accent">🎲 הגרל מהרשימה</button>
-        </div>
-        <div id="tonightResult" class="tonight-result hidden"></div>
       </div>
 
       <div id="libraryGrid" class="media-grid"></div>
@@ -181,19 +159,6 @@
       </div>
 
       <div id="recsTasteSummary" class="taste-summary glass"></div>
-
-      <form id="aiDirectorForm" class="ai-box glass">
-        <div class="ai-box-header">
-          <strong>🤖 שאל את במאי ה-AI (Gemini)</strong>
-          <span class="muted-text">בקש המלצות חופשיות לפי מצב רוח — התוצאות נפתחות מיד ככרטיסים חיים</span>
-        </div>
-        <div class="ai-prompt-row">
-          <input id="aiDirectorInput" type="text" class="input-glass" placeholder="למשל: 5 מיני-סדרות מתח חכמות בסגנון Severance שאפשר לסיים בסופ״ש..." />
-          <button id="btnRunAiDirector" type="submit" class="btn btn-primary">✨ המלץ לי</button>
-        </div>
-        <div id="aiDirectorResults" class="ai-results-wrap hidden"></div>
-      </form>
-
       <div id="recsSections" class="recs-sections"></div>
     </section>
 
