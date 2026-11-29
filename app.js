@@ -483,6 +483,53 @@ function escapeHtml(str = "") {
   return String(str).replace(/[&<>"']/g, s => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[s]));
 }
 
+const apiMemCache = new Map();
+const enrichMemCache = new Map();
+let activeBusyCount = 0;
+
+function cacheSet(map, key, value, maxSize = 250) {
+  if (map.size >= maxSize) map.delete(map.keys().next().value);
+  map.set(key, { value, ts: Date.now() });
+}
+
+function cacheGet(map, key, ttlMs = 15 * 60 * 1000) {
+  const hit = map.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.ts > ttlMs) { map.delete(key); return null; }
+  return hit.value;
+}
+
+function setGlobalBusy(isBusy) {
+  activeBusyCount = Math.max(0, activeBusyCount + (isBusy ? 1 : -1));
+  document.getElementById("globalTopLoader")?.classList.toggle("hidden", activeBusyCount === 0);
+}
+
+function setBtnBusy(btnOrId, isBusy, busyLabel = "מבצע...") {
+  const btn = typeof btnOrId === "string" ? document.getElementById(btnOrId) : btnOrId;
+  if (!btn) return;
+  if (isBusy) {
+    if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.classList.add("is-busy");
+    btn.innerHTML = `<span class="mini-spinner"></span><span>${escapeHtml(busyLabel)}</span>`;
+  } else {
+    btn.disabled = false;
+    btn.classList.remove("is-busy");
+    if (btn.dataset.origHtml) {
+      btn.innerHTML = btn.dataset.origHtml;
+      delete btn.dataset.origHtml;
+    }
+  }
+}
+
+function renderInlineLoader(text) {
+  return `<div class="inline-loader"><span class="mini-spinner"></span><span>${escapeHtml(text)}</span></div>`;
+}
+
+function renderSkeletonCards(count = 6) {
+  return Array.from({ length: count }, () => `<div class="skeleton-card"></div>`).join("");
+}
+
 function showToast(message, type = "info", undoCb = null) {
   const container = document.getElementById("toastContainer");
   const el = document.createElement("div");
@@ -915,17 +962,20 @@ async function deleteItemFromCloud(key) {
 
 async function pushLocalItemsToCloud(uid) {
   const entries = Object.values(state.library);
-  for (const entry of entries) {
-    try {
-      const clean = sanitizeForFirestore({
-        ...entry,
-        createdAt: entry.createdAt || new Date().toISOString(),
-        updatedAt: entry.updatedAt || new Date().toISOString()
-      });
-      await setDoc(doc(state.db, "users", uid, "media", clean.key), clean, { merge: true });
-    } catch (e) {
-      console.warn("Merge item skipped:", entry.key, e);
-    }
+  const chunkSize = 8;
+  for (let i = 0; i < entries.length; i += chunkSize) {
+    await Promise.all(entries.slice(i, i + chunkSize).map(async (entry) => {
+      try {
+        const clean = sanitizeForFirestore({
+          ...entry,
+          createdAt: entry.createdAt || new Date().toISOString(),
+          updatedAt: entry.updatedAt || new Date().toISOString()
+        });
+        await setDoc(doc(state.db, "users", uid, "media", clean.key), clean, { merge: true });
+      } catch (e) {
+        console.warn("Merge item skipped:", entry.key, e);
+      }
+    }));
   }
 }
 async function signInWithGoogle() {
@@ -1018,18 +1068,31 @@ async function tmdbFetch(path, params = {}) {
   Object.entries(params).forEach(([k, v]) => {
     if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, v);
   });
-  const res = await fetch(url.toString());
+  const urlStr = url.toString();
+  const cached = cacheGet(apiMemCache, urlStr);
+  if (cached) return cached;
+
+  const res = await fetch(urlStr);
   if (!res.ok) throw new Error(`TMDB ${res.status}`);
-  return res.json();
+  const data = await res.json();
+  cacheSet(apiMemCache, urlStr, data, 300);
+  return data;
 }
 
-async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 3500) {
+async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 2200) {
+  const isGet = !options.method || options.method.toUpperCase() === "GET";
+  if (isGet) {
+    const cached = cacheGet(apiMemCache, url, 20 * 60 * 1000);
+    if (cached) return cached;
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, { ...options, signal: controller.signal });
     if (!res.ok) return null;
-    return await res.json();
+    const data = await res.json();
+    if (isGet && data) cacheSet(apiMemCache, url, data, 300);
+    return data;
   } catch {
     return null;
   } finally {
@@ -1155,6 +1218,22 @@ async function enrichMediaItem(raw) {
   const type = raw.media_type === "tv" ? "tv" : "movie";
   const key = itemKey(type, raw.id);
   const existing = state.library[key];
+  const eCacheKey = `${key}_${state.settings.lang}_${state.settings.region}_${Boolean(state.settings.mdblistKey)}_${Boolean(state.settings.omdbKey)}`;
+
+  const cachedRich = cacheGet(enrichMemCache, eCacheKey, 30 * 60 * 1000);
+  if (cachedRich) {
+    return {
+      ...cachedRich,
+      category: existing?.category ?? cachedRich.category ?? null,
+      userRating: existing?.userRating ?? null,
+      notes: existing?.notes || "",
+      links: existing?.links || [],
+      watchedEpisodes: existing?.watchedEpisodes || {},
+      matchScore: raw.matchScore || cachedRich.matchScore || null,
+      createdAt: existing?.createdAt || cachedRich.createdAt,
+      updatedAt: existing?.updatedAt || cachedRich.updatedAt
+    };
+  }
 
   try {
     const detail = await tmdbFetch(`/${type}/${raw.id}`, {
@@ -1234,7 +1313,7 @@ async function enrichMediaItem(raw) {
       name: detail.next_episode_to_air.name
     } : null);
 
-    return {
+   const enrichedObj = {
       key,
       id: detail.id,
       media_type: type,
@@ -1275,6 +1354,8 @@ async function enrichMediaItem(raw) {
       updatedAt: new Date().toISOString(),
       enriched: true
     };
+    cacheSet(enrichMemCache, eCacheKey, enrichedObj, 200);
+    return enrichedObj;
   } catch (err) {
     console.warn("Enrich fallback:", err);
     return {
@@ -1526,8 +1607,8 @@ function renderDemoFinishedCard() {
 async function refillDeckIfNeeded() {
   if (state.isLoadingDeck || state.deck.length >= 6) return;
   state.isLoadingDeck = true;
+  setGlobalBusy(true);
   document.getElementById("deckLoader").classList.toggle("hidden", state.deck.length > 0);
-
   try {
     const tmdbKey = state.settings.tmdbKey.trim();
     document.getElementById("apiNoticeBanner").classList.toggle("hidden", Boolean(tmdbKey));
@@ -1715,12 +1796,12 @@ async function refillDeckIfNeeded() {
       return;
     }
 
-    // מעשירים מיד את 4 הראשונים כדי שגם הכרטיס העליון וגם הכרטיס שמתחתיו יהיו מוכנים ב-100%
-    const firstBatch = await Promise.all(chosen.slice(0, 4).map(enrichMediaItem));
-    state.deck.push(...firstBatch, ...chosen.slice(4));
+    // מעשירים מיד את 2 הראשונים (זמן טעינה כפול במהירות) ואת השאר במקביל ברקע
+    const firstBatch = await Promise.all(chosen.slice(0, 2).map(enrichMediaItem));
+    state.deck.push(...firstBatch, ...chosen.slice(2));
     renderDeck();
 
-    chosen.slice(4).forEach(async (raw) => {
+    chosen.slice(2).forEach(async (raw) => {
       const rich = await enrichMediaItem(raw);
       const idx = state.deck.findIndex(d => d.id === raw.id && d.media_type === raw.media_type);
       if (idx !== -1) {
@@ -1733,6 +1814,7 @@ async function refillDeckIfNeeded() {
     showToast("שגיאה בטעינת המלצות מ-TMDB — בדוק חיבור או מפתח API", "error");
   } finally {
     state.isLoadingDeck = false;
+    setGlobalBusy(false);
     document.getElementById("deckLoader").classList.add("hidden");
   }
 }
@@ -1983,8 +2065,8 @@ async function commitSwipe(action, cardEl = null, itemObj = null) {
   };
 
   await saveItemToCloud(entry);
-  renderLibrary();
-  renderStats();
+  if (document.getElementById("view-library")?.classList.contains("active")) renderLibrary();
+  if (document.getElementById("view-stats")?.classList.contains("active")) renderStats();
 }
 
 async function undoLastSwipe() {
@@ -2191,7 +2273,9 @@ function renderDetailModal(item) {
       return;
     }
     box.classList.remove("hidden");
-    box.textContent = "🧠 במאי ה-AI מכין סקירה קצרה ללא ספוילרים...";
+    box.innerHTML = renderInlineLoader("במאי ה-AI מכין סקירה חכמה ללא ספוילרים...");
+    setBtnBusy("btnAiRecap", true, "מכין סקירה...");
+    setGlobalBusy(true);
     const langName = state.settings.lang === "he" ? "Hebrew" : "English";
     const prompt = isTv
       ? `Provide a concise, engaging spoiler-free overview and "before you watch the next season" refresher for the TV series "${item.title}" (${item.release_year || ""}). Include the premise, tone, who it's for, and what makes it stand out. NO SPOILERS. Write strictly in ${langName}. Max 130 words.`
@@ -2200,9 +2284,11 @@ function renderDetailModal(item) {
       box.textContent = await callGeminiApi(prompt);
     } catch (err) {
       box.textContent = `שגיאה ב-Gemini AI: ${err.message}`;
+    } finally {
+      setBtnBusy("btnAiRecap", false);
+      setGlobalBusy(false);
     }
   });
-
   document.getElementById("btnSaveModalNotes")?.addEventListener("click", async () => {
     item.notes = document.getElementById("modalNotesTextarea").value;
     if (!item.category) item.category = "like";
@@ -2262,7 +2348,7 @@ function updateEpisodeProgressBadge(item) {
 async function loadSeasonEpisodes(item, seasonNum) {
   const container = document.getElementById("episodesContainer");
   if (!container) return;
-  container.innerHTML = `<div class="muted-text" style="padding:12px;">טוען פרקי עונה ${seasonNum}...</div>`;
+  container.innerHTML = `<div style="padding:8px;">${renderInlineLoader(`טוען פרקי עונה ${seasonNum}...`)}</div>`;
 
   let episodes = [];
   if (state.settings.tmdbKey.trim()) {
@@ -2646,8 +2732,10 @@ async function runAiDirectorQuery(e) {
     return;
   }
 
-  statusEl.textContent = "✨ עוזר הקולנוע החכם חושב ומאתר עבורך תכנים אמיתיים...";
-  out.innerHTML = "";
+  setBtnBusy("btnAiAskSubmit", true, "חושב...");
+  setGlobalBusy(true);
+  statusEl.innerHTML = renderInlineLoader("שלב 1/2: מנתח את הטעם שלך ופונה ל-Gemini AI...");
+  out.innerHTML = renderSkeletonCards(6);
 
   const loved = Object.values(state.library)
     .filter(i => i.category === "like" || (i.userRating && i.userRating >= 8))
@@ -2670,20 +2758,18 @@ Schema: [{"title":"Exact English Title","year":2022,"type":"movie" or "tv","reas
     if (start === -1 || end === -1) throw new Error("לא התקבלה רשימה מובנית מה-AI");
     const recs = JSON.parse(rawText.slice(start, end + 1));
 
-    const resolved = [];
-    for (const r of recs.slice(0, 6)) {
+    statusEl.innerHTML = renderInlineLoader("שלב 2/2: מאתר פוסטרים, טריילרים ודירוגים חיים במקביל...");
+
+    // שליפה מקבילית של כל 6 התוצאות בו-זמנית (מהיר פי 5!)
+    const resolved = await Promise.all(recs.slice(0, 6).map(async (r) => {
+      const type = r.type === "tv" ? "tv" : "movie";
       if (state.settings.tmdbKey.trim()) {
-        const type = r.type === "tv" ? "tv" : "movie";
         const search = await tmdbFetch(`/search/${type}`, { query: r.title, language: tmdbLang() }).catch(() => null);
         const hit = search?.results?.[0];
-        if (hit) {
-          resolved.push({ ...hit, media_type: type, _aiReason: r.reason || "" });
-          continue;
-        }
+        if (hit) return { ...hit, media_type: type, _aiReason: r.reason || "" };
       }
-      resolved.push({ id: Math.floor(Math.random() * 1e6), media_type: r.type === "tv" ? "tv" : "movie", title: r.title, release_year: String(r.year || ""), _aiReason: r.reason || "", _unlinked: true });
-    }
-
+      return { id: Math.floor(Math.random() * 1e6), media_type: type, title: r.title, release_year: String(r.year || ""), _aiReason: r.reason || "", _unlinked: true };
+    }));
     statusEl.textContent = `✨ נמצאו ${resolved.length} המלצות מותאמות במיוחד עבורך:`;
     out.innerHTML = resolved.map(it => {
       const k = itemKey(it.media_type, it.id);
@@ -2714,6 +2800,9 @@ Schema: [{"title":"Exact English Title","year":2022,"type":"movie" or "tv","reas
   } catch (err) {
     statusEl.textContent = "";
     out.innerHTML = `<div class="empty-state">לא ניתן היה להפיק המלצות AI: ${escapeHtml(err.message)}</div>`;
+  } finally {
+    setBtnBusy("btnAiAskSubmit", false);
+    setGlobalBusy(false);
   }
 }
 
@@ -2732,10 +2821,13 @@ async function runTonightPicker() {
   const genreId = Number(document.getElementById("tonightGenre").value || 0);
   const box = document.getElementById("tonightResultBox");
 
+  setBtnBusy("btnSpinTonight", true, "מגריל...");
+  setGlobalBusy(true);
   box.classList.remove("hidden");
-  box.innerHTML = `<div class="muted-text">🎲 מגריל את הבחירה המושלמת להערב...</div>`;
+  box.innerHTML = renderInlineLoader("מגריל עבורך את הבחירה הכי מתאימה להערב...");
 
   let pick = null;
+  try {
 
   if (source === "discover" && state.settings.tmdbKey.trim()) {
     try {
@@ -2799,6 +2891,10 @@ async function runTonightPicker() {
     openDetailModal(pick);
   });
   document.getElementById("btnRespinTonight")?.addEventListener("click", runTonightPicker);
+  } finally {
+    setBtnBusy("btnSpinTonight", false);
+    setGlobalBusy(false);
+  }
 }
 // =========================================================================
 // ✨ דף 3: מנוע המלצות חכם
@@ -2821,7 +2917,9 @@ async function renderSmartRecommendations() {
     return;
   }
 
-  sectionsEl.innerHTML = `<div class="deck-loader" style="position:relative;min-height:180px;"><div class="spinner"></div></div>`;
+  setBtnBusy("btnRefreshRecs", true, "טוען...");
+  setGlobalBusy(true);
+  sectionsEl.innerHTML = `${renderInlineLoader("מחשב המלצות חכמות לפי הטעם שלך...")}<div class="media-grid" style="margin-top:12px;">${renderSkeletonCards(6)}</div>`;
 
   try {
     const blocks = [];
@@ -2864,6 +2962,9 @@ async function renderSmartRecommendations() {
   } catch (err) {
     console.error(err);
     sectionsEl.innerHTML = `<div class="empty-state">לא ניתן לטעון המלצות כרגע. בדוק את מפתח ה-TMDB שלך.</div>`;
+  } finally {
+    setBtnBusy("btnRefreshRecs", false);
+    setGlobalBusy(false);
   }
 }
 
@@ -2934,8 +3035,11 @@ async function runAdvancedSearch(e) {
     return;
   }
 
-  statusEl.textContent = "מחפש במאגר העולמי...";
-  grid.innerHTML = `<div class="deck-loader" style="position:relative;min-height:140px;"><div class="spinner"></div></div>`;
+  const submitBtn = e.target?.querySelector('button[type="submit"]');
+  setBtnBusy(submitBtn, true, "מחפש...");
+  setGlobalBusy(true);
+  statusEl.innerHTML = renderInlineLoader("מחפש במאגר העולמי לפי הפילטרים שבחרת...");
+  grid.innerHTML = renderSkeletonCards(8);
 
   try {
     let personId = "";
@@ -3006,6 +3110,9 @@ async function runAdvancedSearch(e) {
     console.error(err);
     statusEl.textContent = "אירעה שגיאה בחיפוש.";
     grid.innerHTML = "";
+  } finally {
+    setBtnBusy(submitBtn, false);
+    setGlobalBusy(false);
   }
 }
 
@@ -3249,41 +3356,43 @@ function populateSettingsInputs() {
 
 async function testApiKeys() {
   const out = document.getElementById("apiTestOutput");
-  out.textContent = "בודק את כל חיבורי ה-API...";
-  const msgs = [];
+  setBtnBusy("btnTestApis", true, "בודק...");
+  setGlobalBusy(true);
+  out.innerHTML = renderInlineLoader("בודק את כל חיבורי ה-API במקביל...");
 
   const tmdb = document.getElementById("inputTmdbKey").value.trim();
-  if (tmdb) {
-    const r = await fetchJsonWithTimeout(`https://api.themoviedb.org/3/configuration?api_key=${encodeURIComponent(tmdb)}`);
-    msgs.push(r ? "✅ TMDB תקין" : "❌ TMDB שגוי");
-  } else msgs.push("⚪ TMDB לא הוזן");
-
   const mdb = document.getElementById("inputMdblistKey").value.trim();
-  if (mdb) {
-    const r = await fetchJsonWithTimeout(`https://api.mdblist.com/tmdb/show/1396?apikey=${encodeURIComponent(mdb)}`)
-      || await fetchJsonWithTimeout(`https://mdblist.com/api/?apikey=${encodeURIComponent(mdb)}&tm=1396&m=show`);
-    msgs.push(r && Array.isArray(r.ratings) ? "✅ MDBList תקין (IMDb/RT/MC/LB/Trakt)" : "❌ MDBList שגוי");
-  } else msgs.push("⚪ MDBList אופציונלי");
-
   const omdb = document.getElementById("inputOmdbKey").value.trim();
-  if (omdb) {
-    const d = await fetchJsonWithTimeout(`https://www.omdbapi.com/?i=tt0903747&apikey=${encodeURIComponent(omdb)}`);
-    msgs.push(d?.Response === "True" ? "✅ OMDb תקין" : "❌ OMDb שגוי");
-  }
-
   const gem = document.getElementById("inputGeminiKey").value.trim();
-  if (gem) {
-    try {
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(gem)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ contents: [{ parts: [{ text: "OK" }] }] })
-      });
-      msgs.push(res.ok ? "✅ Gemini AI תקין" : `❌ Gemini (${res.status})`);
-    } catch { msgs.push("❌ Gemini שגיאת רשת"); }
-  } else msgs.push("⚪ Gemini אופציונלי");
 
-  out.textContent = msgs.join("  |  ");
+  try {
+    const results = await Promise.all([
+      tmdb
+        ? fetchJsonWithTimeout(`https://api.themoviedb.org/3/configuration?api_key=${encodeURIComponent(tmdb)}`, {}, 3500)
+            .then(r => r ? "✅ TMDB תקין" : "❌ TMDB שגוי")
+        : Promise.resolve("⚪ TMDB לא הוזן"),
+      mdb
+        ? fetchJsonWithTimeout(`https://api.mdblist.com/tmdb/show/1396?apikey=${encodeURIComponent(mdb)}`, {}, 3500)
+            .then(r => r || fetchJsonWithTimeout(`https://mdblist.com/api/?apikey=${encodeURIComponent(mdb)}&tm=1396&m=show`, {}, 3500))
+            .then(r => r && Array.isArray(r.ratings) ? "✅ MDBList תקין (IMDb/RT/MC/LB/Trakt)" : "❌ MDBList שגוי")
+        : Promise.resolve("⚪ MDBList אופציונלי"),
+      omdb
+        ? fetchJsonWithTimeout(`https://www.omdbapi.com/?i=tt0903747&apikey=${encodeURIComponent(omdb)}`, {}, 3500)
+            .then(d => d?.Response === "True" ? "✅ OMDb תקין" : "❌ OMDb שגוי")
+        : Promise.resolve(""),
+      gem
+        ? fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(gem)}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ contents: [{ parts: [{ text: "OK" }] }] })
+          }).then(res => res.ok ? "✅ Gemini AI תקין" : `❌ Gemini (${res.status})`).catch(() => "❌ Gemini שגיאת רשת")
+        : Promise.resolve("⚪ Gemini אופציונלי")
+    ]);
+    out.textContent = results.filter(Boolean).join("  |  ");
+  } finally {
+    setBtnBusy("btnTestApis", false);
+    setGlobalBusy(false);
+  }
 }
 
 function exportJsonBackup() {
@@ -3584,10 +3693,16 @@ function bindEvents() {
   });
   document.getElementById("btnGoogleSignOut").addEventListener("click", signOutAndClean);
  document.getElementById("btnForceCloudSync").addEventListener("click", async () => {
-    if (state.user && state.isApproved) {
+    if (!state.user || !state.isApproved) return;
+    setBtnBusy("btnForceCloudSync", true, "מסנכרן...");
+    setGlobalBusy(true);
+    try {
       const ok = await saveUserProfileToCloud(true);
       await pushLocalItemsToCloud(state.user.uid);
       if (ok) showToast("כל הנתונים, המפתחות וההגדרות סונכרנו לענן! ☁️", "success");
+    } finally {
+      setBtnBusy("btnForceCloudSync", false);
+      setGlobalBusy(false);
     }
   });
 
