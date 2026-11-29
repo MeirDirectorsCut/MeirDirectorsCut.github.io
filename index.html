@@ -6,6 +6,9 @@
   <meta name="theme-color" content="#090d16" />
   <meta name="description" content="Meir Director's Cut — אפליקציית מעקב סרטים וסדרות חכמה בסגנון טינדר עם סנכרון ענן" />
   <title>Meir Director's Cut</title>
+  <link rel="preconnect" href="https://api.themoviedb.org" crossorigin />
+  <link rel="preconnect" href="https://image.tmdb.org" crossorigin />
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin />
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon.svg" />
@@ -29,12 +32,18 @@
     </div>
   </div>
 
+  <!-- פס טעינה גלובלי לכל פעולת רקע / AI / חיפוש -->
+  <div id="globalTopLoader" class="global-top-loader hidden" aria-hidden="true"></div>
+
   <!-- כותרת עליונה -->
   <header class="top-header glass">
     <div id="btnHeaderHome" class="header-left" role="button" tabindex="0" title="חזור לפיד הראשי">
       <img src="./icon.svg" alt="Logo" class="header-logo" />
       <div>
-        <div class="header-title">Meir Director's Cut</div>
+        <div class="header-title" dir="ltr">
+          <span class="brand-meir">MEIR</span>
+          <span class="brand-cut">Director's Cut</span>
+        </div>
         <div id="syncBadge" class="sync-badge local">🟠 מצב מקומי</div>
       </div>
     </div>
