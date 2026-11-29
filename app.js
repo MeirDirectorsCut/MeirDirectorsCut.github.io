@@ -62,7 +62,15 @@ const I18N = {
     navAccount: "חשבון",
     searchLibraryPlaceholder: "חפש ברשימות, הערות או קישורים...",
     sortNewest: "עודכן לאחרונה",
-    sortRating: "דירוג גבוה",
+    sortMyRating: "הדירוג שלי",
+    sortRating: "ציון הבמאי / דירוג",
+    tonightBtn: "מה לראות הערב?",
+    tonightTitle: "🎲 מה לראות הערב?",
+    tonightDesc: "בחר כמה זמן פנוי יש לך ומה בא לך — והאפליקציה תבחר עבורך את ההתאמה הכי טובה.",
+    aiRecsTitle: "🧠 שאל את עוזר הקולנוע החכם (Gemini AI)",
+    aiTag: "מותאם אישית",
+    aiPromptPlaceholder: "למשל: 5 מיני-סדרות מתח חכמות שאפשר לסיים בסופ״ש, או סרט בסגנון Inception...",
+    askAiBtn: "המלץ לי",
     sortTitle: "לפי שם",
     sortYear: "שנת יציאה",
     catLike: "LIKE",
@@ -159,7 +167,15 @@ const I18N = {
     navAccount: "Account",
     searchLibraryPlaceholder: "Search lists, notes, or links...",
     sortNewest: "Recently Updated",
-    sortRating: "Highest Rated",
+    sortMyRating: "My Rating",
+    sortRating: "Director's Score / Rating",
+    tonightBtn: "What to Watch Tonight?",
+    tonightTitle: "🎲 What to Watch Tonight?",
+    tonightDesc: "Pick your mood and available time — and get the best match instantly.",
+    aiRecsTitle: "🧠 Ask the AI Film Curator (Gemini AI)",
+    aiTag: "Personalized",
+    aiPromptPlaceholder: "e.g., 5 smart thriller miniseries for a weekend, or a movie like Inception...",
+    askAiBtn: "Recommend",
     sortTitle: "Title (A-Z)",
     sortYear: "Release Year",
     catLike: "LIKE",
@@ -2493,7 +2509,12 @@ function renderLibrary() {
   });
 
   filtered.sort((a, b) => {
-    if (sortBy === "rating") return (b.vote_average || 0) - (a.vote_average || 0);
+    if (sortBy === "myrating") return Number(b.userRating || 0) - Number(a.userRating || 0);
+    if (sortBy === "rating") {
+      const scoreA = a.ratings?.unified || (Number(a.vote_average || 0) * 10);
+      const scoreB = b.ratings?.unified || (Number(b.vote_average || 0) * 10);
+      return scoreB - scoreA;
+    }
     if (sortBy === "title") return (a.title || "").localeCompare(b.title || "");
     if (sortBy === "year") return Number(b.release_year || 0) - Number(a.release_year || 0);
     return new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0);
@@ -2612,20 +2633,21 @@ async function callGeminiApi(prompt) {
 }
 
 async function runAiDirectorQuery(e) {
-  e.preventDefault();
-  const input = document.getElementById("aiDirectorInput");
-  const out = document.getElementById("aiDirectorResults");
-  const userQuery = (input.value || "").trim();
+  if (e) e.preventDefault();
+  const input = document.getElementById("aiAskInput");
+  const statusEl = document.getElementById("aiRecsStatus");
+  const out = document.getElementById("aiRecsResults");
+  const userQuery = (input?.value || "").trim();
   if (!userQuery) return;
 
   if (!state.settings.geminiKey?.trim()) {
-    showToast("כדי להשתמש בבמאי ה-AI, הוסף מפתח Gemini חינמי במסך 'חשבון'", "info");
+    showToast("כדי להשתמש בעוזר ה-AI, הוסף מפתח Gemini חינמי במסך 'חשבון'", "info");
     switchView("account");
     return;
   }
 
-  out.classList.remove("hidden");
-  out.innerHTML = `<div class="muted-text">✨ במאי ה-AI חושב ומאתר עבורך תכנים אמיתיים...</div>`;
+  statusEl.textContent = "✨ עוזר הקולנוע החכם חושב ומאתר עבורך תכנים אמיתיים...";
+  out.innerHTML = "";
 
   const loved = Object.values(state.library)
     .filter(i => i.category === "like" || (i.userRating && i.userRating >= 8))
@@ -2662,28 +2684,25 @@ Schema: [{"title":"Exact English Title","year":2022,"type":"movie" or "tv","reas
       resolved.push({ id: Math.floor(Math.random() * 1e6), media_type: r.type === "tv" ? "tv" : "movie", title: r.title, release_year: String(r.year || ""), _aiReason: r.reason || "", _unlinked: true });
     }
 
-    out.innerHTML = `
-      <div class="media-grid">
-        ${resolved.map(it => {
-          const k = itemKey(it.media_type, it.id);
-          const yr = it.release_year || (it.release_date || it.first_air_date || "").slice(0, 4);
-          return `
-            <div class="media-card">
-              <div class="media-poster-wrap" data-ai-key="${escapeHtml(k)}">
-                <img src="${posterUrl(it.poster_path)}" alt="${escapeHtml(it.title || it.name)}" loading="lazy" />
-                <span class="badge media-poster-badge ${it.media_type === "tv" ? "badge-tv" : "badge-movie"}">${it.media_type === "tv" ? t("series") : t("movie")}</span>
-                ${it.vote_average ? `<span class="media-rating-badge">⭐ ${Number(it.vote_average).toFixed(1)}</span>` : ""}
-              </div>
-              <div class="media-body">
-                <div class="media-title" data-ai-key="${escapeHtml(k)}">${escapeHtml(it.title || it.name)}</div>
-                <div class="media-sub">${escapeHtml(yr)}</div>
-                <p class="ai-reason-note">${escapeHtml(it._aiReason)}</p>
-              </div>
-            </div>
-          `;
-        }).join("")}
-      </div>
-    `;
+    statusEl.textContent = `✨ נמצאו ${resolved.length} המלצות מותאמות במיוחד עבורך:`;
+    out.innerHTML = resolved.map(it => {
+      const k = itemKey(it.media_type, it.id);
+      const yr = it.release_year || (it.release_date || it.first_air_date || "").slice(0, 4);
+      return `
+        <div class="media-card">
+          <div class="media-poster-wrap" data-ai-key="${escapeHtml(k)}">
+            <img src="${posterUrl(it.poster_path)}" alt="${escapeHtml(it.title || it.name)}" loading="lazy" />
+            <span class="badge media-poster-badge ${it.media_type === "tv" ? "badge-tv" : "badge-movie"}">${it.media_type === "tv" ? t("series") : t("movie")}</span>
+            ${it.vote_average ? `<span class="media-rating-badge">⭐ ${Number(it.vote_average).toFixed(1)}</span>` : ""}
+          </div>
+          <div class="media-body">
+            <div class="media-title" data-ai-key="${escapeHtml(k)}">${escapeHtml(it.title || it.name)}</div>
+            <div class="media-sub">${escapeHtml(yr)}</div>
+            <p class="ai-reason-text">${escapeHtml(it._aiReason)}</p>
+          </div>
+        </div>
+      `;
+    }).join("");
 
     const map = new Map(resolved.map(it => [itemKey(it.media_type, it.id), it]));
     out.querySelectorAll("[data-ai-key]").forEach(el => {
@@ -2693,67 +2712,94 @@ Schema: [{"title":"Exact English Title","year":2022,"type":"movie" or "tv","reas
       });
     });
   } catch (err) {
+    statusEl.textContent = "";
     out.innerHTML = `<div class="empty-state">לא ניתן היה להפיק המלצות AI: ${escapeHtml(err.message)}</div>`;
   }
 }
 
 let lastTonightKey = "";
-function populateTonightGenres() {
-  const sel = document.getElementById("tonightGenre");
-  if (!sel) return;
-  const current = sel.value;
-  const genreSet = new Set();
-  Object.values(state.library)
-    .filter(i => i.category === "like")
-    .forEach(i => (i.genres || []).forEach(g => genreSet.add(g.name)));
-  sel.innerHTML = `<option value="">כל ז'אנר</option>` +
-    Array.from(genreSet).sort().map(g => `<option value="${escapeHtml(g)}">${escapeHtml(g)}</option>`).join("");
-  if (current && genreSet.has(current)) sel.value = current;
+function openTonightModal() {
+  document.getElementById("tonightModalOverlay")?.classList.remove("hidden");
+}
+function closeTonightModal() {
+  document.getElementById("tonightModalOverlay")?.classList.add("hidden");
 }
 
-function runTonightPicker() {
+async function runTonightPicker() {
+  const source = document.getElementById("tonightSource").value;
   const type = document.getElementById("tonightType").value;
-  const maxDur = document.getElementById("tonightDuration").value;
-  const genre = document.getElementById("tonightGenre").value;
-  const box = document.getElementById("tonightResult");
-
-  let pool = Object.values(state.library).filter(it => {
-    if (it.category !== "like") return false;
-    if (type !== "all" && it.media_type !== type) return false;
-    if (maxDur !== "any" && Number(it.total_runtime_mins || 120) > Number(maxDur)) return false;
-    if (genre && !(it.genres || []).some(g => g.name === genre)) return false;
-    return true;
-  });
+  const maxDur = Number(document.getElementById("tonightMaxTime").value || 0);
+  const genreId = Number(document.getElementById("tonightGenre").value || 0);
+  const box = document.getElementById("tonightResultBox");
 
   box.classList.remove("hidden");
-  if (pool.length === 0) {
-    box.innerHTML = `<div class="muted-text">לא נמצאו פריטים ברשימת ה-LIKE שתואמים לפילטרים. נסה להרחיב את הבחירה!</div>`;
+  box.innerHTML = `<div class="muted-text">🎲 מגריל את הבחירה המושלמת להערב...</div>`;
+
+  let pick = null;
+
+  if (source === "discover" && state.settings.tmdbKey.trim()) {
+    try {
+      const pickType = type === "all" ? (Math.random() < 0.55 ? "movie" : "tv") : type;
+      const mappedGenre = genreId ? mapGenresForMediaType([genreId], pickType)[0] : "";
+      const params = {
+        sort_by: "vote_average.desc",
+        "vote_count.gte": pickType === "movie" ? 200 : 100,
+        "vote_average.gte": 7.0,
+        with_genres: mappedGenre ? String(mappedGenre) : "",
+        page: Math.floor(Math.random() * 12) + 1
+      };
+      if (pickType === "movie" && maxDur > 0 && maxDur <= 240) params["with_runtime.lte"] = maxDur;
+      const res = await tmdbFetch(`/discover/${pickType}`, params);
+      const candidates = (res?.results || []).filter(x => x.poster_path && !state.library[itemKey(pickType, x.id)]);
+      if (candidates.length > 0) {
+        const chosenRaw = candidates[Math.floor(Math.random() * candidates.length)];
+        pick = await enrichMediaItem({ ...chosenRaw, media_type: pickType });
+      }
+    } catch (err) {
+      console.warn("Tonight TMDB pick failed:", err);
+    }
+  } else {
+    let pool = Object.values(state.library).filter(it => {
+      if (it.category !== "like") return false;
+      if (type !== "all" && it.media_type !== type) return false;
+      if (maxDur > 0 && Number(it.total_runtime_mins || 120) > maxDur) return false;
+      if (genreId) {
+        const mapped = mapGenresForMediaType([genreId], it.media_type);
+        const itemGenreIds = (it.genres || []).map(g => g.id);
+        if (!itemGenreIds.some(id => id === genreId || mapped.includes(id))) return false;
+      }
+      return true;
+    });
+    if (pool.length > 1) pool = pool.filter(i => i.key !== lastTonightKey);
+    if (pool.length > 0) pick = pool[Math.floor(Math.random() * pool.length)];
+  }
+
+  if (!pick) {
+    box.innerHTML = `<div class="muted-text">לא נמצאה התאמה לפילטרים שבחרת. נסה להרחיב את הפילטרים או לבחור "הפתעה חדשה מהמאגר (TMDB)".</div>`;
     return;
   }
-  if (pool.length > 1) pool = pool.filter(i => i.key !== lastTonightKey);
-  const pick = pool[Math.floor(Math.random() * pool.length)];
-  lastTonightKey = pick.key;
 
+  lastTonightKey = pick.key;
   box.innerHTML = `
     <img src="${posterUrl(pick.poster_path)}" alt="${escapeHtml(pick.title)}" />
-    <div class="tonight-result-info">
-      <div class="badge-cluster">
-        <span class="badge badge-match">🎬 הבחירה להערב</span>
-        <span class="badge">${pick.media_type === "tv" ? t("series") : t("movie")}</span>
-        <span class="badge">⏱️ ${formatDuration(pick.total_runtime_mins)}</span>
-      </div>
-      <strong style="font-size:1.1rem;">${escapeHtml(pick.title)} (${escapeHtml(pick.release_year || "")})</strong>
-      <div class="card-ratings-row">${renderRatingsChipsHtml(pick)}</div>
-      <div class="btn-row">
-        <button id="btnOpenTonightPick" type="button" class="btn btn-sm btn-primary">▶️ פתח טריילר ופרטים</button>
-        <button id="btnRespinTonight" type="button" class="btn btn-sm btn-glass">🎲 הגרל אחר</button>
-      </div>
+    <div class="badge-cluster" style="justify-content:center;">
+      <span class="badge badge-match">🎬 הבחירה להערב</span>
+      <span class="badge">${pick.media_type === "tv" ? t("series") : t("movie")}</span>
+      <span class="badge">⏱️ ${formatDuration(pick.total_runtime_mins)}</span>
+    </div>
+    <strong style="font-size:1.15rem;">${escapeHtml(pick.title)} (${escapeHtml(pick.release_year || "")})</strong>
+    <div class="card-ratings-row" style="justify-content:center;">${renderRatingsChipsHtml(pick)}</div>
+    <div class="btn-row center-row">
+      <button id="btnOpenTonightPick" type="button" class="btn btn-sm btn-primary">▶️ פתח טריילר ופרטים</button>
+      <button id="btnRespinTonight" type="button" class="btn btn-sm btn-glass">🎲 הגרל אחר</button>
     </div>
   `;
-  document.getElementById("btnOpenTonightPick")?.addEventListener("click", () => openDetailModal(pick));
+  document.getElementById("btnOpenTonightPick")?.addEventListener("click", () => {
+    closeTonightModal();
+    openDetailModal(pick);
+  });
   document.getElementById("btnRespinTonight")?.addEventListener("click", runTonightPicker);
 }
-
 // =========================================================================
 // ✨ דף 3: מנוע המלצות חכם
 // =========================================================================
@@ -3116,7 +3162,7 @@ async function checkNewEpisodeNotifications(isManualTest = false) {
     if (item.media_type === "tv" && (item.category === "like" || item.category === "watched") && item.next_episode_to_air?.air_date) {
       const ep = item.next_episode_to_air;
       const stamp = `${item.key}_S${ep.season_number}E${ep.episode_number}`;
-      if (ep.air_date <= today && !notified[stamp]) {
+      if (String(ep.air_date).slice(0, 10) <= today && !notified[stamp]) {
         foundToday++;
         notified[stamp] = true;
         await sendLocalNotification(
@@ -3318,6 +3364,7 @@ function bindEvents() {
   // ניווט + לחיצה על הלוגו בפינה העליונה מחזירה לפיד הראשי וסוגרת חלונות פתוחים
   const goHome = () => {
     closeDetailModal();
+    closeTonightModal();
     document.getElementById("shareModalOverlay")?.classList.add("hidden");
     switchView("discover");
   };
@@ -3357,7 +3404,9 @@ function bindEvents() {
   // קיצורי מקלדת לדסקטופ
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
-      if (!document.getElementById("shareModalOverlay").classList.contains("hidden")) {
+      if (!document.getElementById("tonightModalOverlay")?.classList.contains("hidden")) {
+        closeTonightModal();
+      } else if (!document.getElementById("shareModalOverlay").classList.contains("hidden")) {
         document.getElementById("shareModalOverlay").classList.add("hidden");
       } else if (!document.getElementById("detailModalOverlay").classList.contains("hidden")) {
         closeDetailModal();
@@ -3423,9 +3472,9 @@ function bindEvents() {
   });
 
   // ספרייה
-  document.querySelectorAll("#libraryCategoryTabs .cat-tab").forEach(tab => {
+  document.querySelectorAll("#libraryCategoryTabs .cat-tab[data-cat]").forEach(tab => {
     tab.addEventListener("click", () => {
-      document.querySelectorAll("#libraryCategoryTabs .cat-tab").forEach(t => t.classList.remove("active"));
+      document.querySelectorAll("#libraryCategoryTabs .cat-tab[data-cat]").forEach(t => t.classList.remove("active"));
       tab.classList.add("active");
       state.activeLibraryCat = tab.getAttribute("data-cat");
       renderLibrary();
@@ -3434,14 +3483,27 @@ function bindEvents() {
   document.getElementById("librarySearchInput").addEventListener("input", renderLibrary);
   document.getElementById("librarySortSelect").addEventListener("change", renderLibrary);
 
-  // בורר "מה לראות הערב?" + במאי AI + המלצות וחיפוש
-  document.getElementById("btnToggleTonightPicker")?.addEventListener("click", () => {
-    const panel = document.getElementById("tonightPickerPanel");
-    panel.classList.toggle("hidden");
-    if (!panel.classList.contains("hidden")) populateTonightGenres();
+  // בועת "מה לראות הערב?" (מהסרגל העליון + מהרשימות + סגירה בלחיצה בחוץ)
+  document.getElementById("btnQuickTonight")?.addEventListener("click", openTonightModal);
+  document.getElementById("btnOpenTonightPicker")?.addEventListener("click", openTonightModal);
+  document.getElementById("btnCloseTonightModal")?.addEventListener("click", closeTonightModal);
+  const tonightOverlay = document.getElementById("tonightModalOverlay");
+  tonightOverlay?.addEventListener("click", (e) => {
+    if (e.target === tonightOverlay) closeTonightModal();
   });
   document.getElementById("btnSpinTonight")?.addEventListener("click", runTonightPicker);
-  document.getElementById("aiDirectorForm")?.addEventListener("submit", runAiDirectorQuery);
+
+  // עוזר הקולנוע החכם (Gemini AI) + כפתורי ההצעות המהירות
+  document.getElementById("aiAskForm")?.addEventListener("submit", runAiDirectorQuery);
+  document.querySelectorAll("[data-ai-preset]").forEach(chip => {
+    chip.addEventListener("click", () => {
+      const inp = document.getElementById("aiAskInput");
+      if (inp) inp.value = chip.getAttribute("data-ai-preset") || "";
+      runAiDirectorQuery();
+    });
+  });
+
+  // המלצות וחיפוש
   document.getElementById("btnRefreshRecs").addEventListener("click", renderSmartRecommendations);
   document.getElementById("advancedSearchForm").addEventListener("submit", runAdvancedSearch);
 
