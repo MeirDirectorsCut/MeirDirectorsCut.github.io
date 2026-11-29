@@ -396,12 +396,14 @@ function loadSettings() {
       lang: raw.lang || "he",
       region: raw.region || "IL",
       tmdbKey: raw.tmdbKey || "",
+      mdblistKey: raw.mdblistKey || "",
       omdbKey: raw.omdbKey || "",
+      geminiKey: raw.geminiKey || "",
       firebaseConfig: raw.firebaseConfig || null,
       updatedAt: raw.updatedAt || ""
     };
   } catch {
-    return { lang: "he", region: "IL", tmdbKey: "", omdbKey: "", firebaseConfig: null, updatedAt: "" };
+    return { lang: "he", region: "IL", tmdbKey: "", mdblistKey: "", omdbKey: "", geminiKey: "", firebaseConfig: null, updatedAt: "" };
   }
 }
 
@@ -670,7 +672,9 @@ function buildUserProfilePayload() {
       lang: state.settings.lang || "he",
       region: state.settings.region || "IL",
       tmdbKey: state.settings.tmdbKey || "",
+      mdblistKey: state.settings.mdblistKey || "",
       omdbKey: state.settings.omdbKey || "",
+      geminiKey: state.settings.geminiKey || "",
       firebaseConfig: state.settings.firebaseConfig || null,
       updatedAt: state.settings.updatedAt || new Date().toISOString()
     },
@@ -726,7 +730,9 @@ async function syncUserProfileWithCloud(uid) {
       lang: cloudSettings.lang || state.settings.lang || "he",
       region: cloudSettings.region || state.settings.region || "IL",
       tmdbKey: cloudSettings.tmdbKey !== undefined ? cloudSettings.tmdbKey : (state.settings.tmdbKey || ""),
+      mdblistKey: cloudSettings.mdblistKey !== undefined ? cloudSettings.mdblistKey : (state.settings.mdblistKey || ""),
       omdbKey: cloudSettings.omdbKey !== undefined ? cloudSettings.omdbKey : (state.settings.omdbKey || ""),
+      geminiKey: cloudSettings.geminiKey !== undefined ? cloudSettings.geminiKey : (state.settings.geminiKey || ""),
       firebaseConfig: state.settings.firebaseConfig || cloudSettings.firebaseConfig || null,
       updatedAt: cloudTs
     };
@@ -735,7 +741,9 @@ async function syncUserProfileWithCloud(uid) {
       lang: cloudSettings.lang || state.settings.lang || "he",
       region: cloudSettings.region || state.settings.region || "IL",
       tmdbKey: state.settings.tmdbKey || cloudSettings.tmdbKey || "",
+      mdblistKey: state.settings.mdblistKey || cloudSettings.mdblistKey || "",
       omdbKey: state.settings.omdbKey || cloudSettings.omdbKey || "",
+      geminiKey: state.settings.geminiKey || cloudSettings.geminiKey || "",
       firebaseConfig: state.settings.firebaseConfig || cloudSettings.firebaseConfig || null,
       updatedAt: new Date().toISOString()
     };
@@ -999,22 +1007,118 @@ async function tmdbFetch(path, params = {}) {
   return res.json();
 }
 
-async function fetchOmdbRatings(imdbId) {
-  const key = state.settings.omdbKey.trim();
-  if (!key || !imdbId) return null;
+async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 3500) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(`https://www.omdbapi.com/?i=${encodeURIComponent(imdbId)}&apikey=${encodeURIComponent(key)}`);
-    const data = await res.json();
-    if (data.Response !== "True") return null;
-    const rtObj = (data.Ratings || []).find(r => r.Source === "Rotten Tomatoes");
-    return {
-      imdb: data.imdbRating && data.imdbRating !== "N/A" ? data.imdbRating : "",
-      rt: rtObj ? rtObj.Value : "",
-      mc: data.Metascore && data.Metascore !== "N/A" ? data.Metascore : ""
-    };
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    if (!res.ok) return null;
+    return await res.json();
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+async function fetchOmdbRatings(imdbId) {
+  const key = (state.settings.omdbKey || "").trim();
+  if (!key || !imdbId) return null;
+  const data = await fetchJsonWithTimeout(`https://www.omdbapi.com/?i=${encodeURIComponent(imdbId)}&apikey=${encodeURIComponent(key)}`);
+  if (!data || data.Response !== "True") return null;
+  const rtObj = (data.Ratings || []).find(r => r.Source === "Rotten Tomatoes");
+  return {
+    imdb: data.imdbRating && data.imdbRating !== "N/A" ? data.imdbRating : "",
+    rt: rtObj ? rtObj.Value : "",
+    mc: data.Metascore && data.Metascore !== "N/A" ? data.Metascore : ""
+  };
+}
+
+async function fetchMdbListRatings(type, tmdbId, imdbId) {
+  const key = (state.settings.mdblistKey || "").trim();
+  if (!key) return null;
+  const media = type === "tv" ? "show" : "movie";
+  let data = await fetchJsonWithTimeout(`https://api.mdblist.com/tmdb/${media}/${tmdbId}?apikey=${encodeURIComponent(key)}`);
+  if (!data || !Array.isArray(data.ratings)) {
+    const q = imdbId ? `i=${encodeURIComponent(imdbId)}` : `tm=${tmdbId}&m=${media}`;
+    data = await fetchJsonWithTimeout(`https://mdblist.com/api/?apikey=${encodeURIComponent(key)}&${q}`);
+  }
+  if (!data || !Array.isArray(data.ratings)) return null;
+
+  const out = {};
+  data.ratings.forEach(r => {
+    const src = (r.source || "").toLowerCase();
+    const val = r.value ?? r.score;
+    if (val === null || val === undefined || val === "" || val === 0) return;
+    if (src === "imdb") out.imdb = String(val);
+    else if (src === "tomatoes") out.rt = String(val).endsWith("%") ? String(val) : `${val}%`;
+    else if (src === "tomatoesaudience" || src === "popcorn") out.rta = String(val).endsWith("%") ? String(val) : `${val}%`;
+    else if (src === "metacritic") out.mc = String(val);
+    else if (src === "letterboxd") out.lb = String(val);
+    else if (src === "trakt") out.trakt = String(val).endsWith("%") ? String(val) : `${val}%`;
+  });
+  return out;
+}
+
+async function fetchTvMazeNextEpisode(imdbId, title) {
+  let show = null;
+  if (imdbId) {
+    show = await fetchJsonWithTimeout(`https://api.tvmaze.com/lookup/shows?imdb=${encodeURIComponent(imdbId)}`);
+  }
+  if (!show && title) {
+    show = await fetchJsonWithTimeout(`https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(title)}`);
+  }
+  const nextHref = show?._links?.nextepisode?.href;
+  if (!nextHref) return null;
+  const ep = await fetchJsonWithTimeout(nextHref.replace(/^http:\/\//i, "https://"));
+  if (!ep || !ep.airdate) return null;
+  return {
+    air_date: ep.airtime ? `${ep.airdate} ${ep.airtime}` : ep.airdate,
+    season_number: ep.season || 1,
+    episode_number: ep.number || 1,
+    name: ep.name || ""
+  };
+}
+
+async function fetchJikanMalRating(queryTitle) {
+  if (!queryTitle) return "";
+  const data = await fetchJsonWithTimeout(`https://api.jikan.moe/v4/anime?q=${encodeURIComponent(queryTitle)}&limit=1`);
+  const score = data?.data?.[0]?.score;
+  return score ? Number(score).toFixed(1) : "";
+}
+
+function computeUnifiedScore(ratings = {}) {
+  const entries = [
+    { val: parseFloat(ratings.imdb) * 10, w: 1.4, ok: Boolean(ratings.imdb) },
+    { val: parseFloat(ratings.rt), w: 1.1, ok: Boolean(ratings.rt) },
+    { val: parseFloat(ratings.rta), w: 1.0, ok: Boolean(ratings.rta) },
+    { val: parseFloat(ratings.mc), w: 1.0, ok: Boolean(ratings.mc) },
+    { val: parseFloat(ratings.lb) * 20, w: 1.2, ok: Boolean(ratings.lb) },
+    { val: parseFloat(ratings.trakt), w: 0.9, ok: Boolean(ratings.trakt) },
+    { val: parseFloat(ratings.mal) * 10, w: 1.3, ok: Boolean(ratings.mal) },
+    { val: parseFloat(ratings.tmdb) * 10, w: 0.85, ok: Boolean(ratings.tmdb) }
+  ].filter(e => e.ok && Number.isFinite(e.val) && e.val > 0);
+
+  if (entries.length === 0) return null;
+  const wSum = entries.reduce((s, e) => s + e.val * e.w, 0);
+  const wTotal = entries.reduce((s, e) => s + e.w, 0);
+  return { score: Math.min(100, Math.round(wSum / wTotal)), sources: entries.length };
+}
+
+function renderRatingsChipsHtml(item) {
+  const r = item.ratings || {};
+  const unifiedObj = r.unified ? { score: r.unified, sources: r.sourcesCount || 1 } : computeUnifiedScore(r);
+  return [
+    unifiedObj ? `<span class="rating-chip rating-unified" title="ציון משוקלל מ-${unifiedObj.sources} מקורות">🏆 ${unifiedObj.score}/100</span>` : "",
+    r.tmdb ? `<span class="rating-chip rating-tmdb">TMDB ⭐ ${r.tmdb}</span>` : "",
+    r.imdb ? `<span class="rating-chip rating-imdb">IMDb ${r.imdb}</span>` : "",
+    r.rt ? `<span class="rating-chip rating-rt">🍅 ${r.rt}</span>` : "",
+    r.rta ? `<span class="rating-chip rating-rta">🍿 ${r.rta}</span>` : "",
+    r.mc ? `<span class="rating-chip rating-mc">MC ${r.mc}</span>` : "",
+    r.lb ? `<span class="rating-chip rating-lb">LB ${r.lb}</span>` : "",
+    r.trakt ? `<span class="rating-chip rating-trakt">Trakt ${r.trakt}</span>` : "",
+    r.mal ? `<span class="rating-chip rating-mal">MAL ${r.mal}</span>` : ""
+  ].filter(Boolean).join("");
 }
 
 function pickBestTrailer(videos = []) {
@@ -1029,7 +1133,6 @@ function pickBestTrailer(videos = []) {
 }
 
 async function enrichMediaItem(raw) {
-  // אם פריט דמו או שאין מפתח TMDB
   if (!state.settings.tmdbKey.trim()) {
     return { ...raw, key: itemKey(raw.media_type, raw.id), enriched: true };
   }
@@ -1042,7 +1145,6 @@ async function enrichMediaItem(raw) {
       append_to_response: "videos,credits,watch/providers,external_ids"
     });
 
-    // fallback לאנגלית עבור טריילרים ותקציר אם בעברית חסר
     let enFallback = null;
     const localizedTrailer = pickBestTrailer(detail.videos?.results || []);
     if (!localizedTrailer || !detail.overview) {
@@ -1061,7 +1163,6 @@ async function enrichMediaItem(raw) {
       logo: p.logo_path ? posterUrl(p.logo_path, "w92") : ""
     }));
 
-    // חישוב זמן צפייה כולל לעולם התוכן (כל העונות או כל סרטי הסדרה)
     let collectionCount = 1;
     let totalRuntimeMins = 0;
 
@@ -1081,11 +1182,43 @@ async function enrichMediaItem(raw) {
       }
     }
 
-    // דירוגים חיצוניים (IMDb / Rotten Tomatoes / Metacritic) דרך OMDb אם הוגדר מפתח
+    // שליפה מקבילית מהירה מכל המקורות האמינים (MDBList / OMDb / TVMaze / MyAnimeList)
     const imdbId = detail.external_ids?.imdb_id || detail.imdb_id || "";
-    const omdb = await fetchOmdbRatings(imdbId);
+    const isOngoingTv = type === "tv" && ["Returning Series", "In Production", "Planned"].includes(detail.status);
+    const isJapaneseAnime = (detail.genres || []).some(g => g.id === 16) &&
+      (detail.original_language === "ja" || (detail.origin_country || []).includes("JP"));
 
-    const enriched = {
+    const [mdblist, omdb, tvMazeNext, malScore] = await Promise.all([
+      fetchMdbListRatings(type, detail.id, imdbId),
+      state.settings.mdblistKey.trim() ? Promise.resolve(null) : fetchOmdbRatings(imdbId),
+      isOngoingTv ? fetchTvMazeNextEpisode(imdbId, detail.original_name || detail.name) : Promise.resolve(null),
+      isJapaneseAnime ? fetchJikanMalRating(detail.original_title || detail.original_name || detail.title || detail.name) : Promise.resolve("")
+    ]);
+
+    const ratings = {
+      tmdb: detail.vote_average ? detail.vote_average.toFixed(1) : "",
+      imdb: mdblist?.imdb || omdb?.imdb || "",
+      rt: mdblist?.rt || omdb?.rt || "",
+      rta: mdblist?.rta || "",
+      mc: mdblist?.mc || omdb?.mc || "",
+      lb: mdblist?.lb || "",
+      trakt: mdblist?.trakt || "",
+      mal: malScore || ""
+    };
+    const unified = computeUnifiedScore(ratings);
+    if (unified) {
+      ratings.unified = unified.score;
+      ratings.sourcesCount = unified.sources;
+    }
+
+    const nextEp = tvMazeNext || (detail.next_episode_to_air ? {
+      air_date: detail.next_episode_to_air.air_date,
+      season_number: detail.next_episode_to_air.season_number,
+      episode_number: detail.next_episode_to_air.episode_number,
+      name: detail.next_episode_to_air.name
+    } : null);
+
+    return {
       key,
       id: detail.id,
       media_type: type,
@@ -1097,19 +1230,9 @@ async function enrichMediaItem(raw) {
       release_year: (detail.release_date || detail.first_air_date || "").slice(0, 4),
       genres: (detail.genres || []).map(g => ({ id: g.id, name: g.name })),
       vote_average: Number((detail.vote_average || 0).toFixed(1)),
-      ratings: {
-        tmdb: detail.vote_average ? detail.vote_average.toFixed(1) : "",
-        imdb: omdb?.imdb || "",
-        rt: omdb?.rt || "",
-        mc: omdb?.mc || ""
-      },
+      ratings,
       status: detail.status || (type === "movie" ? "Released" : "Ended"),
-      next_episode_to_air: detail.next_episode_to_air ? {
-        air_date: detail.next_episode_to_air.air_date,
-        season_number: detail.next_episode_to_air.season_number,
-        episode_number: detail.next_episode_to_air.episode_number,
-        name: detail.next_episode_to_air.name
-      } : null,
+      next_episode_to_air: nextEp,
       number_of_seasons: detail.number_of_seasons || 0,
       number_of_episodes: detail.number_of_episodes || 0,
       seasons_meta: (detail.seasons || []).filter(s => s.season_number > 0).map(s => ({
@@ -1126,8 +1249,8 @@ async function enrichMediaItem(raw) {
         character: c.character || "",
         profile: c.profile_path ? posterUrl(c.profile_path, "w185") : ""
       })),
-      // שמירת נתוני משתמש קיימים אם כבר בספרייה
       category: existing?.category || null,
+      userRating: existing?.userRating || null,
       notes: existing?.notes || "",
       links: existing?.links || [],
       watchedEpisodes: existing?.watchedEpisodes || {},
@@ -1136,7 +1259,6 @@ async function enrichMediaItem(raw) {
       updatedAt: new Date().toISOString(),
       enriched: true
     };
-    return enriched;
   } catch (err) {
     console.warn("Enrich fallback:", err);
     return {
@@ -1155,6 +1277,7 @@ async function enrichMediaItem(raw) {
       total_runtime_mins: type === "movie" ? 115 : 480,
       providers: [],
       cast: [],
+      userRating: existing?.userRating || null,
       notes: existing?.notes || "",
       links: existing?.links || [],
       watchedEpisodes: existing?.watchedEpisodes || {},
@@ -1209,7 +1332,14 @@ function buildTasteProfile() {
 
   Object.values(state.library).forEach(item => {
     let weight = 0;
-    if (item.category === "like") weight = 3.0;
+    const ur = Number(item.userRating || 0);
+    if (ur >= 1 && ur <= 10) {
+      if (ur >= 9) weight = 4.2;
+      else if (ur >= 7) weight = 2.6;
+      else if (ur >= 5) weight = 0.4;
+      else if (ur >= 3) weight = -2.4;
+      else weight = -4.2;
+    } else if (item.category === "like") weight = 3.0;
     else if (item.category === "watched") {
       const eps = Object.keys(item.watchedEpisodes || {}).length;
       weight = eps >= 5 ? 3.2 : 2.2;
@@ -1606,12 +1736,7 @@ function buildCardInnerHtml(item) {
     ? `<span class="badge badge-next-ep">📅 ${t("nextEpisode")}: ${escapeHtml(item.next_episode_to_air.air_date)}</span>`
     : "";
 
-  const ratingsHtml = [
-    item.ratings?.tmdb ? `<span class="rating-chip rating-tmdb">TMDB ⭐ ${item.ratings.tmdb}</span>` : "",
-    item.ratings?.imdb ? `<span class="rating-chip rating-imdb">IMDb ${item.ratings.imdb}</span>` : "",
-    item.ratings?.rt ? `<span class="rating-chip rating-rt">🍅 ${item.ratings.rt}</span>` : "",
-    item.ratings?.mc ? `<span class="rating-chip rating-mc">MC ${item.ratings.mc}</span>` : ""
-  ].filter(Boolean).join("");
+  const ratingsHtml = renderRatingsChipsHtml(item);
 
   const providersHtml = (item.providers && item.providers.length > 0)
     ? item.providers.map(p => `<span class="provider-chip">${p.logo ? `<img src="${p.logo}" alt="">` : ""}${escapeHtml(p.name)}</span>`).join("")
@@ -1901,12 +2026,7 @@ function renderDetailModal(item) {
          <span class="badge">🎬 אין טריילר רשמי זמין</span>
        </div>`;
 
-  const ratingsHtml = [
-    item.ratings?.tmdb ? `<span class="rating-chip rating-tmdb">TMDB ⭐ ${item.ratings.tmdb}</span>` : "",
-    item.ratings?.imdb ? `<span class="rating-chip rating-imdb">IMDb ${item.ratings.imdb}</span>` : "",
-    item.ratings?.rt ? `<span class="rating-chip rating-rt">🍅 ${item.ratings.rt}</span>` : "",
-    item.ratings?.mc ? `<span class="rating-chip rating-mc">MC ${item.ratings.mc}</span>` : ""
-  ].filter(Boolean).join("");
+  const ratingsHtml = renderRatingsChipsHtml(item);
 
   const providersHtml = (item.providers || []).length
     ? item.providers.map(p => `<span class="provider-chip">${p.logo ? `<img src="${p.logo}" alt="">` : ""}${escapeHtml(p.name)}</span>`).join("")
@@ -1956,13 +2076,29 @@ function renderDetailModal(item) {
         <p dir="auto" style="line-height:1.6;color:#e2e8f0;font-size:0.93rem;unicode-bidi:plaintext;">${escapeHtml(item.overview || "")}</p>
       </div>
 
-      <!-- שינוי קטגוריה מהיר + שיתוף -->
+      <!-- שינוי קטגוריה מהיר + שיתוף + AI -->
       <div class="modal-cat-bar">
         <button class="modal-cat-btn ${currentCat === "like" ? "active-like" : ""}" data-modal-cat="like">💚 LIKE</button>
         <button class="modal-cat-btn ${currentCat === "watched" ? "active-watched" : ""}" data-modal-cat="watched">👁️ WATCHED</button>
         <button class="modal-cat-btn ${currentCat === "nope" ? "active-nope" : ""}" data-modal-cat="nope">❌ NOPE</button>
         <button class="modal-cat-btn ${currentCat === "hide" ? "active-hide" : ""}" data-modal-cat="hide">🚫 HIDE</button>
         <button id="btnOpenShareFromModal" class="btn btn-sm btn-accent">📤 ${t("shareBtn")}</button>
+        <button id="btnAiRecap" class="btn btn-sm btn-primary">🧠 ${isTv ? "רענון זיכרון AI (ללא ספוילרים)" : "ניתוח במאי AI (ללא ספוילרים)"}</button>
+      </div>
+
+      <div id="modalAiRecapBox" class="ai-recap-box hidden"></div>
+
+      <!-- דירוג אישי 1-10 (מלמד את מנוע ההמלצות) -->
+      <div class="user-rating-box">
+        <div class="user-rating-top">
+          <strong>⭐ הדירוג האישי שלך</strong>
+          <span class="muted-text">${item.userRating ? `דירגת ${item.userRating}/10 (לחץ שוב להסרה)` : "בחר 1–10 כדי לדייק את ההמלצות שלך"}</span>
+        </div>
+        <div class="rating-pills">
+          ${Array.from({ length: 10 }, (_, i) => i + 1).map(n =>
+            `<button type="button" class="rate-pill ${Number(item.userRating) === n ? "active" : ""}" data-user-rate="${n}">${n}</button>`
+          ).join("")}
+        </div>
       </div>
 
       <!-- שחקנים -->
@@ -2017,6 +2153,39 @@ function renderDetailModal(item) {
   });
 
   document.getElementById("btnOpenShareFromModal")?.addEventListener("click", () => openShareModal(item));
+
+  content.querySelectorAll("[data-user-rate]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const val = Number(btn.getAttribute("data-user-rate"));
+      item.userRating = Number(item.userRating) === val ? null : val;
+      if (item.userRating && !item.category) item.category = "watched";
+      item.updatedAt = new Date().toISOString();
+      await saveItemToCloud(item);
+      renderLibrary();
+      renderStats();
+      renderDetailModal(item);
+      showToast(item.userRating ? `דירגת ${item.userRating}/10 — המנוע עודכן!` : "הדירוג האישי הוסר", "success");
+    });
+  });
+
+  document.getElementById("btnAiRecap")?.addEventListener("click", async () => {
+    const box = document.getElementById("modalAiRecapBox");
+    if (!state.settings.geminiKey?.trim()) {
+      showToast("הזן מפתח Google Gemini חינמי במסך 'חשבון' כדי להפעיל את עוזר ה-AI", "info");
+      return;
+    }
+    box.classList.remove("hidden");
+    box.textContent = "🧠 במאי ה-AI מכין סקירה קצרה ללא ספוילרים...";
+    const langName = state.settings.lang === "he" ? "Hebrew" : "English";
+    const prompt = isTv
+      ? `Provide a concise, engaging spoiler-free overview and "before you watch the next season" refresher for the TV series "${item.title}" (${item.release_year || ""}). Include the premise, tone, who it's for, and what makes it stand out. NO SPOILERS. Write strictly in ${langName}. Max 130 words.`
+      : `Provide a concise, sharp spoiler-free director's insight for the movie "${item.title}" (${item.release_year || ""}): tone, strengths, pacing, and what kind of viewer will love it. NO SPOILERS. Write strictly in ${langName}. Max 110 words.`;
+    try {
+      box.textContent = await callGeminiApi(prompt);
+    } catch (err) {
+      box.textContent = `שגיאה ב-Gemini AI: ${err.message}`;
+    }
+  });
 
   document.getElementById("btnSaveModalNotes")?.addEventListener("click", async () => {
     item.notes = document.getElementById("modalNotesTextarea").value;
@@ -2347,11 +2516,11 @@ function renderLibrary() {
         <div class="media-poster-wrap" data-open-key="${escapeHtml(item.key)}">
           <img src="${posterUrl(item.poster_path)}" alt="${escapeHtml(item.title)}" loading="lazy" />
           <span class="badge media-poster-badge ${item.media_type === "tv" ? "badge-tv" : "badge-movie"}">${item.media_type === "tv" ? t("series") : t("movie")}</span>
-          <span class="media-rating-badge">⭐ ${item.ratings?.tmdb || item.vote_average || "-"}</span>
+          <span class="media-rating-badge">${item.ratings?.unified ? `🏆 ${item.ratings.unified}` : `⭐ ${item.ratings?.tmdb || item.vote_average || "-"}`}</span>
         </div>
         <div class="media-body">
           <div class="media-title" data-open-key="${escapeHtml(item.key)}">${escapeHtml(item.title)} ${noteDot}</div>
-          <div class="media-sub">${escapeHtml(item.release_year || "")} ${epBadge}</div>
+          <div class="media-sub">${escapeHtml(item.release_year || "")} ${item.userRating ? `<span class="media-user-rate">⭐ ${item.userRating}/10</span>` : ""} ${epBadge}</div>
           <div class="media-card-actions">
             <select class="media-cat-select" data-change-cat="${escapeHtml(item.key)}">
               <option value="like" ${item.category === "like" ? "selected" : ""}>💚 LIKE</option>
@@ -2409,6 +2578,180 @@ function renderLibrary() {
       });
     });
   });
+}
+
+// =========================================================================
+// 🤖 מנוע Gemini AI (עם גיבוי מודלים אוטומטי) + 🎲 בורר "מה לראות הערב?"
+// =========================================================================
+async function callGeminiApi(prompt) {
+  const key = (state.settings.geminiKey || "").trim();
+  if (!key) throw new Error("לא הוגדר מפתח Gemini API");
+  const models = ["gemini-2.5-flash", "gemini-2.5-flash-lite"];
+  let lastErr = "שגיאת תקשורת";
+
+  for (const model of models) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
+        }
+      );
+      const data = await res.json();
+      if (res.ok && data?.candidates?.[0]?.content?.parts?.[0]?.text) {
+        return data.candidates[0].content.parts[0].text.trim();
+      }
+      lastErr = data?.error?.message || `HTTP ${res.status}`;
+    } catch (e) {
+      lastErr = e.message;
+    }
+  }
+  throw new Error(lastErr);
+}
+
+async function runAiDirectorQuery(e) {
+  e.preventDefault();
+  const input = document.getElementById("aiDirectorInput");
+  const out = document.getElementById("aiDirectorResults");
+  const userQuery = (input.value || "").trim();
+  if (!userQuery) return;
+
+  if (!state.settings.geminiKey?.trim()) {
+    showToast("כדי להשתמש בבמאי ה-AI, הוסף מפתח Gemini חינמי במסך 'חשבון'", "info");
+    switchView("account");
+    return;
+  }
+
+  out.classList.remove("hidden");
+  out.innerHTML = `<div class="muted-text">✨ במאי ה-AI חושב ומאתר עבורך תכנים אמיתיים...</div>`;
+
+  const loved = Object.values(state.library)
+    .filter(i => i.category === "like" || (i.userRating && i.userRating >= 8))
+    .slice(0, 12).map(i => i.title).join(", ");
+  const disliked = Object.values(state.library)
+    .filter(i => i.category === "nope" || i.category === "hide" || (i.userRating && i.userRating <= 4))
+    .slice(0, 8).map(i => i.title).join(", ");
+
+  const langName = state.settings.lang === "he" ? "Hebrew" : "English";
+  const prompt = `You are an elite film & TV curator. User request: "${userQuery}".
+User likes: ${loved || "None yet"}.
+User dislikes/already rejected (DO NOT suggest these): ${disliked || "None"}.
+Return ONLY a valid JSON array of 6 specific movies or TV series matching the request.
+Schema: [{"title":"Exact English Title","year":2022,"type":"movie" or "tv","reason":"Short compelling 1-sentence reason in ${langName}"}]`;
+
+  try {
+    const rawText = await callGeminiApi(prompt);
+    const start = rawText.indexOf("[");
+    const end = rawText.lastIndexOf("]");
+    if (start === -1 || end === -1) throw new Error("לא התקבלה רשימה מובנית מה-AI");
+    const recs = JSON.parse(rawText.slice(start, end + 1));
+
+    const resolved = [];
+    for (const r of recs.slice(0, 6)) {
+      if (state.settings.tmdbKey.trim()) {
+        const type = r.type === "tv" ? "tv" : "movie";
+        const search = await tmdbFetch(`/search/${type}`, { query: r.title, language: tmdbLang() }).catch(() => null);
+        const hit = search?.results?.[0];
+        if (hit) {
+          resolved.push({ ...hit, media_type: type, _aiReason: r.reason || "" });
+          continue;
+        }
+      }
+      resolved.push({ id: Math.floor(Math.random() * 1e6), media_type: r.type === "tv" ? "tv" : "movie", title: r.title, release_year: String(r.year || ""), _aiReason: r.reason || "", _unlinked: true });
+    }
+
+    out.innerHTML = `
+      <div class="media-grid">
+        ${resolved.map(it => {
+          const k = itemKey(it.media_type, it.id);
+          const yr = it.release_year || (it.release_date || it.first_air_date || "").slice(0, 4);
+          return `
+            <div class="media-card">
+              <div class="media-poster-wrap" data-ai-key="${escapeHtml(k)}">
+                <img src="${posterUrl(it.poster_path)}" alt="${escapeHtml(it.title || it.name)}" loading="lazy" />
+                <span class="badge media-poster-badge ${it.media_type === "tv" ? "badge-tv" : "badge-movie"}">${it.media_type === "tv" ? t("series") : t("movie")}</span>
+                ${it.vote_average ? `<span class="media-rating-badge">⭐ ${Number(it.vote_average).toFixed(1)}</span>` : ""}
+              </div>
+              <div class="media-body">
+                <div class="media-title" data-ai-key="${escapeHtml(k)}">${escapeHtml(it.title || it.name)}</div>
+                <div class="media-sub">${escapeHtml(yr)}</div>
+                <p class="ai-reason-note">${escapeHtml(it._aiReason)}</p>
+              </div>
+            </div>
+          `;
+        }).join("")}
+      </div>
+    `;
+
+    const map = new Map(resolved.map(it => [itemKey(it.media_type, it.id), it]));
+    out.querySelectorAll("[data-ai-key]").forEach(el => {
+      el.addEventListener("click", () => {
+        const it = map.get(el.getAttribute("data-ai-key"));
+        if (it && !it._unlinked) openDetailModal(it);
+      });
+    });
+  } catch (err) {
+    out.innerHTML = `<div class="empty-state">לא ניתן היה להפיק המלצות AI: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+let lastTonightKey = "";
+function populateTonightGenres() {
+  const sel = document.getElementById("tonightGenre");
+  if (!sel) return;
+  const current = sel.value;
+  const genreSet = new Set();
+  Object.values(state.library)
+    .filter(i => i.category === "like")
+    .forEach(i => (i.genres || []).forEach(g => genreSet.add(g.name)));
+  sel.innerHTML = `<option value="">כל ז'אנר</option>` +
+    Array.from(genreSet).sort().map(g => `<option value="${escapeHtml(g)}">${escapeHtml(g)}</option>`).join("");
+  if (current && genreSet.has(current)) sel.value = current;
+}
+
+function runTonightPicker() {
+  const type = document.getElementById("tonightType").value;
+  const maxDur = document.getElementById("tonightDuration").value;
+  const genre = document.getElementById("tonightGenre").value;
+  const box = document.getElementById("tonightResult");
+
+  let pool = Object.values(state.library).filter(it => {
+    if (it.category !== "like") return false;
+    if (type !== "all" && it.media_type !== type) return false;
+    if (maxDur !== "any" && Number(it.total_runtime_mins || 120) > Number(maxDur)) return false;
+    if (genre && !(it.genres || []).some(g => g.name === genre)) return false;
+    return true;
+  });
+
+  box.classList.remove("hidden");
+  if (pool.length === 0) {
+    box.innerHTML = `<div class="muted-text">לא נמצאו פריטים ברשימת ה-LIKE שתואמים לפילטרים. נסה להרחיב את הבחירה!</div>`;
+    return;
+  }
+  if (pool.length > 1) pool = pool.filter(i => i.key !== lastTonightKey);
+  const pick = pool[Math.floor(Math.random() * pool.length)];
+  lastTonightKey = pick.key;
+
+  box.innerHTML = `
+    <img src="${posterUrl(pick.poster_path)}" alt="${escapeHtml(pick.title)}" />
+    <div class="tonight-result-info">
+      <div class="badge-cluster">
+        <span class="badge badge-match">🎬 הבחירה להערב</span>
+        <span class="badge">${pick.media_type === "tv" ? t("series") : t("movie")}</span>
+        <span class="badge">⏱️ ${formatDuration(pick.total_runtime_mins)}</span>
+      </div>
+      <strong style="font-size:1.1rem;">${escapeHtml(pick.title)} (${escapeHtml(pick.release_year || "")})</strong>
+      <div class="card-ratings-row">${renderRatingsChipsHtml(pick)}</div>
+      <div class="btn-row">
+        <button id="btnOpenTonightPick" type="button" class="btn btn-sm btn-primary">▶️ פתח טריילר ופרטים</button>
+        <button id="btnRespinTonight" type="button" class="btn btn-sm btn-glass">🎲 הגרל אחר</button>
+      </div>
+    </div>
+  `;
+  document.getElementById("btnOpenTonightPick")?.addEventListener("click", () => openDetailModal(pick));
+  document.getElementById("btnRespinTonight")?.addEventListener("click", runTonightPicker);
 }
 
 // =========================================================================
@@ -2848,8 +3191,10 @@ function renderAccountCard() {
 function populateSettingsInputs() {
   document.getElementById("settingLang").value = state.settings.lang;
   document.getElementById("settingRegion").value = state.settings.region;
-  document.getElementById("inputTmdbKey").value = state.settings.tmdbKey;
-  document.getElementById("inputOmdbKey").value = state.settings.omdbKey;
+  document.getElementById("inputTmdbKey").value = state.settings.tmdbKey || "";
+  document.getElementById("inputMdblistKey").value = state.settings.mdblistKey || "";
+  document.getElementById("inputOmdbKey").value = state.settings.omdbKey || "";
+  document.getElementById("inputGeminiKey").value = state.settings.geminiKey || "";
   document.getElementById("inputFirebaseJson").value = state.settings.firebaseConfig
     ? JSON.stringify(state.settings.firebaseConfig, null, 2)
     : "";
@@ -2858,25 +3203,39 @@ function populateSettingsInputs() {
 
 async function testApiKeys() {
   const out = document.getElementById("apiTestOutput");
-  out.textContent = "בודק חיבורים...";
+  out.textContent = "בודק את כל חיבורי ה-API...";
   const msgs = [];
 
   const tmdb = document.getElementById("inputTmdbKey").value.trim();
   if (tmdb) {
-    try {
-      const r = await fetch(`https://api.themoviedb.org/3/configuration?api_key=${encodeURIComponent(tmdb)}`);
-      msgs.push(r.ok ? "✅ TMDB תקין!" : `❌ TMDB שגיאה (${r.status})`);
-    } catch { msgs.push("❌ TMDB שגיאת רשת"); }
+    const r = await fetchJsonWithTimeout(`https://api.themoviedb.org/3/configuration?api_key=${encodeURIComponent(tmdb)}`);
+    msgs.push(r ? "✅ TMDB תקין" : "❌ TMDB שגוי");
   } else msgs.push("⚪ TMDB לא הוזן");
+
+  const mdb = document.getElementById("inputMdblistKey").value.trim();
+  if (mdb) {
+    const r = await fetchJsonWithTimeout(`https://api.mdblist.com/tmdb/show/1396?apikey=${encodeURIComponent(mdb)}`)
+      || await fetchJsonWithTimeout(`https://mdblist.com/api/?apikey=${encodeURIComponent(mdb)}&tm=1396&m=show`);
+    msgs.push(r && Array.isArray(r.ratings) ? "✅ MDBList תקין (IMDb/RT/MC/LB/Trakt)" : "❌ MDBList שגוי");
+  } else msgs.push("⚪ MDBList אופציונלי");
 
   const omdb = document.getElementById("inputOmdbKey").value.trim();
   if (omdb) {
+    const d = await fetchJsonWithTimeout(`https://www.omdbapi.com/?i=tt0903747&apikey=${encodeURIComponent(omdb)}`);
+    msgs.push(d?.Response === "True" ? "✅ OMDb תקין" : "❌ OMDb שגוי");
+  }
+
+  const gem = document.getElementById("inputGeminiKey").value.trim();
+  if (gem) {
     try {
-      const r = await fetch(`https://www.omdbapi.com/?i=tt0903747&apikey=${encodeURIComponent(omdb)}`);
-      const d = await r.json();
-      msgs.push(d.Response === "True" ? "✅ OMDb תקין (IMDb/RT/MC זמינים)!" : `❌ OMDb: ${d.Error || "מפתח שגוי"}`);
-    } catch { msgs.push("❌ OMDb שגיאת רשת"); }
-  } else msgs.push("⚪ OMDb לא הוזן (אופציונלי)");
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(gem)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ contents: [{ parts: [{ text: "OK" }] }] })
+      });
+      msgs.push(res.ok ? "✅ Gemini AI תקין" : `❌ Gemini (${res.status})`);
+    } catch { msgs.push("❌ Gemini שגיאת רשת"); }
+  } else msgs.push("⚪ Gemini אופציונלי");
 
   out.textContent = msgs.join("  |  ");
 }
@@ -3075,7 +3434,14 @@ function bindEvents() {
   document.getElementById("librarySearchInput").addEventListener("input", renderLibrary);
   document.getElementById("librarySortSelect").addEventListener("change", renderLibrary);
 
-  // המלצות וחיפוש
+  // בורר "מה לראות הערב?" + במאי AI + המלצות וחיפוש
+  document.getElementById("btnToggleTonightPicker")?.addEventListener("click", () => {
+    const panel = document.getElementById("tonightPickerPanel");
+    panel.classList.toggle("hidden");
+    if (!panel.classList.contains("hidden")) populateTonightGenres();
+  });
+  document.getElementById("btnSpinTonight")?.addEventListener("click", runTonightPicker);
+  document.getElementById("aiDirectorForm")?.addEventListener("submit", runAiDirectorQuery);
   document.getElementById("btnRefreshRecs").addEventListener("click", renderSmartRecommendations);
   document.getElementById("advancedSearchForm").addEventListener("submit", runAdvancedSearch);
 
@@ -3103,7 +3469,9 @@ function bindEvents() {
   document.getElementById("btnSaveApiSettings").addEventListener("click", async () => {
     const prevFbId = state.settings.firebaseConfig?.projectId || "";
     state.settings.tmdbKey = document.getElementById("inputTmdbKey").value.trim();
+    state.settings.mdblistKey = document.getElementById("inputMdblistKey").value.trim();
     state.settings.omdbKey = document.getElementById("inputOmdbKey").value.trim();
+    state.settings.geminiKey = document.getElementById("inputGeminiKey").value.trim();
     const fbRaw = document.getElementById("inputFirebaseJson").value.trim();
 
     if (fbRaw) {
