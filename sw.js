@@ -84,16 +84,24 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // חוק ברזל 2: דפי HTML בשיטת Network First
-  if (event.request.mode === 'navigate' || (event.request.headers.get('accept') || '').includes('text/html')) {
+  // חוק ברזל 2: דפי HTML, קובץ ה-manifest והאייקונים עובדים בשיטת Network First (עדכון מיידי מ-GitHub)
+  const isFreshAsset =
+    event.request.mode === 'navigate' ||
+    (event.request.headers.get('accept') || '').includes('text/html') ||
+    url.pathname.endsWith('manifest.json') ||
+    /\/icon[^/]*\.(svg|png|ico|webp)$/i.test(url.pathname);
+
+  if (isFreshAsset) {
     event.respondWith(
-      fetch(event.request)
+      fetch(new Request(event.request, { cache: 'no-cache' }))
         .then(response => {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
+          if (response && response.status === 200) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
+          }
           return response;
         })
-        .catch(() => caches.match(event.request).then(cached => cached || caches.match('./index.html')))
+        .catch(() => caches.match(event.request).then(cached => cached || (event.request.mode === 'navigate' ? caches.match('./index.html') : undefined)))
     );
     return;
   }
