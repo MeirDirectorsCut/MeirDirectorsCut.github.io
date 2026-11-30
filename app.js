@@ -5574,6 +5574,8 @@ function bindEvents() {
   document.getElementById("btnBannerInstallPwa")?.addEventListener("click", triggerPwaInstall);
   document.getElementById("btnDismissPwaBanner")?.addEventListener("click", dismissPwaInstallBanner);
   document.getElementById("btnBannerLaterPwa")?.addEventListener("click", dismissPwaInstallBanner);
+}
+
 // 📲 באנר התקנת Web App עם ספירה לאחור והיעלמות חלקה הצידה
 let pwaBannerTimer = null;
 let pwaBannerRemaining = 9000;
