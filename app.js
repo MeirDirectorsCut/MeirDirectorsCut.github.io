@@ -5180,9 +5180,84 @@ async function importTxtBackup(file) {
   }
 }
 // =========================================================================
-// 🧭 ניווט ואתחול האפליקציה
+// 🧭 ניווט, התאמת כפתור "חזור" במובייל ואתחול האפליקציה
 // =========================================================================
-function switchView(viewName) {
+let navViewStack = ["discover"];
+let currentActiveView = "discover";
+let lastBackExitTs = 0;
+
+function initAppBackNavigation() {
+  try {
+    history.replaceState({ mdcRoot: true }, "", location.href);
+    history.pushState({ mdcTrap: true }, "", location.href);
+  } catch {}
+
+  // מבטיח שכפתור "חזור" באנדרואיד/כרום ייתפס תמיד אחרי הנגיעה הראשונה
+  window.addEventListener("pointerdown", () => {
+    if (!history.state || !history.state.mdcTrap) {
+      try { history.pushState({ mdcTrap: true }, "", location.href); } catch {}
+    }
+  }, { passive: true });
+
+  window.addEventListener("popstate", () => {
+    // 1) אם יש בועה פתוחה — סוגר אותה בלבד ולא יוצא מהאפליקציה
+    const tonightEl = document.getElementById("tonightModalOverlay");
+    if (tonightEl && !tonightEl.classList.contains("hidden")) {
+      closeTonightModal();
+      try { history.pushState({ mdcTrap: true }, "", location.href); } catch {}
+      return;
+    }
+
+    const shareEl = document.getElementById("shareModalOverlay");
+    if (shareEl && !shareEl.classList.contains("hidden")) {
+      shareEl.classList.add("hidden");
+      try { history.pushState({ mdcTrap: true }, "", location.href); } catch {}
+      return;
+    }
+
+    const detailEl = document.getElementById("detailModalOverlay");
+    if (detailEl && !detailEl.classList.contains("hidden")) {
+      closeDetailModal();
+      try { history.pushState({ mdcTrap: true }, "", location.href); } catch {}
+      return;
+    }
+
+    // 2) חוזר למסך הקודם שבו ביקרת בתוך האפליקציה
+    if (navViewStack.length > 1) {
+      navViewStack.pop();
+      const prevView = navViewStack[navViewStack.length - 1] || "discover";
+      switchView(prevView, { fromBack: true });
+      try { history.pushState({ mdcTrap: true }, "", location.href); } catch {}
+      return;
+    }
+
+    // 3) אם אתה במסך אחר שאינו הפיד הראשי — מחזיר לפיד הראשי
+    if (currentActiveView !== "discover") {
+      navViewStack = ["discover"];
+      switchView("discover", { fromBack: true });
+      try { history.pushState({ mdcTrap: true }, "", location.href); } catch {}
+      return;
+    }
+
+    // 4) בדף הבית: לחיצה אחת לא סוגרת את האפליקציה — דורש לחיצה שנייה תוך 2 שניות
+    const now = Date.now();
+    if (now - lastBackExitTs < 2200) {
+      history.back();
+      return;
+    }
+    lastBackExitTs = now;
+    try { history.pushState({ mdcTrap: true }, "", location.href); } catch {}
+    showToast("לחץ שוב על 'חזור' כדי לצאת מהאפליקציה", "info");
+  });
+}
+
+function switchView(viewName, opts = {}) {
+  if (!opts.fromBack && viewName !== currentActiveView) {
+    navViewStack.push(viewName);
+    if (navViewStack.length > 20) navViewStack.shift();
+  }
+  currentActiveView = viewName;
+
   document.body.classList.toggle("is-discover-view", viewName === "discover");
   document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
   document.getElementById(`view-${viewName}`)?.classList.add("active");
@@ -5646,16 +5721,16 @@ function showPwaInstallBanner(forceWhenNativeReady = false) {
   }
 }
 
-// 🖼️ רענון מיידי של אייקון האתר והלוגו במובייל ברגע שמשתנה בגיטהאב
+// 🖼️ רענון מיידי של אייקון האתר והלוגו במובייל (תומך גם ב-icon.png וגם ב-icon.svg)
 function refreshSiteIconsNow() {
   if (!navigator.onLine) return;
-  const bust = `v=2.4&t=${Math.floor(Date.now() / 60000)}`;
-  const freshIcon = `./icon.svg?${bust}`;
-  document.getElementById("appFavicon")?.setAttribute("href", freshIcon);
-  document.getElementById("appAppleIcon")?.setAttribute("href", freshIcon);
-  document.querySelectorAll('img[src^="./icon.svg"]').forEach(img => {
-    img.src = freshIcon;
-  });
+  const bust = `v=2.8&t=${Math.floor(Date.now() / 60000)}`;
+  const freshPng = `./icon.png?${bust}`;
+  const freshSvg = `./icon.svg?${bust}`;
+  document.getElementById("appFavicon")?.setAttribute("href", freshPng);
+  document.getElementById("appAppleIcon")?.setAttribute("href", freshPng);
+  document.querySelectorAll('img[src*="./icon.png"]').forEach(img => { img.src = freshPng; });
+  document.querySelectorAll('img[src*="./icon.svg"]').forEach(img => { img.src = freshSvg; });
 }
 
 // הפעלה ראשית
@@ -5666,7 +5741,16 @@ function refreshSiteIconsNow() {
   initAdShield();
   applyLanguage();
   bindEvents();
+  initAppBackNavigation();
   populateSettingsInputs();
+
+  // סנכרון אוטומטי מיד כשחוזרים לאפליקציה בטלפון
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && state.user && state.isApproved && navigator.onLine) {
+      flushPendingSync(state.user.uid, false);
+      pullAllMediaFromServer(state.user.uid, true);
+    }
+  });
 
   const hasCloud = initFirebaseIfConfigured();
   if (hasCloud && !localStorage.getItem(STORAGE_KEYS.LOCAL_BYPASS)) {
