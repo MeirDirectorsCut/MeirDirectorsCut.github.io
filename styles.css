@@ -476,7 +476,20 @@ body.is-discover-view .main-container {
 .rating-lb { color: #fb923c; }
 .rating-mal { color: #818cf8; }
 
-.card-meta-row { display: flex; flex-wrap: wrap; gap: 8px; font-size: 0.79rem; color: #e2e8f0; font-weight: 600; }
+.card-meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 0.79rem; color: #e2e8f0; font-weight: 600; }
+.universe-link-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 10px; border-radius: 999px;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.22), rgba(99, 102, 241, 0.24));
+  border: 1px solid rgba(251, 191, 36, 0.58);
+  color: #fde68a; font-size: 0.76rem; font-weight: 800;
+  cursor: pointer; transition: transform 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+.universe-link-btn:hover {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.38), rgba(99, 102, 241, 0.38));
+  box-shadow: 0 0 12px rgba(245, 158, 11, 0.42);
+  transform: translateY(-1px);
+}
 .card-genres-row { display: flex; flex-wrap: wrap; gap: 5px; }
 .genre-pill {
   font-size: 0.71rem; padding: 3px 9px; border-radius: 7px;
