@@ -134,12 +134,12 @@ const I18N = {
     seasonsEpisodesTitle: "📺 עונות ופרקים",
     markWholeSeason: "סמן עונה שלמה",
     unmarkWholeSeason: "בטל סימון עונה",
-    notesAndLinksTitle: "📝 הערות אישיות וקישורים (ללא הגבלה)",
-    notesPlaceholder: "כתוב כאן כל הערה, ביקורת או מחשבה ללא הגבלת תווים...",
-    linkTitlePlaceholder: "תיאור הקישור (אופציונלי)",
-    linkUrlPlaceholder: "https://...",
-    addLink: "הוסף קישור",
-    saveNotes: "שמור הערות",
+    notesAndLinksTitle: "🌐 הערות וקישורים כלליים (ללא הגבלה — גלוי לכולם)",
+    notesPlaceholder: "כתוב הערה, ביקורת או מידע כללי שכל המשתמשים יראו (ללא הגבלת תווים)...",
+    linkTitlePlaceholder: "תיאור הקישור (למשל: צפייה ישירה / כתוביות / ביקורת)",
+    linkUrlPlaceholder: "כתובת האתר (https://...)",
+    addLink: "פרסם קישור כללי",
+    saveNotes: "פרסם הערה כללית",
     shareBtn: "שתף כרטיס מעוצב",
     deleteBtn: "מחק",
     emptyLibrary: "אין עדיין פריטים בקטגוריה זו. החלק כרטיסים בדף הבית כדי להתחיל!",
@@ -239,12 +239,12 @@ const I18N = {
     seasonsEpisodesTitle: "📺 Seasons & Episodes",
     markWholeSeason: "Mark Whole Season",
     unmarkWholeSeason: "Unmark Season",
-    notesAndLinksTitle: "📝 Personal Notes & Links (Unlimited)",
-    notesPlaceholder: "Write unlimited notes, reviews, or thoughts...",
-    linkTitlePlaceholder: "Link label (optional)",
-    linkUrlPlaceholder: "https://...",
-    addLink: "Add Link",
-    saveNotes: "Save Notes",
+    notesAndLinksTitle: "🌐 Public Notes & Links (Unlimited — Visible to Everyone)",
+    notesPlaceholder: "Write a public note or review visible to all users (unlimited)...",
+    linkTitlePlaceholder: "Link description (e.g. Watch / Subtitles / Review)",
+    linkUrlPlaceholder: "Website URL (https://...)",
+    addLink: "Post Public Link",
+    saveNotes: "Post Public Note",
     shareBtn: "Share Styled Card",
     deleteBtn: "Delete",
     emptyLibrary: "No items in this category yet. Swipe cards on Discover to get started!",
@@ -379,6 +379,12 @@ const state = {
   activeLibraryCat: "like",
   currentModalItem: null,
   currentShareItem: null,
+  unsubPublicMedia: null,
+  publicEntries: [],
+  unsubAdminUsers: null,
+  unsubSelfAccess: null,
+  adminUsers: [],
+  adminFilter: "pending",
   deferredInstallPrompt: null,
   isLoadingDeck: false,
   // Firebase runtime
@@ -771,6 +777,13 @@ function initFirebaseIfConfigured() {
           state.isApproved = false;
           if (state.unsubSnapshot) { state.unsubSnapshot(); state.unsubSnapshot = null; }
           if (state.unsubUserDoc) { state.unsubUserDoc(); state.unsubUserDoc = null; }
+          if (state.unsubAdminUsers) { state.unsubAdminUsers(); state.unsubAdminUsers = null; }
+          if (state.unsubSelfAccess) { state.unsubSelfAccess(); state.unsubSelfAccess = null; }
+          if (state.unsubPublicMedia) { state.unsubPublicMedia(); state.unsubPublicMedia = null; }
+          document.getElementById("adminUsersPanel")?.classList.add("hidden");
+          document.getElementById("btnGateSignOut")?.classList.add("hidden");
+          document.getElementById("btnGoogleLoginGate")?.classList.remove("hidden");
+          document.getElementById("authStatusMsg")?.classList.add("hidden");
           updateSyncBadge("local");
           renderAccountCard();
           if (!localStorage.getItem(STORAGE_KEYS.LOCAL_BYPASS)) {
@@ -801,9 +814,10 @@ async function handleSignedInUser(user) {
       renderAccountCard();
       updateSyncBadge("synced");
 
-      // מפעילים סנכרון חי מיד כדי שהרשימות והסטטיסטיקות ייטענו בשבריר שנייה
+      // מפעילים סנכרון חי ופאנל ניהול משתמשים לאדמין מיד
       state.cloudInitialLoaded = false;
       startRealtimeSync(user.uid);
+      startAdminUsersListener();
 
       // עדכון פרופיל גישה + משיכת מפתחות + העלאת שינויים מקומיים במקביל
       await Promise.all([
@@ -821,15 +835,21 @@ async function handleSignedInUser(user) {
       return;
     }
 
+    document.getElementById("adminUsersPanel")?.classList.add("hidden");
     const accessSnap = await getDoc(accessRef);
-    if (accessSnap.exists() && accessSnap.data().status === "approved") {
+    const status = accessSnap.exists() ? accessSnap.data().status : null;
+
+    if (status === "approved") {
       state.isApproved = true;
       document.getElementById("authGate").classList.add("hidden");
+      document.getElementById("btnGateSignOut")?.classList.add("hidden");
+      document.getElementById("btnGoogleLoginGate")?.classList.remove("hidden");
       renderAccountCard();
       updateSyncBadge("synced");
 
       state.cloudInitialLoaded = false;
       startRealtimeSync(user.uid);
+      watchOwnAccessStatus(user);
 
       await Promise.all([
         setDoc(accessRef, {
@@ -855,11 +875,19 @@ async function handleSignedInUser(user) {
         });
       }
       state.isApproved = false;
-      updateSyncBadge("pending");
+      if (state.unsubSnapshot) { state.unsubSnapshot(); state.unsubSnapshot = null; }
+      if (state.unsubUserDoc) { state.unsubUserDoc(); state.unsubUserDoc = null; }
+      updateSyncBadge(status === "rejected" ? "error" : "pending");
       const gateMsg = document.getElementById("authStatusMsg");
-      gateMsg.textContent = "הבקשה שלך נשלחה וממתינה לאישור מנהל ב-Firestore (allowedUsers).";
+      gateMsg.textContent = status === "rejected"
+        ? "🚫 הגישה לחשבון זה נדחתה או נחסמה על ידי המנהל."
+        : "⏳ בקשת ההצטרפות שלך נשלחה וממתינה לאישור המנהל. ברגע שתאושר האפליקציה תיפתח אוטומטית!";
       gateMsg.classList.remove("hidden");
+      document.getElementById("authGate").classList.remove("hidden");
+      document.getElementById("btnGoogleLoginGate")?.classList.add("hidden");
+      document.getElementById("btnGateSignOut")?.classList.remove("hidden");
       renderAccountCard();
+      watchOwnAccessStatus(user);
     }
   } catch (err) {
     console.error("Cloud auth check error:", err);
@@ -1227,6 +1255,155 @@ async function pushLocalItemsToCloud(uid) {
   saveSyncQueue();
   return flushPendingSync(uid, false);
 }
+// =========================================================================
+// 🛡️ ניהול משתמשים והרשאות (אדמין בלבד) + פתיחה אוטומטית בזמן אמת באישור
+// =========================================================================
+function isCurrentUserAdmin() {
+  return Boolean(state.user && ADMIN_EMAILS.includes((state.user.email || "").toLowerCase()));
+}
+
+function watchOwnAccessStatus(user) {
+  if (state.unsubSelfAccess) state.unsubSelfAccess();
+  const email = (user.email || "").toLowerCase();
+  if (!email || ADMIN_EMAILS.includes(email)) return;
+
+  state.unsubSelfAccess = onSnapshot(doc(state.db, "allowedUsers", email), (snap) => {
+    const newStatus = snap.exists() ? snap.data().status : null;
+    if (newStatus === "approved" && !state.isApproved) {
+      showToast("🎉 החשבון שלך אושר על ידי המנהל! מתחבר לענן...", "success");
+      handleSignedInUser(user);
+    } else if (newStatus !== "approved" && state.isApproved) {
+      state.isApproved = false;
+      if (state.unsubSnapshot) { state.unsubSnapshot(); state.unsubSnapshot = null; }
+      if (state.unsubUserDoc) { state.unsubUserDoc(); state.unsubUserDoc = null; }
+      showToast("הרשאת הגישה לחשבון בוטלה על ידי המנהל", "error");
+      handleSignedInUser(user);
+    }
+  }, () => {});
+}
+
+let lastNotifiedPendingCount = 0;
+function startAdminUsersListener() {
+  if (!isCurrentUserAdmin() || !state.db) return;
+  document.getElementById("adminUsersPanel")?.classList.remove("hidden");
+  if (state.unsubAdminUsers) state.unsubAdminUsers();
+
+  state.unsubAdminUsers = onSnapshot(collection(state.db, "allowedUsers"), (snap) => {
+    state.adminUsers = snap.docs.map(d => ({ emailId: d.id, ...d.data() }))
+      .sort((a, b) => (b.updatedAt || b.requestedAt || "").localeCompare(a.updatedAt || a.requestedAt || ""));
+    renderAdminUsersPanel();
+
+    const pendingCnt = state.adminUsers.filter(u => u.status === "pending").length;
+    if (pendingCnt > lastNotifiedPendingCount) {
+      showToast(`🛡️ יש ${pendingCnt} בקשות הצטרפות ממתינות לאישורך במסך "חשבון"`, "info");
+    }
+    lastNotifiedPendingCount = pendingCnt;
+  }, (err) => {
+    console.error("Admin users listener error:", err);
+  });
+}
+
+function renderAdminUsersPanel() {
+  const panel = document.getElementById("adminUsersPanel");
+  if (!panel || !isCurrentUserAdmin()) return;
+  panel.classList.remove("hidden");
+
+  const counts = { pending: 0, approved: 0, rejected: 0, all: state.adminUsers.length };
+  state.adminUsers.forEach(u => { if (counts[u.status] !== undefined) counts[u.status]++; });
+
+  Object.entries(counts).forEach(([k, v]) => {
+    const el = document.getElementById(`adm-cnt-${k}`);
+    if (el) el.textContent = v;
+  });
+
+  const summary = document.getElementById("adminUsersSummary");
+  if (summary) {
+    summary.textContent = counts.pending > 0
+      ? `🟡 ${counts.pending} ממתינים • 🟢 ${counts.approved} מאושרים`
+      : `🟢 ${counts.approved} מאושרים • אין ממתינים`;
+  }
+
+  const listEl = document.getElementById("adminUsersList");
+  const filtered = state.adminUsers.filter(u => state.adminFilter === "all" || u.status === state.adminFilter);
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = `<div class="muted-text" style="padding:14px;text-align:center;">אין משתמשים בקטגוריה זו.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = filtered.map(u => {
+    const email = (u.email || u.emailId || "").toLowerCase();
+    const isAdminRow = ADMIN_EMAILS.includes(email);
+    const statusBadge = u.status === "approved"
+      ? `<span class="badge badge-ongoing">🟢 מאושר</span>`
+      : u.status === "rejected"
+        ? `<span class="badge" style="border-color:#f43f5e;color:#fda4af;">🔴 חסום</span>`
+        : `<span class="badge badge-next-ep">🟡 ממתין לאישור</span>`;
+    const dateStr = (u.requestedAt || u.updatedAt || "").slice(0, 10);
+
+    return `
+      <div class="admin-user-row">
+        <div class="admin-user-info">
+          <img src="${u.photoURL || "./icon.svg"}" alt="User" />
+          <div style="min-width:0;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <strong>${escapeHtml(u.displayName || email)}</strong>
+              ${isAdminRow ? `<span class="badge badge-movie">👑 אדמין</span>` : ""}
+              ${statusBadge}
+            </div>
+            <div class="admin-user-email">${escapeHtml(email)} ${dateStr ? `• ${dateStr}` : ""}</div>
+          </div>
+        </div>
+        <div class="admin-user-actions">
+          ${u.status !== "approved" ? `<button type="button" class="btn btn-sm btn-primary" data-adm-approve="${escapeHtml(email)}">✅ אשר</button>` : ""}
+          ${!isAdminRow && u.status !== "rejected" ? `<button type="button" class="btn btn-sm btn-danger" data-adm-reject="${escapeHtml(email)}">🚫 חסום</button>` : ""}
+          ${!isAdminRow ? `<button type="button" class="btn btn-sm btn-glass" data-adm-delete="${escapeHtml(email)}" title="מחק רשומה">🗑️</button>` : ""}
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  listEl.querySelectorAll("[data-adm-approve]").forEach(btn => {
+    btn.addEventListener("click", () => setUserAccessStatus(btn.getAttribute("data-adm-approve"), "approved"));
+  });
+  listEl.querySelectorAll("[data-adm-reject]").forEach(btn => {
+    btn.addEventListener("click", () => setUserAccessStatus(btn.getAttribute("data-adm-reject"), "rejected"));
+  });
+  listEl.querySelectorAll("[data-adm-delete]").forEach(btn => {
+    btn.addEventListener("click", () => deleteUserAccess(btn.getAttribute("data-adm-delete")));
+  });
+}
+
+async function setUserAccessStatus(emailRaw, newStatus) {
+  if (!isCurrentUserAdmin() || !state.db) return;
+  const email = (emailRaw || "").trim().toLowerCase();
+  if (!email) return;
+  try {
+    await setDoc(doc(state.db, "allowedUsers", email), {
+      email,
+      status: newStatus,
+      reviewedBy: (state.user.email || "").toLowerCase(),
+      updatedAt: new Date().toISOString()
+    }, { merge: true });
+    showToast(newStatus === "approved" ? `✅ המשתמש ${email} אושר!` : `🚫 המשתמש ${email} נחסם`, "success");
+  } catch (err) {
+    console.error(err);
+    showToast(`שגיאה בעדכון הרשאה: ${err.code || err.message}`, "error");
+  }
+}
+
+async function deleteUserAccess(emailRaw) {
+  if (!isCurrentUserAdmin() || !state.db) return;
+  const email = (emailRaw || "").trim().toLowerCase();
+  if (!email || ADMIN_EMAILS.includes(email)) return;
+  try {
+    await deleteDoc(doc(state.db, "allowedUsers", email));
+    showToast(`נמחק מרשימת המשתמשים: ${email}`, "info");
+  } catch (err) {
+    showToast(`שגיאה במחיקה: ${err.code || err.message}`, "error");
+  }
+}
+
 async function signInWithGoogle() {
   if (!getActiveFirebaseConfig()) {
     switchView("account");
@@ -1278,8 +1455,11 @@ async function signOutAndClean() {
       await flushPendingSync(state.user.uid, false);
       await saveUserProfileToCloud(false);
     }
-    if (state.unsubSnapshot) { state.unsubSnapshot(); state.unsubSnapshot = null; }
+   if (state.unsubSnapshot) { state.unsubSnapshot(); state.unsubSnapshot = null; }
     if (state.unsubUserDoc) { state.unsubUserDoc(); state.unsubUserDoc = null; }
+    if (state.unsubAdminUsers) { state.unsubAdminUsers(); state.unsubAdminUsers = null; }
+    if (state.unsubSelfAccess) { state.unsubSelfAccess(); state.unsubSelfAccess = null; }
+    if (state.unsubPublicMedia) { state.unsubPublicMedia(); state.unsubPublicMedia = null; }
     await signOut(state.auth);
     if (state.isApproved) {
       localStorage.removeItem(STORAGE_KEYS.LIBRARY);
@@ -2353,16 +2533,125 @@ async function openDetailModal(rawItem) {
     item = await enrichMediaItem(item);
   }
   state.currentModalItem = item;
+  state.publicEntries = [];
   renderDetailModal(item);
+  startPublicMediaSync(item.key);
   content.scrollTop = 0;
 }
 
 function closeDetailModal() {
+  if (state.unsubPublicMedia) { state.unsubPublicMedia(); state.unsubPublicMedia = null; }
+  state.publicEntries = [];
   const overlay = document.getElementById("detailModalOverlay");
   overlay.classList.add("hidden");
   // עוצר את נגן הטריילר מיד עם הסגירה
   document.getElementById("detailModalContent").innerHTML = "";
   state.currentModalItem = null;
+}
+
+// =========================================================================
+// 🌐 הערות וקישורים כלליים (משותפים בזמן אמת לכל המשתמשים המאושרים)
+// =========================================================================
+function startPublicMediaSync(mediaKey) {
+  if (state.unsubPublicMedia) { state.unsubPublicMedia(); state.unsubPublicMedia = null; }
+  if (!state.user || !state.isApproved || !state.db) {
+    renderPublicContributions();
+    return;
+  }
+
+  const colRef = collection(state.db, "publicMedia", mediaKey, "items");
+  state.unsubPublicMedia = onSnapshot(colRef, (snap) => {
+    state.publicEntries = snap.docs
+      .map(d => ({ entryId: d.id, ...d.data() }))
+      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+    renderPublicContributions();
+  }, (err) => {
+    console.error("Public notes/links sync error:", err);
+    renderPublicContributions();
+  });
+}
+
+function renderPublicContributions() {
+  const notesWrap = document.getElementById("publicNotesList");
+  const linksWrap = document.getElementById("publicLinksList");
+  if (!notesWrap || !linksWrap) return;
+
+  if (!state.user || !state.isApproved || !state.db) {
+    notesWrap.innerHTML = `<div class="muted-text">🔐 התחבר לחשבון Google מאושר כדי לראות ולפרסם הערות כלליות עם כל המשתמשים.</div>`;
+    linksWrap.innerHTML = `<div class="muted-text">🔐 התחבר לחשבון Google מאושר כדי לראות ולפרסם קישורים כלליים.</div>`;
+    return;
+  }
+
+  const canManage = (entry) => isCurrentUserAdmin() || entry.authorUid === state.user.uid;
+  const notes = state.publicEntries.filter(e => e.type === "note");
+  const links = state.publicEntries.filter(e => e.type === "link");
+
+  notesWrap.innerHTML = notes.length
+    ? notes.map(n => `
+        <div class="public-note-card">
+          <div class="public-author-row">
+            <div class="public-author-meta">
+              <img class="public-author-avatar" src="${n.authorPhoto || "./icon.svg"}" alt="" />
+              <span class="public-author-name">${escapeHtml(n.authorName || "משתמש")}</span>
+              <span class="public-author-date">${escapeHtml((n.createdAt || "").slice(0, 10))}</span>
+            </div>
+            ${canManage(n) ? `<button type="button" class="btn btn-sm btn-danger" data-del-pub="${escapeHtml(n.entryId)}" title="מחק הערה">✕</button>` : ""}
+          </div>
+          <div class="public-note-text" dir="auto">${escapeHtml(n.text || "")}</div>
+        </div>
+      `).join("")
+    : `<div class="muted-text">אין עדיין הערות כלליות לתוכן זה — היה הראשון לכתוב!</div>`;
+
+  linksWrap.innerHTML = links.length
+    ? links.map(l => `
+        <div class="link-item">
+          <div class="link-item-main">
+            <div class="public-author-meta">
+              <img class="public-author-avatar" src="${l.authorPhoto || "./icon.svg"}" alt="" />
+              <span class="public-author-name">${escapeHtml(l.authorName || "משתמש")}</span>
+              <span class="public-author-date">${escapeHtml((l.createdAt || "").slice(0, 10))}</span>
+            </div>
+            ${l.title ? `<div class="link-item-title" dir="auto">${escapeHtml(l.title)}</div>` : ""}
+            <a href="${escapeHtml(l.url)}" target="_blank" rel="noopener noreferrer">🔗 ${escapeHtml(l.url)}</a>
+          </div>
+          ${canManage(l) ? `<button type="button" class="btn btn-sm btn-danger" data-del-pub="${escapeHtml(l.entryId)}" title="מחק קישור">✕</button>` : ""}
+        </div>
+      `).join("")
+    : `<div class="muted-text">אין עדיין קישורים כלליים לתוכן זה — הוסף קישור שכולם יוכלו לראות!</div>`;
+
+  const mediaKey = state.currentModalItem?.key;
+  [notesWrap, linksWrap].forEach(wrap => {
+    wrap.querySelectorAll("[data-del-pub]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        if (!mediaKey) return;
+        const entryId = btn.getAttribute("data-del-pub");
+        try {
+          await deleteDoc(doc(state.db, "publicMedia", mediaKey, "items", entryId));
+          showToast("נמחק מהלוח הכללי", "info");
+        } catch (err) {
+          showToast(`שגיאה במחיקה: ${err.code || err.message}`, "error");
+        }
+      });
+    });
+  });
+}
+
+async function postPublicEntry(mediaKey, payload) {
+  if (!state.user || !state.isApproved || !state.db) {
+    showToast("יש להתחבר עם חשבון Google מאושר כדי לפרסם בלוח הכללי", "error");
+    return false;
+  }
+  const ref = doc(collection(state.db, "publicMedia", mediaKey, "items"));
+  const docData = sanitizeForFirestore({
+    ...payload,
+    authorUid: state.user.uid,
+    authorName: state.user.displayName || (state.user.email || "").split("@")[0] || "משתמש",
+    authorPhoto: state.user.photoURL || "",
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  });
+  await setDoc(ref, docData);
+  return true;
 }
 
 function renderDetailModal(item) {
@@ -2392,13 +2681,7 @@ function renderDetailModal(item) {
     </div>
   `).join("");
 
-  const links = item.links || [];
-  const linksHtml = links.map((lnk, idx) => `
-    <div class="link-item">
-      <a href="${escapeHtml(lnk.url)}" target="_blank" rel="noopener noreferrer">🔗 ${escapeHtml(lnk.title || lnk.url)}</a>
-      <button class="btn btn-sm btn-danger" data-del-link="${idx}">✕</button>
-    </div>
-  `).join("");
+  const hasLegacyPrivate = Boolean((item.notes && item.notes.trim()) || (item.links && item.links.length > 0));
 
   const seasonsCount = item.number_of_seasons || (item.seasons_meta?.length || 0);
   const seasonPillsHtml = isTv && seasonsCount > 0
@@ -2465,19 +2748,32 @@ function renderDetailModal(item) {
         </div>
       ` : ""}
 
-      <!-- הערות חופשיות וקישורים ללא הגבלה -->
+      <!-- הערות וקישורים כלליים (משותפים לכל המשתמשים ללא הגבלה) -->
       <div class="notes-links-box">
-        <h3>${t("notesAndLinksTitle")}</h3>
-        <textarea id="modalNotesTextarea" rows="4" class="input-glass" placeholder="${escapeHtml(t("notesPlaceholder"))}">${escapeHtml(item.notes || "")}</textarea>
-        <div class="btn-row">
-          <button id="btnSaveModalNotes" class="btn btn-sm btn-primary">💾 ${t("saveNotes")}</button>
+        <div class="label-with-link">
+          <h3>${t("notesAndLinksTitle")}</h3>
+          <span class="badge badge-match">👥 משותף לכל המשתמשים</span>
         </div>
 
-        <div class="links-list" id="modalLinksList">${linksHtml}</div>
+        ${hasLegacyPrivate ? `
+          <div class="btn-row">
+            <button id="btnMigrateLegacyPublic" type="button" class="btn btn-sm btn-glass">📤 פרסם גם את ההערות/קישורים הישנים שלי לכללי</button>
+          </div>
+        ` : ""}
+
+        <div class="public-subhead">💬 הערות כלליות</div>
+        <div id="publicNotesList" class="public-entries-list"></div>
+        <textarea id="modalNotesTextarea" rows="3" class="input-glass" placeholder="${escapeHtml(t("notesPlaceholder"))}"></textarea>
+        <div class="btn-row">
+          <button id="btnSaveModalNotes" type="button" class="btn btn-sm btn-primary">💬 ${t("saveNotes")}</button>
+        </div>
+
+        <div class="public-subhead">🔗 קישורים כלליים</div>
+        <div id="publicLinksList" class="links-list"></div>
         <div class="add-link-row">
           <input id="inputNewLinkTitle" type="text" class="input-glass" placeholder="${escapeHtml(t("linkTitlePlaceholder"))}" />
           <input id="inputNewLinkUrl" type="url" class="input-glass" placeholder="${escapeHtml(t("linkUrlPlaceholder"))}" />
-          <button id="btnAddModalLink" class="btn btn-sm btn-accent">➕ ${t("addLink")}</button>
+          <button id="btnAddModalLink" type="button" class="btn btn-sm btn-accent">➕ ${t("addLink")}</button>
         </div>
       </div>
     </div>
@@ -2543,41 +2839,68 @@ function renderDetailModal(item) {
       setGlobalBusy(false);
     }
   });
+  renderPublicContributions();
+
   document.getElementById("btnSaveModalNotes")?.addEventListener("click", async () => {
-    item.notes = document.getElementById("modalNotesTextarea").value;
-    if (!item.category) item.category = "like";
-    item.updatedAt = new Date().toISOString();
-    await saveItemToCloud(item);
-    renderLibrary();
-    renderStats();
-    showToast("ההערות נשמרו בהצלחה!", "success");
+    const ta = document.getElementById("modalNotesTextarea");
+    const noteText = (ta?.value || "").trim();
+    if (!noteText) return showToast("כתוב הערה לפני הפרסום", "error");
+    setBtnBusy("btnSaveModalNotes", true, "מפרסם...");
+    try {
+      const ok = await postPublicEntry(item.key, { type: "note", text: noteText });
+      if (ok) {
+        ta.value = "";
+        showToast("🌐 ההערה פורסמה בלוח הכללי!", "success");
+      }
+    } catch (err) {
+      showToast(`שגיאה בפרסום ההערה: ${err.code || err.message}`, "error");
+    } finally {
+      setBtnBusy("btnSaveModalNotes", false);
+    }
   });
 
   document.getElementById("btnAddModalLink")?.addEventListener("click", async () => {
-    const titleVal = document.getElementById("inputNewLinkTitle").value.trim();
-    let urlVal = document.getElementById("inputNewLinkUrl").value.trim();
-    if (!urlVal) return showToast("יש להזין קישור תקין", "error");
+    const titleInp = document.getElementById("inputNewLinkTitle");
+    const urlInp = document.getElementById("inputNewLinkUrl");
+    const titleVal = (titleInp?.value || "").trim();
+    let urlVal = (urlInp?.value || "").trim();
+    if (!urlVal) return showToast("יש להזין כתובת אתר תקינה", "error");
     if (!/^https?:\/\//i.test(urlVal)) urlVal = "https://" + urlVal;
     urlVal = cleanTrackingUrl(urlVal);
-    item.links = item.links || [];
-    item.links.push({ title: titleVal || urlVal, url: urlVal });
-    if (!item.category) item.category = "like";
-    item.updatedAt = new Date().toISOString();
-    await saveItemToCloud(item);
-    renderLibrary();
-    renderStats();
-    renderDetailModal(item);
-    showToast("הקישור נוסף ונשמר!", "success");
+    setBtnBusy("btnAddModalLink", true, "מפרסם...");
+    try {
+      const ok = await postPublicEntry(item.key, { type: "link", title: titleVal, url: urlVal });
+      if (ok) {
+        if (titleInp) titleInp.value = "";
+        if (urlInp) urlInp.value = "";
+        showToast("🔗 הקישור והתיאור פורסמו לכולם!", "success");
+      }
+    } catch (err) {
+      showToast(`שגיאה בפרסום הקישור: ${err.code || err.message}`, "error");
+    } finally {
+      setBtnBusy("btnAddModalLink", false);
+    }
   });
 
-  content.querySelectorAll("[data-del-link]").forEach(btn => {
-    btn.addEventListener("click", async () => {
-      const idx = Number(btn.getAttribute("data-del-link"));
-      item.links.splice(idx, 1);
-      item.updatedAt = new Date().toISOString();
-      await saveItemToCloud(item);
-      renderDetailModal(item);
-    });
+  document.getElementById("btnMigrateLegacyPublic")?.addEventListener("click", async () => {
+    setBtnBusy("btnMigrateLegacyPublic", true, "מעביר...");
+    try {
+      if (item.notes && item.notes.trim()) {
+        await postPublicEntry(item.key, { type: "note", text: item.notes.trim() });
+      }
+      for (const lnk of (item.links || [])) {
+        if (lnk?.url) await postPublicEntry(item.key, { type: "link", title: lnk.title || "", url: lnk.url });
+      }
+      item.notes = "";
+      item.links = [];
+      if (state.library[item.key]) await saveItemToCloud(item);
+      document.getElementById("btnMigrateLegacyPublic")?.remove();
+      showToast("ההערות והקישורים הועברו ללוח הכללי!", "success");
+    } catch (err) {
+      showToast(`שגיאה בהעברה: ${err.code || err.message}`, "error");
+    } finally {
+      setBtnBusy("btnMigrateLegacyPublic", false);
+    }
   });
 
   if (isTv && seasonsCount > 0) {
@@ -2739,20 +3062,22 @@ function drawShareCard(item) {
     const metaLine = `${item.media_type === "tv" ? "TV Series" : "Movie"} • ${item.release_year || ""} • ⭐ ${item.ratings?.tmdb || item.vote_average || "-"}`;
     ctx.fillText(metaLine, W / 2, 725);
 
-    // הערה אישית
-    if (item.notes && item.notes.trim()) {
+    const pubNotes = (state.currentModalItem?.key === item.key ? state.publicEntries.filter(e => e.type === "note").map(e => e.text) : []);
+    const displayNote = pubNotes.join(" • ") || (item.notes || "").trim();
+    const pubLinks = (state.currentModalItem?.key === item.key ? state.publicEntries.filter(e => e.type === "link") : []);
+    const links = pubLinks.length > 0 ? pubLinks : (item.links || []);
+
+    // הערות כלליות
+    if (displayNote) {
       ctx.fillStyle = "rgba(255,255,255,0.08)";
       ctx.fillRect(64, 760, W - 128, 195);
       ctx.fillStyle = "#fde68a";
       ctx.font = "bold 22px system-ui";
-      ctx.fillText("📝 Personal Note", W / 2, 795);
+      ctx.fillText("🌐 Community Notes", W / 2, 795);
       ctx.fillStyle = "#f8fafc";
       ctx.font = "22px system-ui";
-      wrapCanvasText(ctx, item.notes.trim(), W / 2, 835, W - 165, 32, 4);
+      wrapCanvasText(ctx, displayNote, W / 2, 835, W - 165, 32, 4);
     }
-
-    // קישורים מצורפים
-    const links = item.links || [];
     if (links.length > 0) {
       ctx.fillStyle = "#38bdf8";
       ctx.font = "bold 21px system-ui";
@@ -2809,14 +3134,23 @@ function wrapCanvasText(ctx, text, x, y, maxWidth, lineHeight, maxLines) {
 }
 
 function buildSharePlainText(item) {
+  const pubNotes = (state.currentModalItem?.key === item.key ? state.publicEntries.filter(e => e.type === "note") : []);
+  const pubLinks = (state.currentModalItem?.key === item.key ? state.publicEntries.filter(e => e.type === "link") : []);
+  const allLinks = pubLinks.length > 0 ? pubLinks : (item.links || []);
+
   const lines = [
     `🎬 ${item.title} (${item.release_year || ""})`,
     `⭐ TMDB: ${item.ratings?.tmdb || item.vote_average || "-"} | ${item.category ? item.category.toUpperCase() : ""}`
   ];
-  if (item.notes) lines.push(`\n📝 הערה אישית:\n${item.notes}`);
-  if (item.links?.length) {
-    lines.push(`\n🔗 קישורים:`);
-    item.links.forEach(l => lines.push(`• ${l.title ? l.title + " — " : ""}${l.url}`));
+  if (pubNotes.length > 0) {
+    lines.push(`\n🌐 הערות כלליות:`);
+    pubNotes.forEach(n => lines.push(`• ${n.authorName || "משתמש"}: ${n.text}`));
+  } else if (item.notes) {
+    lines.push(`\n🌐 הערה כללית:\n${item.notes}`);
+  }
+  if (allLinks.length) {
+    lines.push(`\n🔗 קישורים כלליים:`);
+    allLinks.forEach(l => lines.push(`• ${l.title ? l.title + " — " : ""}${l.url}`));
   }
   lines.push("\n— נשלח מ-Meir Director's Cut");
   return lines.join("\n");
@@ -3947,7 +4281,32 @@ function bindEvents() {
     localStorage.setItem(STORAGE_KEYS.LOCAL_BYPASS, "1");
     document.getElementById("authGate").classList.add("hidden");
   });
+  document.getElementById("btnGateSignOut")?.addEventListener("click", signOutAndClean);
   document.getElementById("btnGoogleSignOut").addEventListener("click", signOutAndClean);
+
+  // פאנל ניהול משתמשים (לאדמין בלבד)
+  document.querySelectorAll("#adminFilterTabs [data-admin-filter]").forEach(tab => {
+    tab.addEventListener("click", () => {
+      document.querySelectorAll("#adminFilterTabs [data-admin-filter]").forEach(t => t.classList.remove("active"));
+      tab.classList.add("active");
+      state.adminFilter = tab.getAttribute("data-admin-filter");
+      renderAdminUsersPanel();
+    });
+  });
+
+  document.getElementById("adminAddUserForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const inp = document.getElementById("adminNewEmailInput");
+    const email = (inp?.value || "").trim().toLowerCase();
+    if (!email || !email.includes("@")) return showToast("הזן כתובת מייל תקינה", "error");
+    setBtnBusy("btnAdminAddUser", true, "מאשר...");
+    try {
+      await setUserAccessStatus(email, "approved");
+      if (inp) inp.value = "";
+    } finally {
+      setBtnBusy("btnAdminAddUser", false);
+    }
+  });
  document.getElementById("settingAdBlock")?.addEventListener("change", async (e) => {
     state.settings.adBlockEnabled = e.target.checked;
     state.settings.updatedAt = new Date().toISOString();
