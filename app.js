@@ -38,7 +38,8 @@ const STORAGE_KEYS = {
   SYNC_QUEUE: "mdc_sync_queue_v1",
   AD_STATS: "mdc_ad_stats_v1",
   LAST_TRACK_CHECK: "mdc_last_track_check_v1",
-  TRANS_CACHE: "mdc_trans_cache_v1"
+  TRANS_CACHE: "mdc_trans_cache_v1",
+  SESSION_STATE: "mdc_session_state_v1"
 };
 
 // =========================================================================
@@ -658,6 +659,43 @@ function saveLocalLibrary() {
     });
     safeStorageSet(STORAGE_KEYS.LIBRARY, JSON.stringify(essential));
   }
+}
+
+let pendingRestoreScrollY = 0;
+
+function loadSessionState() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STORAGE_KEYS.SESSION_STATE) || "{}");
+    return {
+      view: ["discover", "library", "recs", "search", "stats", "account"].includes(raw.view) ? raw.view : "discover",
+      deckType: ["all", "movie", "tv"].includes(raw.deckType) ? raw.deckType : "all",
+      libraryCat: ["like", "watched", "nope", "hide", "tracked", "all"].includes(raw.libraryCat) ? raw.libraryCat : "like",
+      librarySort: raw.librarySort || "updated",
+      librarySearch: raw.librarySearch || "",
+      adminFilter: ["pending", "approved", "rejected", "all"].includes(raw.adminFilter) ? raw.adminFilter : "pending",
+      scrollY: Number(raw.scrollY) > 0 ? Number(raw.scrollY) : 0,
+      topCard: raw.topCard || null,
+      openModalItem: raw.openModalItem || null
+    };
+  } catch {
+    return { view: "discover", deckType: "all", libraryCat: "like", librarySort: "updated", librarySearch: "", adminFilter: "pending", scrollY: 0, topCard: null, openModalItem: null };
+  }
+}
+
+function saveSessionState(patch = {}) {
+  const merged = { ...loadSessionState(), ...patch };
+  safeStorageSet(STORAGE_KEYS.SESSION_STATE, JSON.stringify(merged));
+}
+
+function tryApplyPendingScroll() {
+  if (!pendingRestoreScrollY) return;
+  const targetY = pendingRestoreScrollY;
+  requestAnimationFrame(() => {
+    window.scrollTo({ top: targetY, behavior: "instant" });
+    if (document.documentElement.scrollHeight >= targetY + window.innerHeight * 0.6) {
+      pendingRestoreScrollY = 0;
+    }
+  });
 }
 
 function loadFeedMemory() {
@@ -1706,6 +1744,7 @@ async function signOutAndClean() {
       localStorage.removeItem(STORAGE_KEYS.NOTIFIED_EPS);
       localStorage.removeItem(STORAGE_KEYS.SETTINGS);
       localStorage.removeItem(STORAGE_KEYS.SYNC_QUEUE);
+      localStorage.removeItem(STORAGE_KEYS.SESSION_STATE);
     }
     if (state.db) {
       await terminate(state.db);
@@ -2059,6 +2098,132 @@ function pickBestTrailer(videos = []) {
   );
 }
 
+function pickBestVimeoTrailer(videos = []) {
+  const vm = videos.filter(v => v.site === "Vimeo");
+  return vm.find(v => v.type === "Trailer") || vm[0] || null;
+}
+
+// 🛡️ מנוע טריילר ישיר ללא פרסומות (שולף זרם MP4 ישיר מ-Piped/Invidious לנגן HTML5 נקי, עם גיבוי אוטומטי ל-YouTube)
+const ADFREE_STREAM_CACHE = new Map();
+const PIPED_API_HOSTS = [
+  "https://pipedapi.kavin.rocks",
+  "https://pipedapi.adminforge.de",
+  "https://api.piped.private.coffee"
+];
+const INVIDIOUS_API_HOSTS = [
+  "https://inv.nadeko.net",
+  "https://invidious.nerdvpn.de",
+  "https://yewtu.be"
+];
+
+async function resolveDirectAdFreeTrailerUrl(videoId) {
+  if (!videoId || !navigator.onLine) return "";
+  const cached = cacheGet(ADFREE_STREAM_CACHE, videoId, 20 * 60 * 1000);
+  if (cached) return cached;
+
+  const tryPiped = async (host) => {
+    const data = await fetchJsonWithTimeout(`${host}/streams/${encodeURIComponent(videoId)}`, {}, 2200);
+    const streams = Array.isArray(data?.videoStreams) ? data.videoStreams : [];
+    const muxed = streams
+      .filter(s => !s.videoOnly && s.url && /mp4|webm/i.test(s.mimeType || ""))
+      .sort((a, b) => (parseInt(b.quality, 10) || 0) - (parseInt(a.quality, 10) || 0));
+    const pick = muxed.find(s => (parseInt(s.quality, 10) || 0) <= 720) || muxed[0];
+    if (pick?.url) return pick.url;
+    throw new Error("no-piped-stream");
+  };
+
+  const tryInvidious = async (host) => {
+    const data = await fetchJsonWithTimeout(`${host}/api/v1/videos/${encodeURIComponent(videoId)}?fields=formatStreams`, {}, 2200);
+    const streams = Array.isArray(data?.formatStreams) ? data.formatStreams : [];
+    const mp4 = streams
+      .filter(s => s.url && /mp4/i.test(s.type || ""))
+      .sort((a, b) => (parseInt(b.qualityLabel, 10) || 0) - (parseInt(a.qualityLabel, 10) || 0));
+    const pick = mp4.find(s => (parseInt(s.qualityLabel, 10) || 0) <= 720) || mp4[0];
+    if (pick?.url) return pick.url;
+    throw new Error("no-invidious-stream");
+  };
+
+  try {
+    const firstUrl = await Promise.any([
+      ...PIPED_API_HOSTS.map(tryPiped),
+      ...INVIDIOUS_API_HOSTS.map(tryInvidious)
+    ]);
+    if (firstUrl) {
+      cacheSet(ADFREE_STREAM_CACHE, videoId, firstUrl, 80);
+      return firstUrl;
+    }
+  } catch {}
+  return "";
+}
+
+function mountYoutubeIframe(container, item, showAdFreeRetry = false) {
+  if (!container || !item?.trailer_key) return;
+  const ytOrigin = state.settings.adBlockEnabled !== false ? "https://www.youtube-nocookie.com" : "https://www.youtube.com";
+  container.innerHTML = `
+    <iframe src="${ytOrigin}/embed/${escapeHtml(item.trailer_key)}?autoplay=1&rel=0&modestbranding=1&iv_load_policy=3&playsinline=1" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>
+    ${showAdFreeRetry ? `<button type="button" class="trailer-mode-btn" id="btnRetryAdFreePlayer" title="נסה נגן HTML5 ישיר ללא פרסומות">🛡️ נסה נגן ללא פרסומות</button>` : ""}
+  `;
+  container.querySelector("#btnRetryAdFreePlayer")?.addEventListener("click", () => {
+    ADFREE_STREAM_CACHE.delete(item.trailer_key);
+    mountSmartTrailerPlayer(container, item, true);
+  });
+}
+
+async function mountSmartTrailerPlayer(container, item, forceDirect = false) {
+  if (!container || !item) return;
+
+  // 1) אם קיים טריילר ב-Vimeo — מנגן מיד בלי שום פרסומות
+  if (item.vimeo_key) {
+    container.innerHTML = `<iframe src="https://player.vimeo.com/video/${escapeHtml(item.vimeo_key)}?autoplay=1&dnt=1" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
+    return;
+  }
+
+  if (!item.trailer_key) return;
+
+  // 2) אם חוסם הפרסומות כבוי — נגן YouTube רגיל
+  if (!forceDirect && state.settings.adBlockEnabled === false) {
+    mountYoutubeIframe(container, item, false);
+    return;
+  }
+
+  const bgUrl = posterUrl(item.backdrop_path || item.poster_path, "w780");
+  container.innerHTML = `
+    <div class="trailer-fallback" style="background-image:linear-gradient(to top,#090d16,rgba(9,13,22,0.55)),url('${bgUrl}')">
+      ${renderInlineLoader("🛡️ טוען טריילר בנגן נקי ללא פרסומות...")}
+    </div>
+  `;
+
+  const directUrl = await resolveDirectAdFreeTrailerUrl(item.trailer_key);
+  // ודא שהבועה לא נסגרה או הוחלפה בזמן ההמתנה
+  if (state.currentModalItem?.key !== item.key || !document.body.contains(container)) return;
+
+  if (!directUrl) {
+    mountYoutubeIframe(container, item, true);
+    return;
+  }
+
+  container.innerHTML = `
+    <video id="adFreeTrailerVideo" controls autoplay playsinline poster="${bgUrl}">
+      <source src="${escapeHtml(directUrl)}" type="video/mp4" />
+    </video>
+    <button type="button" class="trailer-mode-btn" id="btnSwitchToYtEmbed" title="עבור לנגן YouTube">🛡️ נגן ללא פרסומות • עבור ל-YouTube</button>
+  `;
+
+  const videoEl = container.querySelector("#adFreeTrailerVideo");
+  const switchToYt = () => {
+    if (state.currentModalItem?.key !== item.key) return;
+    ADFREE_STREAM_CACHE.delete(item.trailer_key);
+    mountYoutubeIframe(container, item, true);
+  };
+
+  videoEl?.addEventListener("error", switchToYt, { once: true });
+  videoEl?.querySelector("source")?.addEventListener("error", switchToYt, { once: true });
+  videoEl?.play?.().catch(() => {});
+  container.querySelector("#btnSwitchToYtEmbed")?.addEventListener("click", () => {
+    mountYoutubeIframe(container, item, true);
+  });
+}
+
 async function enrichMediaItem(raw) {
   if (!state.settings.tmdbKey.trim()) {
     const translatedOverview = needsTranslation(raw.overview, state.settings.lang)
@@ -2103,6 +2268,7 @@ async function enrichMediaItem(raw) {
     }
 
     const bestTrailer = localizedTrailer || pickBestTrailer(enFallback?.videos?.results || []);
+    const bestVimeo = pickBestVimeoTrailer(detail.videos?.results || []) || pickBestVimeoTrailer(enFallback?.videos?.results || []);
     const region = state.settings.region || "IL";
     const provBlock = detail["watch/providers"]?.results?.[region] || detail["watch/providers"]?.results?.US || {};
     const flatrate = provBlock.flatrate || provBlock.free || provBlock.ads || [];
@@ -2211,6 +2377,7 @@ async function enrichMediaItem(raw) {
       total_runtime_mins: totalRuntimeMins,
       providers,
       trailer_key: bestTrailer?.key || "",
+      vimeo_key: bestVimeo?.key || "",
       cast: (detail.credits?.cast || []).slice(0, 14).map(c => ({
         id: c.id || null,
         name: c.name,
@@ -2876,6 +3043,9 @@ function renderDeck() {
     return;
   }
 
+  if (visible[0]) {
+    saveSessionState({ topCard: compactItemForLocalCache(visible[0]) });
+  }
   preloadUpcomingPosters();
   visible.slice().reverse().forEach((item, revIdx) => {
     const isTop = revIdx === visible.length - 1;
@@ -3073,6 +3243,9 @@ async function openDetailModal(rawItem) {
   }
   state.currentModalItem = item;
   state.publicEntries = [];
+  saveSessionState({
+    openModalItem: { id: item.id, media_type: item.media_type, key: item.key, title: item.title || "", poster_path: item.poster_path || "" }
+  });
   renderDetailModal(item);
   startPublicMediaSync(item.key);
   content.scrollTop = 0;
@@ -3081,6 +3254,7 @@ async function openDetailModal(rawItem) {
 function closeDetailModal() {
   if (state.unsubPublicMedia) { state.unsubPublicMedia(); state.unsubPublicMedia = null; }
   state.publicEntries = [];
+  saveSessionState({ openModalItem: null });
   const overlay = document.getElementById("detailModalOverlay");
   overlay.classList.add("hidden");
   // עוצר את נגן הטריילר מיד עם הסגירה
@@ -3204,9 +3378,11 @@ function renderDetailModal(item) {
   const isOngoing = isTv && ["Returning Series", "In Production", "Planned"].includes(item.status);
   const currentCat = state.library[item.key]?.category || item.category || "";
 
-  const ytOrigin = state.settings.adBlockEnabled !== false ? "https://www.youtube-nocookie.com" : "https://www.youtube.com";
-  const trailerHtml = item.trailer_key
-    ? `<iframe src="${ytOrigin}/embed/${escapeHtml(item.trailer_key)}?autoplay=1&rel=0&modestbranding=1&iv_load_policy=3" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>`
+  const hasTrailer = Boolean(item.trailer_key || item.vimeo_key);
+  const trailerHtml = hasTrailer
+    ? `<div class="trailer-fallback" style="background-image:linear-gradient(to top,#090d16,rgba(9,13,22,0.55)),url('${posterUrl(item.backdrop_path || item.poster_path, "w780")}')">
+         ${renderInlineLoader("טוען טריילר...")}
+       </div>`
     : `<div class="trailer-fallback" style="background-image:linear-gradient(to top,#090d16,transparent),url('${posterUrl(item.backdrop_path || item.poster_path, "w780")}')">
          <span class="badge">🎬 אין טריילר רשמי זמין</span>
        </div>`;
@@ -3232,7 +3408,7 @@ function renderDetailModal(item) {
     : "";
 
   content.innerHTML = `
-    <div class="trailer-container">${trailerHtml}</div>
+    <div id="modalTrailerContainer" class="trailer-container">${trailerHtml}</div>
     <div class="modal-body">
       <div class="modal-header-block">
         <div class="badge-cluster">
@@ -3327,6 +3503,10 @@ function renderDetailModal(item) {
       </div>
     </div>
   `;
+
+  if (hasTrailer) {
+    mountSmartTrailerPlayer(document.getElementById("modalTrailerContainer"), item);
+  }
 
   // חיבור אירועים במודל — עדכון במקום ללא רינדור מחדש כדי שהטריילר ימשיך להתנגן רצוף!
   const updateModalCatButtonsInPlace = (activeCat) => {
@@ -4152,6 +4332,7 @@ function renderLibrary() {
       });
     });
   });
+  tryApplyPendingScroll();
 }
 
 // =========================================================================
@@ -5653,6 +5834,9 @@ function switchView(viewName, opts = {}) {
     if (navViewStack.length > 20) navViewStack.shift();
   }
   currentActiveView = viewName;
+  if (!opts.skipSave) {
+    saveSessionState({ view: viewName, scrollY: opts.preserveScroll ? window.scrollY : 0 });
+  }
 
   document.body.classList.toggle("is-discover-view", viewName === "discover");
   document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
@@ -5661,7 +5845,7 @@ function switchView(viewName, opts = {}) {
     btn.classList.toggle("active", btn.getAttribute("data-view") === viewName);
   });
 
-  if (viewName !== "discover") window.scrollTo({ top: 0 });
+  if (viewName !== "discover" && !opts.preserveScroll) window.scrollTo({ top: 0 });
   if (viewName === "library") {
     renderLibrary();
     if (state.user && state.isApproved && (!state.cloudInitialLoaded || Object.keys(state.library).length === 0) && navigator.onLine) {
@@ -5676,6 +5860,7 @@ function switchView(viewName, opts = {}) {
     }
   }
   if (viewName === "account") { populateSettingsInputs(); renderAccountCard(); }
+  if (opts.preserveScroll) tryApplyPendingScroll();
 }
 
 function registerServiceWorker() {
@@ -5712,6 +5897,7 @@ function bindEvents() {
       document.querySelectorAll("[data-deck-type]").forEach(p => p.classList.remove("active"));
       pill.classList.add("active");
       state.deckType = pill.getAttribute("data-deck-type");
+      saveSessionState({ deckType: state.deckType, topCard: null });
       state.deck = [];
       state.demoExhausted = false;
       renderDeck();
@@ -5795,17 +5981,33 @@ function bindEvents() {
     } catch { /* המשתמש ביטל שיתוף */ }
   });
 
-  // ספרייה
+  // ספרייה (שומר לשונית, חיפוש ומיון להמשך מיידי אחרי רענון)
   document.querySelectorAll("#libraryCategoryTabs .cat-tab[data-cat]").forEach(tab => {
     tab.addEventListener("click", () => {
       document.querySelectorAll("#libraryCategoryTabs .cat-tab[data-cat]").forEach(t => t.classList.remove("active"));
       tab.classList.add("active");
       state.activeLibraryCat = tab.getAttribute("data-cat");
+      saveSessionState({ libraryCat: state.activeLibraryCat });
       renderLibrary();
     });
   });
-  document.getElementById("librarySearchInput").addEventListener("input", renderLibrary);
-  document.getElementById("librarySortSelect").addEventListener("change", renderLibrary);
+  document.getElementById("librarySearchInput").addEventListener("input", (e) => {
+    saveSessionState({ librarySearch: e.target.value || "" });
+    renderLibrary();
+  });
+  document.getElementById("librarySortSelect").addEventListener("change", (e) => {
+    saveSessionState({ librarySort: e.target.value || "updated" });
+    renderLibrary();
+  });
+
+  // שמירת מיקום גלילה אוטומטית להמשך מדויק אחרי רענון
+  let scrollSaveTimer = null;
+  window.addEventListener("scroll", () => {
+    clearTimeout(scrollSaveTimer);
+    scrollSaveTimer = setTimeout(() => {
+      saveSessionState({ scrollY: Math.round(window.scrollY || 0) });
+    }, 220);
+  }, { passive: true });
 
   // בועת "מה לראות הערב?" (מהסרגל העליון + מהרשימות + סגירה בלחיצה בחוץ)
   document.getElementById("btnQuickTonight")?.addEventListener("click", openTonightModal);
@@ -5915,6 +6117,7 @@ function bindEvents() {
       document.querySelectorAll("#adminFilterTabs [data-admin-filter]").forEach(t => t.classList.remove("active"));
       tab.classList.add("active");
       state.adminFilter = tab.getAttribute("data-admin-filter");
+      saveSessionState({ adminFilter: state.adminFilter });
       renderAdminUsersPanel();
     });
   });
@@ -6155,16 +6358,55 @@ function refreshSiteIconsNow() {
   document.querySelectorAll('img[src*="./icon.svg"]').forEach(img => { img.src = freshSvg; });
 }
 
-// הפעלה ראשית
+// הפעלה ראשית — חוזרת בדיוק למסך, ללשונית, לכרטיס ולגלילה שבהם עצרת!
 (function boot() {
-  document.body.classList.add("is-discover-view");
+  const savedSession = loadSessionState();
+  state.deckType = savedSession.deckType;
+  state.activeLibraryCat = savedSession.libraryCat;
+  state.adminFilter = savedSession.adminFilter;
+  pendingRestoreScrollY = savedSession.scrollY || 0;
+
   registerServiceWorker();
   refreshSiteIconsNow();
   initAdShield();
   applyLanguage();
   bindEvents();
-  initAppBackNavigation();
   populateSettingsInputs();
+
+  // שחזור סינון הפיד, לשונית הרשימות, חיפוש, מיון ולשונית האדמין
+  document.querySelectorAll("[data-deck-type]").forEach(p => {
+    p.classList.toggle("active", p.getAttribute("data-deck-type") === state.deckType);
+  });
+  document.querySelectorAll("#libraryCategoryTabs .cat-tab[data-cat]").forEach(tab => {
+    tab.classList.toggle("active", tab.getAttribute("data-cat") === state.activeLibraryCat);
+  });
+  document.querySelectorAll("#adminFilterTabs [data-admin-filter]").forEach(tab => {
+    tab.classList.toggle("active", tab.getAttribute("data-admin-filter") === state.adminFilter);
+  });
+  const libSearchEl = document.getElementById("librarySearchInput");
+  if (libSearchEl && savedSession.librarySearch) libSearchEl.value = savedSession.librarySearch;
+  const libSortEl = document.getElementById("librarySortSelect");
+  if (libSortEl && savedSession.librarySort) libSortEl.value = savedSession.librarySort;
+
+  // שחזור הכרטיס שעליו עצרת בפיד "גלה" (אם עדיין לא סומן)
+  if (savedSession.topCard && savedSession.topCard.id && savedSession.topCard.media_type) {
+    const tk = itemKey(savedSession.topCard.media_type, savedSession.topCard.id);
+    if (!state.library[tk] && (state.deckType === "all" || savedSession.topCard.media_type === state.deckType)) {
+      state.deck.unshift({ ...savedSession.topCard, key: tk, enriched: true });
+    }
+  }
+
+  // קיצור דרך ממסך הבית (#library / #search) מקבל עדיפות חד-פעמית ומתנקה כדי שרענון הבא יישאר במקום
+  const hashView = (location.hash || "").replace("#", "");
+  const isShortcutLaunch = ["discover", "library", "recs", "search", "stats", "account"].includes(hashView);
+  const startView = isShortcutLaunch ? hashView : savedSession.view;
+  if (isShortcutLaunch) {
+    try { history.replaceState(history.state, "", location.pathname + location.search); } catch {}
+  }
+
+  navViewStack = [startView];
+  currentActiveView = startView;
+  initAppBackNavigation();
 
   // סנכרון אוטומטי מיד כשחוזרים לאפליקציה בטלפון
   document.addEventListener("visibilitychange", () => {
@@ -6179,15 +6421,17 @@ function refreshSiteIconsNow() {
     document.getElementById("authGate").classList.remove("hidden");
   }
 
-  // תמיכה בקיצורי דרך מהאייקון במסך הבית (#library / #search)
-  const hashView = (location.hash || "").replace("#", "");
-  if (["discover", "library", "recs", "search", "stats", "account"].includes(hashView)) {
-    switchView(hashView);
+  switchView(startView, { skipSave: !isShortcutLaunch, preserveScroll: !isShortcutLaunch });
+  if (startView === "discover") renderDeck();
+  if (startView !== "library") renderLibrary();
+  if (startView !== "stats") renderStats();
+  refillDeckIfNeeded();
+
+  // אם הייתה פתוחה בועת סרט/סדרה בזמן הרענון — פותח אותה מחדש אוטומטית
+  if (!isShortcutLaunch && savedSession.openModalItem?.id && savedSession.openModalItem?.media_type) {
+    setTimeout(() => openDetailModal(savedSession.openModalItem), 120);
   }
 
-  renderLibrary();
-  renderStats();
-  refillDeckIfNeeded();
   setTimeout(() => showPwaInstallBanner(), 2400);
   setTimeout(() => checkNewEpisodeNotifications(false), 4500);
 })();
