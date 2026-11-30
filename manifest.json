@@ -1,11 +1,10 @@
 {
-  "id": "./",
+  "id": "/",
   "name": "Meir Director's Cut",
   "short_name": "Director's Cut",
-  "start_url": "./",
-  "scope": "./",
+  "start_url": "/",
+  "scope": "/",
   "display": "standalone",
-  "display_override": ["standalone", "window-controls-overlay"],
   "background_color": "#090d16",
   "theme_color": "#090d16",
   "orientation": "portrait-primary",
@@ -16,45 +15,33 @@
   ],
   "icons": [
     {
-      "src": "./icon.png",
+      "src": "/icon.png",
       "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any"
+      "purpose": "any maskable"
     },
     {
-      "src": "./icon.png",
+      "src": "/icon.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "./icon.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "maskable"
-    },
-    {
-      "src": "./icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any"
+      "purpose": "any maskable"
     }
   ],
   "shortcuts": [
     {
       "name": "גלה תכנים (פיד)",
       "short_name": "גלה",
-      "url": "./#discover"
+      "url": "/#discover"
     },
     {
       "name": "הרשימות והמעקב שלי",
       "short_name": "הרשימות",
-      "url": "./#library"
+      "url": "/#library"
     },
     {
       "name": "חיפוש גלובלי",
       "short_name": "חיפוש",
-      "url": "./#search"
+      "url": "/#search"
     }
   ]
 }
