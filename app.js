@@ -107,7 +107,9 @@ const I18N = {
     firebaseConfigLabel: "הגדרות Firebase Config (JSON — אופציונלי אם כבר הוטמע ב-app.js)",
     saveSettings: "שמור הגדרות",
     testApis: "בדוק מפתחות",
-    backupTitle: "📦 גיבוי וייבוא נתונים (JSON)",
+    backupTitle: "📦 גיבוי וייבוא נתונים (JSON / TXT)",
+    exportTxt: "ייצוא קובץ טקסט (TXT)",
+    importTxt: "ייבוא קובץ טקסט (TXT)",
     exportJson: "ייצוא גיבוי JSON",
     importJson: "ייבוא גיבוי JSON",
     shareCardTitle: "🎬 כרטיס שיתוף מעוצב",
@@ -212,7 +214,9 @@ const I18N = {
     firebaseConfigLabel: "Firebase Config (JSON — optional if already embedded in app.js)",
     saveSettings: "Save Settings",
     testApis: "Test Keys",
-    backupTitle: "📦 Backup & Restore (JSON)",
+    backupTitle: "📦 Backup & Restore (JSON / TXT)",
+    exportTxt: "Export Text File (TXT)",
+    importTxt: "Import Text File (TXT)",
     exportJson: "Export JSON Backup",
     importJson: "Import JSON Backup",
     shareCardTitle: "🎬 Styled Share Card",
@@ -2582,7 +2586,11 @@ function renderPublicContributions() {
     return;
   }
 
-  const canManage = (entry) => isCurrentUserAdmin() || entry.authorUid === state.user.uid;
+  const canManage = (entry) => {
+    if (isCurrentUserAdmin()) return true;
+    if (entry.authorIsAdmin) return false;
+    return entry.authorUid === state.user.uid;
+  };
   const notes = state.publicEntries.filter(e => e.type === "note");
   const links = state.publicEntries.filter(e => e.type === "link");
 
@@ -2592,7 +2600,7 @@ function renderPublicContributions() {
           <div class="public-author-row">
             <div class="public-author-meta">
               <img class="public-author-avatar" src="${n.authorPhoto || "./icon.svg"}" alt="" />
-              <span class="public-author-name">${escapeHtml(n.authorName || "משתמש")}</span>
+              <span class="public-author-name">${escapeHtml(n.authorName || "משתמש")}${n.authorIsAdmin ? " 👑" : ""}</span>
               <span class="public-author-date">${escapeHtml((n.createdAt || "").slice(0, 10))}</span>
             </div>
             ${canManage(n) ? `<button type="button" class="btn btn-sm btn-danger" data-del-pub="${escapeHtml(n.entryId)}" title="מחק הערה">✕</button>` : ""}
@@ -2608,7 +2616,7 @@ function renderPublicContributions() {
           <div class="link-item-main">
             <div class="public-author-meta">
               <img class="public-author-avatar" src="${l.authorPhoto || "./icon.svg"}" alt="" />
-              <span class="public-author-name">${escapeHtml(l.authorName || "משתמש")}</span>
+              <span class="public-author-name">${escapeHtml(l.authorName || "משתמש")}${l.authorIsAdmin ? " 👑" : ""}</span>
               <span class="public-author-date">${escapeHtml((l.createdAt || "").slice(0, 10))}</span>
             </div>
             ${l.title ? `<div class="link-item-title" dir="auto">${escapeHtml(l.title)}</div>` : ""}
@@ -2645,6 +2653,7 @@ async function postPublicEntry(mediaKey, payload) {
   const docData = sanitizeForFirestore({
     ...payload,
     authorUid: state.user.uid,
+    authorIsAdmin: isCurrentUserAdmin(),
     authorName: state.user.displayName || (state.user.email || "").split("@")[0] || "משתמש",
     authorPhoto: state.user.photoURL || "",
     createdAt: new Date().toISOString(),
@@ -2727,7 +2736,7 @@ function renderDetailModal(item) {
       <div class="user-rating-box">
         <div class="user-rating-top">
           <strong>⭐ הדירוג האישי שלך</strong>
-          <span class="muted-text">${item.userRating ? `דירגת ${item.userRating}/10 (לחץ שוב להסרה)` : "בחר 1–10 כדי לדייק את ההמלצות שלך"}</span>
+          <span id="modalUserRatingStatus" class="muted-text">${item.userRating ? `דירגת ${item.userRating}/10 (לחץ שוב להסרה)` : "בחר 1–10 כדי לדייק את ההמלצות שלך"}</span>
         </div>
         <div class="rating-pills">
           ${Array.from({ length: 10 }, (_, i) => i + 1).map(n =>
@@ -2768,34 +2777,44 @@ function renderDetailModal(item) {
           <button id="btnSaveModalNotes" type="button" class="btn btn-sm btn-primary">💬 ${t("saveNotes")}</button>
         </div>
 
-        <div class="public-subhead">🔗 קישורים כלליים</div>
+        <div class="public-subhead">🔗 קישורים כלליים (אפשר להוסיף קישור אחד או כמה קישורים יחד)</div>
         <div id="publicLinksList" class="links-list"></div>
         <div class="add-link-row">
           <input id="inputNewLinkTitle" type="text" class="input-glass" placeholder="${escapeHtml(t("linkTitlePlaceholder"))}" />
-          <input id="inputNewLinkUrl" type="url" class="input-glass" placeholder="${escapeHtml(t("linkUrlPlaceholder"))}" />
-          <button id="btnAddModalLink" type="button" class="btn btn-sm btn-accent">➕ ${t("addLink")}</button>
+          <textarea id="inputNewLinkUrl" rows="3" class="input-glass" dir="ltr" placeholder="הדבק קישור אחד או כמה קישורים (כל קישור בשורה נפרדת, ניתן גם: תיאור | https://...)"></textarea>
+          <div class="btn-row">
+            <button id="btnAddModalLink" type="button" class="btn btn-sm btn-accent">➕ ${t("addLink")}</button>
+          </div>
         </div>
       </div>
     </div>
   `;
 
-  // חיבור אירועים במודל
+  // חיבור אירועים במודל — עדכון במקום ללא רינדור מחדש כדי שהטריילר ימשיך להתנגן רצוף!
+  const updateModalCatButtonsInPlace = (activeCat) => {
+    content.querySelectorAll("[data-modal-cat]").forEach(b => {
+      b.classList.remove("active-like", "active-watched", "active-nope", "active-hide");
+      if (activeCat && b.getAttribute("data-modal-cat") === activeCat) {
+        b.classList.add(`active-${activeCat}`);
+      }
+    });
+  };
+
   content.querySelectorAll("[data-modal-cat]").forEach(btn => {
     btn.addEventListener("click", async () => {
       const newCat = btn.getAttribute("data-modal-cat");
       item.category = newCat;
       item.updatedAt = new Date().toISOString();
       if (newCat === "watched" && !item.watchedAt) item.watchedAt = new Date().toISOString();
+      updateModalCatButtonsInPlace(newCat);
+
       await saveItemToCloud(item);
-      // אם הפריט הוא הכרטיס העליון בחפיסה — מעיפים אותו
       if (state.deck[0] && state.deck[0].key === item.key) {
         state.deck.shift();
         renderDeck();
         refillDeckIfNeeded();
       }
-      renderLibrary();
-      renderStats();
-      renderDetailModal(item);
+      scheduleUiRefresh();
       showToast(`עודכן לקטגוריה: ${newCat.toUpperCase()}`, "success");
     });
   });
@@ -2806,16 +2825,27 @@ function renderDetailModal(item) {
     btn.addEventListener("click", async () => {
       const val = Number(btn.getAttribute("data-user-rate"));
       item.userRating = Number(item.userRating) === val ? null : val;
-      if (item.userRating && !item.category) item.category = "watched";
+      if (item.userRating && !item.category) {
+        item.category = "watched";
+        updateModalCatButtonsInPlace("watched");
+      }
       item.updatedAt = new Date().toISOString();
+
+      content.querySelectorAll("[data-user-rate]").forEach(b => {
+        b.classList.toggle("active", Number(b.getAttribute("data-user-rate")) === Number(item.userRating));
+      });
+      const statusSpan = document.getElementById("modalUserRatingStatus");
+      if (statusSpan) {
+        statusSpan.textContent = item.userRating
+          ? `דירגת ${item.userRating}/10 (לחץ שוב להסרה)`
+          : "בחר 1–10 כדי לדייק את ההמלצות שלך";
+      }
+
       await saveItemToCloud(item);
-      renderLibrary();
-      renderStats();
-      renderDetailModal(item);
+      scheduleUiRefresh();
       showToast(item.userRating ? `דירגת ${item.userRating}/10 — המנוע עודכן!` : "הדירוג האישי הוסר", "success");
     });
   });
-
   document.getElementById("btnAiRecap")?.addEventListener("click", async () => {
     const box = document.getElementById("modalAiRecapBox");
     if (!state.settings.geminiKey?.trim()) {
@@ -2862,21 +2892,57 @@ function renderDetailModal(item) {
   document.getElementById("btnAddModalLink")?.addEventListener("click", async () => {
     const titleInp = document.getElementById("inputNewLinkTitle");
     const urlInp = document.getElementById("inputNewLinkUrl");
-    const titleVal = (titleInp?.value || "").trim();
-    let urlVal = (urlInp?.value || "").trim();
-    if (!urlVal) return showToast("יש להזין כתובת אתר תקינה", "error");
-    if (!/^https?:\/\//i.test(urlVal)) urlVal = "https://" + urlVal;
-    urlVal = cleanTrackingUrl(urlVal);
-    setBtnBusy("btnAddModalLink", true, "מפרסם...");
+    const defaultTitle = (titleInp?.value || "").trim();
+    const rawBlock = (urlInp?.value || "").trim();
+    if (!rawBlock) return showToast("יש להזין לפחות כתובת אתר אחת תקינה", "error");
+
+    const parsedLinks = [];
+    rawBlock.split(/\r?\n/).forEach(rawLine => {
+      const line = rawLine.trim();
+      if (!line) return;
+      if (line.includes("|")) {
+        const idx = line.indexOf("|");
+        const tPart = line.slice(0, idx).trim();
+        let uPart = line.slice(idx + 1).trim();
+        if (uPart) {
+          if (!/^https?:\/\//i.test(uPart)) uPart = "https://" + uPart;
+          parsedLinks.push({ title: tPart || defaultTitle, url: cleanTrackingUrl(uPart) });
+        }
+      } else {
+        // תמיכה גם בכמה כתובות מופרדות ברווחים באותה שורה
+        const tokens = line.split(/\s+/).filter(Boolean);
+        const urlTokens = tokens.filter(tok => /^https?:\/\//i.test(tok) || /^[a-z0-9.-]+\.[a-z]{2,}(\/|$)/i.test(tok));
+        if (urlTokens.length > 1) {
+          urlTokens.forEach((u, i) => {
+            const full = /^https?:\/\//i.test(u) ? u : "https://" + u;
+            parsedLinks.push({ title: defaultTitle ? `${defaultTitle} (${i + 1})` : "", url: cleanTrackingUrl(full) });
+          });
+        } else {
+          const full = /^https?:\/\//i.test(line) ? line : "https://" + line;
+          parsedLinks.push({ title: defaultTitle, url: cleanTrackingUrl(full) });
+        }
+      }
+    });
+
+    if (parsedLinks.length === 0) return showToast("לא נמצאו כתובות תקינות לפרסום", "error");
+
+    setBtnBusy("btnAddModalLink", true, `מפרסם (${parsedLinks.length})...`);
     try {
-      const ok = await postPublicEntry(item.key, { type: "link", title: titleVal, url: urlVal });
-      if (ok) {
+      let posted = 0;
+      for (const lnk of parsedLinks) {
+        const ok = await postPublicEntry(item.key, { type: "link", title: lnk.title, url: lnk.url });
+        if (ok) posted++;
+      }
+      if (posted > 0) {
         if (titleInp) titleInp.value = "";
         if (urlInp) urlInp.value = "";
-        showToast("🔗 הקישור והתיאור פורסמו לכולם!", "success");
+        showToast(
+          posted === 1 ? "🔗 הקישור והתיאור פורסמו לכולם!" : `🔗 פורסמו ${posted} קישורים בהצלחה בלוח הכללי!`,
+          "success"
+        );
       }
     } catch (err) {
-      showToast(`שגיאה בפרסום הקישור: ${err.code || err.message}`, "error");
+      showToast(`שגיאה בפרסום הקישורים: ${err.code || err.message}`, "error");
     } finally {
       setBtnBusy("btnAddModalLink", false);
     }
@@ -4035,6 +4101,258 @@ async function importJsonBackup(file) {
     showToast("קובץ JSON אינו תקין", "error");
   }
 }
+
+async function fetchPublicEntriesForKeys(keys) {
+  const map = {};
+  if (!state.user || !state.isApproved || !state.db || !keys.length) return map;
+  const chunkSize = 8;
+  for (let i = 0; i < keys.length; i += chunkSize) {
+    await Promise.all(keys.slice(i, i + chunkSize).map(async (k) => {
+      try {
+        const snap = await getDocs(collection(state.db, "publicMedia", k, "items"));
+        if (!snap.empty) {
+          map[k] = snap.docs
+            .map(d => d.data())
+            .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+        }
+      } catch {}
+    }));
+  }
+  return map;
+}
+
+async function exportTxtBackup() {
+  setBtnBusy("btnExportTxt", true, "מייצא TXT...");
+  setGlobalBusy(true);
+  try {
+    const items = Object.values(state.library);
+    const publicMap = await fetchPublicEntriesForKeys(items.map(i => i.key));
+    const nowStr = new Date().toISOString().replace("T", " ").slice(0, 19);
+
+    const catOrder = [
+      { key: "like", label: "💚 רשימת LIKE" },
+      { key: "watched", label: "👁️ רשימת WATCHED" },
+      { key: "nope", label: "❌ רשימת NOPE" },
+      { key: "hide", label: "🚫 רשימת HIDE" }
+    ];
+    const counts = { like: 0, watched: 0, nope: 0, hide: 0 };
+    items.forEach(it => { if (counts[it.category] !== undefined) counts[it.category]++; });
+
+    const lines = [
+      "============================================================",
+      "🎬 MEIR DIRECTOR'S CUT — FULL TEXT EXPORT & BACKUP",
+      "============================================================",
+      `תאריך ייצוא: ${nowStr}`,
+      `חשבון: ${state.user?.email || "מקומי (ללא ענן)"}`,
+      `סה״כ פריטים: ${items.length} (LIKE: ${counts.like} | WATCHED: ${counts.watched} | NOPE: ${counts.nope} | HIDE: ${counts.hide})`,
+      "",
+      "============================================================",
+      "⚙️ הגדרות ומפתחות API (SETTINGS & API KEYS)",
+      "============================================================",
+      `lang: ${state.settings.lang || "he"}`,
+      `region: ${state.settings.region || "IL"}`,
+      `adBlockEnabled: ${state.settings.adBlockEnabled !== false}`,
+      `tmdbKey: ${state.settings.tmdbKey || ""}`,
+      `mdblistKey: ${state.settings.mdblistKey || ""}`,
+      `omdbKey: ${state.settings.omdbKey || ""}`,
+      `geminiKey: ${state.settings.geminiKey || ""}`,
+      `firebaseConfig: ${state.settings.firebaseConfig ? JSON.stringify(state.settings.firebaseConfig) : ""}`,
+      ""
+    ];
+
+    for (const cat of catOrder) {
+      const catItems = items
+        .filter(i => i.category === cat.key)
+        .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+
+      lines.push("============================================================");
+      lines.push(`${cat.label} (${catItems.length})`);
+      lines.push("============================================================");
+
+      if (catItems.length === 0) {
+        lines.push("(אין פריטים בקטגוריה זו)", "");
+        continue;
+      }
+
+      catItems.forEach((it, idx) => {
+        const typeLbl = it.media_type === "tv" ? "סדרה" : "סרט";
+        const r = it.ratings || {};
+        const ratingParts = [
+          r.unified ? `ציון משוקלל: ${r.unified}/100` : "",
+          r.tmdb ? `TMDB: ${r.tmdb}` : "",
+          r.imdb ? `IMDb: ${r.imdb}` : "",
+          r.rt ? `RT: ${r.rt}` : "",
+          r.rta ? `RT קהל: ${r.rta}` : "",
+          r.mc ? `MC: ${r.mc}` : "",
+          r.lb ? `LB: ${r.lb}` : "",
+          r.mal ? `MAL: ${r.mal}` : ""
+        ].filter(Boolean).join(" | ");
+
+        const watchedEps = Object.keys(it.watchedEpisodes || {});
+        const pubEntries = publicMap[it.key] || [];
+        const pubNotes = pubEntries.filter(e => e.type === "note");
+        const pubLinks = pubEntries.filter(e => e.type === "link");
+
+        lines.push("------------------------------------------------------------");
+        lines.push(`[${idx + 1}] ${it.title || "Untitled"} (${it.release_year || "-"}) | ${typeLbl} | ID: ${it.key}`);
+        if (ratingParts) lines.push(`דירוגים: ${ratingParts}`);
+        if (it.userRating) lines.push(`הדירוג האישי שלי: ${it.userRating}/10`);
+        if (it.genres?.length) lines.push(`ז'אנרים: ${it.genres.map(g => g.name).join(", ")}`);
+        if (it.providers?.length) lines.push(`איפה לצפות: ${it.providers.map(p => p.name).join(", ")}`);
+        if (it.media_type === "tv") {
+          lines.push(`עונות/פרקים: ${it.number_of_seasons || "?"} עונות, ${it.number_of_episodes || "?"} פרקים | נצפו: ${watchedEps.length}`);
+          if (watchedEps.length > 0) lines.push(`פרקים שנצפו: ${watchedEps.join(", ")}`);
+        }
+        if (it.total_runtime_mins) lines.push(`זמן צפייה כולל: ${formatDuration(it.total_runtime_mins)}`);
+
+        if (pubNotes.length > 0 || (it.notes && it.notes.trim())) {
+          lines.push("הערות כלליות:");
+          pubNotes.forEach(n => {
+            lines.push(`  • [${n.authorName || "משתמש"} | ${(n.createdAt || "").slice(0, 10)}]: ${(n.text || "").replace(/\r?\n/g, " ↵ ")}`);
+          });
+          if (it.notes && it.notes.trim()) {
+            lines.push(`  • [שמור בפריט]: ${it.notes.trim().replace(/\r?\n/g, " ↵ ")}`);
+          }
+        }
+
+        if (pubLinks.length > 0 || (it.links && it.links.length > 0)) {
+          lines.push("קישורים כלליים:");
+          pubLinks.forEach(l => {
+            lines.push(`  • [${l.authorName || "משתמש"} | ${(l.createdAt || "").slice(0, 10)}] ${l.title ? `${l.title} | ` : ""}${l.url}`);
+          });
+          (it.links || []).forEach(l => {
+            lines.push(`  • ${l.title ? `${l.title} | ` : ""}${l.url}`);
+          });
+        }
+        lines.push("");
+      });
+    }
+
+    const payload = {
+      app: "Meir Director's Cut",
+      schema: 3,
+      exportedAt: new Date().toISOString(),
+      settings: state.settings,
+      feedMemory: loadFeedMemory(),
+      items: state.library,
+      publicMedia: publicMap
+    };
+
+    lines.push("============================================================");
+    lines.push("MDC_BACKUP_PAYLOAD_START");
+    lines.push(JSON.stringify(payload));
+    lines.push("MDC_BACKUP_PAYLOAD_END");
+    lines.push("============================================================");
+
+    const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/plain;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `Meir_Directors_Cut_Backup_${new Date().toISOString().slice(0, 10)}.txt`;
+    a.click();
+    showToast("📄 קובץ הטקסט המלא הורד בהצלחה!", "success");
+  } catch (err) {
+    console.error("TXT export error:", err);
+    showToast(`שגיאה בייצוא הטקסט: ${err.message}`, "error");
+  } finally {
+    setBtnBusy("btnExportTxt", false);
+    setGlobalBusy(false);
+  }
+}
+
+async function importTxtBackup(file) {
+  setGlobalBusy(true);
+  try {
+    const raw = (await file.text()).replace(/^\uFEFF/, "");
+
+    // 1. פענוח הגדרות ומפתחות API ישירות מהטקסט הגלוי (כך שגם עריכה ידנית ב-Notepad תיטען!)
+    const parsedTxtSettings = {};
+    const settingKeys = ["lang", "region", "adBlockEnabled", "tmdbKey", "mdblistKey", "omdbKey", "geminiKey", "firebaseConfig"];
+    raw.split(/\r?\n/).forEach(line => {
+      const m = line.match(/^(lang|region|adBlockEnabled|tmdbKey|mdblistKey|omdbKey|geminiKey|firebaseConfig):\s*(.*)$/);
+      if (!m) return;
+      const [, k, vRaw] = m;
+      const v = vRaw.trim();
+      if (k === "adBlockEnabled") parsedTxtSettings[k] = v !== "false";
+      else if (k === "firebaseConfig") {
+        if (v) { try { parsedTxtSettings[k] = JSON.parse(v); } catch {} }
+      } else if (settingKeys.includes(k)) {
+        parsedTxtSettings[k] = v;
+      }
+    });
+
+    // 2. חילוץ גיבוי מלא מתוך קובץ הטקסט (אם קיים)
+    let payload = null;
+    const pMatch = raw.match(/MDC_BACKUP_PAYLOAD_START\s*([\s\S]*?)\s*MDC_BACKUP_PAYLOAD_END/);
+    if (pMatch && pMatch[1]) {
+      payload = JSON.parse(pMatch[1].trim());
+    }
+
+    // 3. החלת הגדרות ומפתחות (הטקסט הגלוי מקבל עדיפות במקרה שנערך ידנית)
+    const mergedSettings = {
+      ...state.settings,
+      ...(payload?.settings || {}),
+      ...parsedTxtSettings,
+      updatedAt: new Date().toISOString()
+    };
+    state.settings = mergedSettings;
+    saveSettingsToLocal();
+    populateSettingsInputs();
+    updateAdShieldUI();
+    syncAdBlockStateToSW();
+    applyLanguage();
+
+    if (payload?.feedMemory) {
+      state.discoverPage = Math.max(state.discoverPage, Number(payload.feedMemory.discoverPage) || 1);
+      (payload.feedMemory.seenKeys || []).forEach(k => state.seenKeys.add(k));
+      (payload.feedMemory.usedSeedKeys || []).forEach(k => state.usedSeedKeys.add(k));
+      saveFeedMemoryToLocal();
+    }
+
+    // 4. ייבוא רשימות הסרטים והסדרות
+    let itemsCount = 0;
+    const itemsMap = payload?.items || {};
+    for (const [k, val] of Object.entries(itemsMap)) {
+      if (val && val.id && val.media_type) {
+        val.key = val.key || k;
+        await saveItemToCloud(val);
+        itemsCount++;
+      }
+    }
+
+    // 5. שחזור הערות וקישורים כלליים לענן (ללא כפילויות) אם מחוברים
+    let publicRestored = 0;
+    if (payload?.publicMedia && state.user && state.isApproved && state.db) {
+      const existingPub = await fetchPublicEntriesForKeys(Object.keys(payload.publicMedia));
+      for (const [mKey, entries] of Object.entries(payload.publicMedia)) {
+        const curList = existingPub[mKey] || [];
+        for (const e of (entries || [])) {
+          const dup = curList.some(c =>
+            c.type === e.type &&
+            (e.type === "note" ? (c.text || "") === (e.text || "") : (c.url || "") === (e.url || ""))
+          );
+          if (!dup) {
+            const ok = await postPublicEntry(mKey, e.type === "note"
+              ? { type: "note", text: e.text || "" }
+              : { type: "link", title: e.title || "", url: e.url || "" });
+            if (ok) publicRestored++;
+          }
+        }
+      }
+    }
+
+    await saveUserProfileToCloud(true);
+    scheduleUiRefresh();
+    showToast(
+      `📥 יובא TXT בהצלחה: ${itemsCount} פריטים, הגדרות ומפתחות${publicRestored ? ` + ${publicRestored} הערות/קישורים כלליים` : ""}!`,
+      "success"
+    );
+  } catch (err) {
+    console.error("TXT import error:", err);
+    showToast("שגיאה בייבוא קובץ הטקסט — ודא שזהו קובץ שיוצא מהאפליקציה", "error");
+  } finally {
+    setGlobalBusy(false);
+  }
+}
 // =========================================================================
 // 🧭 ניווט ואתחול האפליקציה
 // =========================================================================
@@ -4346,7 +4664,12 @@ function bindEvents() {
     showToast("עברת למצב אופליין — כל הפעולות נשמרות מקומית ויסתנכרנו אוטומטית בחזרת הרשת", "info");
   });
 
-  // גיבוי JSON
+  // גיבוי וייבוא JSON + TXT
+  document.getElementById("btnExportTxt")?.addEventListener("click", exportTxtBackup);
+  document.getElementById("inputImportTxt")?.addEventListener("change", (e) => {
+    if (e.target.files[0]) importTxtBackup(e.target.files[0]);
+    e.target.value = "";
+  });
   document.getElementById("btnExportJson").addEventListener("click", exportJsonBackup);
   document.getElementById("inputImportJson").addEventListener("change", (e) => {
     if (e.target.files[0]) importJsonBackup(e.target.files[0]);
