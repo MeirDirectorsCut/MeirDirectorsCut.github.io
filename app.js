@@ -585,8 +585,56 @@ function initAdShield() {
   }
 }
 
+function safeStorageSet(key, valueStr) {
+  try {
+    localStorage.setItem(key, valueStr);
+    return true;
+  } catch (err) {
+    console.warn("Storage quota fallback for", key, err);
+    return false;
+  }
+}
+
+function compactItemForLocalCache(it) {
+  if (!it || typeof it !== "object") return it;
+  return {
+    key: it.key,
+    id: it.id,
+    media_type: it.media_type,
+    imdb_id: it.imdb_id || "",
+    en_title: it.en_title || "",
+    title: it.title || "",
+    original_title: it.original_title || "",
+    poster_path: it.poster_path || "",
+    release_year: it.release_year || "",
+    genres: (it.genres || []).slice(0, 5),
+    vote_average: it.vote_average || 0,
+    ratings: it.ratings || {},
+    status: it.status || "",
+    next_episode_to_air: it.next_episode_to_air || null,
+    number_of_seasons: it.number_of_seasons || 0,
+    number_of_episodes: it.number_of_episodes || 0,
+    collection_id: it.collection_id || null,
+    collection_name: it.collection_name || "",
+    collection_count: it.collection_count || 1,
+    total_runtime_mins: it.total_runtime_mins || 0,
+    providers: (it.providers || []).slice(0, 4),
+    trailer_key: it.trailer_key || "",
+    category: it.category || null,
+    tracked: Boolean(it.tracked),
+    trackMeta: it.trackMeta || null,
+    userRating: it.userRating || null,
+    notes: (it.notes || "").slice(0, 500),
+    links: (it.links || []).slice(0, 10),
+    watchedEpisodes: it.watchedEpisodes || {},
+    createdAt: it.createdAt || "",
+    updatedAt: it.updatedAt || "",
+    enriched: Boolean(it.enriched)
+  };
+}
+
 function saveSettingsToLocal() {
-  localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(state.settings));
+  safeStorageSet(STORAGE_KEYS.SETTINGS, JSON.stringify(state.settings));
 }
 
 function loadLocalLibrary() {
@@ -598,7 +646,18 @@ function loadLocalLibrary() {
 }
 
 function saveLocalLibrary() {
-  localStorage.setItem(STORAGE_KEYS.LIBRARY, JSON.stringify(state.library));
+  const compact = {};
+  Object.entries(state.library).forEach(([k, v]) => {
+    compact[k] = compactItemForLocalCache(v);
+  });
+  if (!safeStorageSet(STORAGE_KEYS.LIBRARY, JSON.stringify(compact))) {
+    // גיבוי חירום אם אחסון הטלפון מלא — שומר לפחות את ה-LIKE/WATCHED/מעקב
+    const essential = {};
+    Object.entries(compact).forEach(([k, v]) => {
+      if (v.category === "like" || v.category === "watched" || v.tracked) essential[k] = v;
+    });
+    safeStorageSet(STORAGE_KEYS.LIBRARY, JSON.stringify(essential));
+  }
 }
 
 function loadFeedMemory() {
@@ -799,12 +858,12 @@ function initFirebaseIfConfigured() {
       try {
         state.db = initializeFirestore(state.fbApp, {
           localCache: persistentLocalCache(),
-          experimentalAutoDetectLongPolling: true
+          experimentalForceLongPolling: true
         });
       } catch {
         state.db = initializeFirestore(state.fbApp, {
           localCache: memoryLocalCache(),
-          experimentalAutoDetectLongPolling: true
+          experimentalForceLongPolling: true
         });
       }
 
@@ -1069,10 +1128,92 @@ async function syncUserProfileWithCloud(uid) {
   }
 }
 
+function firestoreValueToJs(v) {
+  if (!v || typeof v !== "object") return null;
+  if ("nullValue" in v) return null;
+  if ("booleanValue" in v) return Boolean(v.booleanValue);
+  if ("integerValue" in v) return Number(v.integerValue);
+  if ("doubleValue" in v) return Number(v.doubleValue);
+  if ("stringValue" in v) return v.stringValue;
+  if ("timestampValue" in v) return v.timestampValue;
+  if ("arrayValue" in v) return (v.arrayValue?.values || []).map(firestoreValueToJs);
+  if ("mapValue" in v) {
+    const obj = {};
+    const fields = v.mapValue?.fields || {};
+    Object.entries(fields).forEach(([k, val]) => { obj[k] = firestoreValueToJs(val); });
+    return obj;
+  }
+  return null;
+}
+
+// ⚡ משיכת בזק ישירה ב-HTTP/2 REST (עוקפת את השהיית ה-SDK במובייל וב-VPN — ~250ms!)
+async function pullMediaViaRestApi(uid) {
+  if (!state.user || !navigator.onLine) return null;
+  const cfg = getActiveFirebaseConfig();
+  if (!cfg?.projectId) return null;
+
+  const token = await state.user.getIdToken();
+  const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/(default)/documents/users/${encodeURIComponent(uid)}/media`;
+  const allDocs = [];
+  let pageToken = "";
+
+  for (let pageIdx = 0; pageIdx < 12; pageIdx++) {
+    const url = `${baseUrl}?pageSize=300${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    let res;
+    try {
+      res = await fetch(url, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: controller.signal
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (res.status === 403) {
+      const err = new Error("permission-denied");
+      err.code = "permission-denied";
+      throw err;
+    }
+    if (!res.ok) return null;
+
+    const json = await res.json();
+    (json.documents || []).forEach(docObj => {
+      const key = (docObj.name || "").split("/").pop();
+      const data = firestoreValueToJs({ mapValue: { fields: docObj.fields || {} } }) || {};
+      if (key) {
+        if (!data.key) data.key = key;
+        allDocs.push({ key, data, removed: false });
+      }
+    });
+
+    if (!json.nextPageToken) break;
+    pageToken = json.nextPageToken;
+  }
+  return allDocs;
+}
+
 async function pullAllMediaFromServer(uid, forceRender = true) {
   if (!uid || !state.db) return 0;
-  const colRef = collection(state.db, "users", uid, "media");
+  state.isCloudSyncingMedia = true;
+  if (Object.keys(state.library).length === 0) renderLibrary();
+
   try {
+    // 1) ניסיון ראשון מהיר במיוחד דרך REST API ישיר
+    const restDocs = await pullMediaViaRestApi(uid).catch(err => {
+      if (err?.code === "permission-denied") throw err;
+      return null;
+    });
+
+    if (Array.isArray(restDocs)) {
+      state.isCloudSyncingMedia = false;
+      applyCloudMediaSnapshot(restDocs, true, true);
+      return restDocs.length;
+    }
+
+    // 2) גיבוי אוטומטי דרך Firestore SDK (כולל תמיכה במצב אופליין)
+    const colRef = collection(state.db, "users", uid, "media");
     let snap;
     try {
       snap = navigator.onLine ? await getDocsFromServer(colRef) : await getDocs(colRef);
@@ -1080,16 +1221,20 @@ async function pullAllMediaFromServer(uid, forceRender = true) {
       snap = await getDocs(colRef);
     }
     const fullDocs = snap.docs.map(d => ({ key: d.id, data: d.data(), removed: false }));
+    state.isCloudSyncingMedia = false;
     applyCloudMediaSnapshot(fullDocs, true, true);
     return fullDocs.length;
   } catch (err) {
     console.error("Direct server pull failed:", err);
+    state.isCloudSyncingMedia = false;
     updateSyncBadge("error");
     if (err?.code === "permission-denied") {
       showToast("🚫 חסומה גישה ל-Firestore: פרסם את firestore.rules המעודכן וודא שהמייל שלך מאושר", "error");
     }
     if (forceRender) { renderLibrary(); renderStats(); }
     return 0;
+  } finally {
+    state.isCloudSyncingMedia = false;
   }
 }
 
@@ -1967,6 +2112,8 @@ async function enrichMediaItem(raw) {
     }));
 
     let collectionCount = 1;
+    let collectionId = null;
+    let collectionName = "";
     let totalRuntimeMins = 0;
 
     if (type === "tv") {
@@ -1977,9 +2124,12 @@ async function enrichMediaItem(raw) {
       const baseRuntime = detail.runtime || 115;
       totalRuntimeMins = baseRuntime;
       if (detail.belongs_to_collection?.id) {
-        const col = await tmdbFetch(`/collection/${detail.belongs_to_collection.id}`).catch(() => null);
+        collectionId = detail.belongs_to_collection.id;
+        collectionName = detail.belongs_to_collection.name || "";
+        const col = await tmdbFetch(`/collection/${collectionId}`).catch(() => null);
         if (col && Array.isArray(col.parts) && col.parts.length > 0) {
           collectionCount = col.parts.length;
+          if (col.name) collectionName = col.name;
           totalRuntimeMins = collectionCount * baseRuntime;
         }
       }
@@ -2055,6 +2205,8 @@ async function enrichMediaItem(raw) {
         name: s.name,
         episode_count: s.episode_count
       })),
+      collection_id: collectionId,
+      collection_name: collectionName,
       collection_count: collectionCount,
       total_runtime_mins: totalRuntimeMins,
       providers,
@@ -2107,17 +2259,9 @@ async function enrichMediaItem(raw) {
 }
 
 // =========================================================================
-// 🎯 מנוע למידת טעם מאוזן ומגוון (אמיתי + מצויר + פנינים נסתרות + סגנונות חדשים)
+// 🎯 מנוע למידת טעם מדויק (90% מותאם לטעם, ז'אנרים, שחקנים ועשור מועדף — ללא ישנים אקראיים)
 // =========================================================================
 const ANIMATION_GENRE_ID = 16;
-const EXPLORE_MOVIE_GENRES = [28, 12, 35, 80, 18, 14, 27, 9648, 878, 53, 36, 10752, 10749];
-const EXPLORE_TV_GENRES = [10759, 35, 80, 18, 9648, 10765, 99, 10768];
-const ERA_WINDOWS = [
-  { gte: "1985-01-01", lte: "1999-12-31" },
-  { gte: "2000-01-01", lte: "2012-12-31" },
-  { gte: "2013-01-01", lte: "2020-12-31" },
-  { gte: "2021-01-01", lte: "2026-12-31" }
-];
 
 function isAnimatedItem(raw) {
   const gIds = raw.genre_ids || (raw.genres || []).map(g => g.id);
@@ -2146,31 +2290,35 @@ function buildTasteProfile() {
   const rawGenreScores = {};
   const genreScores = {};
   const genreNames = {};
+  const castScores = {};
   const positiveItems = [];
-  let likedYearSum = 0, likedYearCount = 0;
+  const positiveYears = [];
   let likedRatingSum = 0, likedRatingCount = 0;
 
   Object.values(state.library).forEach(item => {
     let weight = 0;
     const ur = Number(item.userRating || 0);
     if (ur >= 1 && ur <= 10) {
-      if (ur >= 9) weight = 4.2;
-      else if (ur >= 7) weight = 2.6;
-      else if (ur >= 5) weight = 0.4;
-      else if (ur >= 3) weight = -2.4;
-      else weight = -4.2;
-    } else if (item.category === "like") weight = 3.0;
+      if (ur >= 9) weight = 4.6;
+      else if (ur >= 7) weight = 2.8;
+      else if (ur >= 5) weight = 0.2;
+      else if (ur >= 3) weight = -2.8;
+      else weight = -4.6;
+    } else if (item.category === "like") weight = 3.2;
     else if (item.category === "watched") {
       const eps = Object.keys(item.watchedEpisodes || {}).length;
-      weight = eps >= 5 ? 3.2 : 2.2;
-    } else if (item.category === "nope") weight = -2.2;
-    else if (item.category === "hide") weight = -4.0;
+      weight = eps >= 5 ? 3.4 : 2.3;
+    } else if (item.category === "nope") weight = -2.6;
+    else if (item.category === "hide") weight = -4.5;
 
     if (weight > 0) {
-      positiveItems.push(item);
+      positiveItems.push({ ...item, _prefWeight: weight });
       const yr = Number(item.release_year);
-      if (yr >= 1950 && yr <= 2030) { likedYearSum += yr; likedYearCount++; }
+      if (yr >= 1970 && yr <= 2030) positiveYears.push(yr);
       if (item.vote_average > 0) { likedRatingSum += Number(item.vote_average); likedRatingCount++; }
+      (item.cast || []).slice(0, 5).forEach(c => {
+        if (c.id) castScores[c.id] = (castScores[c.id] || 0) + weight;
+      });
     }
 
     (item.genres || []).forEach(g => {
@@ -2181,7 +2329,7 @@ function buildTasteProfile() {
 
   // ריסון לוגריתמי: מונע מז'אנר אחד (כמו אנימציה) להשתלט על כל הניקוד
   Object.entries(rawGenreScores).forEach(([id, raw]) => {
-    const damped = Math.sign(raw) * Math.min(6.5, Math.log2(1 + Math.abs(raw)) * 2.1);
+    const damped = Math.sign(raw) * Math.min(7.0, Math.log2(1 + Math.abs(raw)) * 2.2);
     genreScores[id] = Number(id) === ANIMATION_GENRE_ID ? damped * 0.72 : damped;
   });
 
@@ -2193,9 +2341,30 @@ function buildTasteProfile() {
 
   const positiveGenres = allGenres.filter(g => g.score > 0).sort((a, b) => b.score - a.score);
   const liveActionGenres = positiveGenres.filter(g => g.id !== ANIMATION_GENRE_ID);
-  const negativeGenres = allGenres.filter(g => g.score <= -2.5).sort((a, b) => a.score - b.score);
+  const negativeGenres = allGenres.filter(g => g.score <= -2.2).sort((a, b) => a.score - b.score);
 
-  positiveItems.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
+  // חישוב חכם של העשור המינימלי לפי ההיסטוריה שלך (ברירת מחדל: מודרני מ-2010 ומעלה!)
+  let minPreferredYear = 2010;
+  let avgYear = 2019;
+  if (positiveYears.length > 0) {
+    positiveYears.sort((a, b) => a - b);
+    avgYear = Math.round(positiveYears.reduce((a, b) => a + b, 0) / positiveYears.length);
+    const p20 = positiveYears[Math.floor(positiveYears.length * 0.2)] || 2010;
+    minPreferredYear = Math.max(1998, Math.min(2014, p20 - 3));
+  }
+
+  // מיון זרעים: קודם תכנים עם דירוג אישי גבוה ו-LIKE אחרונים
+  positiveItems.sort((a, b) =>
+    (b._prefWeight - a._prefWeight) ||
+    (new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0))
+  );
+
+  const topCastIds = Object.entries(castScores)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([id]) => Number(id));
+
+  const likesAnimation = (genreScores[ANIMATION_GENRE_ID] || 0) >= 1.5;
 
   return {
     genreScores,
@@ -2205,8 +2374,11 @@ function buildTasteProfile() {
     positiveItems,
     liveSeeds: positiveItems.filter(it => !isAnimatedItem(it)),
     animSeeds: positiveItems.filter(it => isAnimatedItem(it)),
-    avgYear: likedYearCount ? Math.round(likedYearSum / likedYearCount) : null,
-    avgRating: likedRatingCount ? (likedRatingSum / likedRatingCount) : 7.0
+    topCastIds,
+    likesAnimation,
+    minPreferredYear,
+    avgYear,
+    avgRating: likedRatingCount ? (likedRatingSum / likedRatingCount) : 7.2
   };
 }
 
@@ -2218,26 +2390,43 @@ function scoreCandidateForUser(raw, profile) {
   let score = 0;
   const gIds = raw.genre_ids || (raw.genres || []).map(g => g.id);
 
+  let posHits = 0;
+  let negHits = 0;
   gIds.forEach(gid => {
     const aff = profile.genreScores[gid] || 0;
-    score += aff * 1.35;
+    if (aff > 0) { score += aff * 1.9; posHits++; }
+    else if (aff < 0) { score += aff * 3.0; negHits++; }
   });
 
-  if (raw._bucket === "seed") score += 3.2;
-  if (raw._bucket === "gem") score += 2.6;
-  if (raw._bucket === "explore") score += 1.6;
+  if (posHits >= 2) score += 3.2;
+  if (raw._bucket === "seed") score += 7.5;
+  else if (raw._bucket === "actor") score += 5.0;
+  else if (raw._bucket === "taste") score += 3.8;
+  else if (raw._bucket === "gem") score += 3.0;
 
   const rating = Number(raw.vote_average) || 6.5;
-  score += (rating - 6.0) * 2.1;
+  const votes = Number(raw.vote_count) || 0;
+  score += (rating - 6.3) * 2.4;
+  if (votes < 120) score -= 5.5;
+  else if (votes >= 500) score += 1.6;
 
+  // התאמת תקופה — מונע סרטים ישנים שלא תואמים לטעם המשתמש (למעט יצירות מופת נדירות)
   const yr = Number((raw.release_date || raw.first_air_date || "").slice(0, 4));
-  if (profile.avgYear && yr) {
-    const diff = Math.abs(yr - profile.avgYear);
-    if (diff <= 8) score += 1.6;
+  if (yr) {
+    if (yr >= profile.minPreferredYear) {
+      score += 2.6;
+      if (Math.abs(yr - profile.avgYear) <= 7) score += 1.5;
+    } else if (rating >= 8.2 && votes >= 3000) {
+      score -= 0.5; // קלאסיקת מופת בלבד
+    } else {
+      score -= 8.5; // מרחיק סרטים ישנים ואקראיים
+    }
   }
 
-  score += Math.random() * 3.8;
-  const matchPct = Math.max(66, Math.min(98, Math.round(72 + score * 1.45)));
+  if (negHits > 0 && raw._bucket !== "seed") score -= 6.0;
+
+  score += Math.random() * 1.6;
+  const matchPct = Math.max(70, Math.min(99, Math.round(74 + score * 1.25)));
   return { rawScore: score, matchScore: matchPct };
 }
 
@@ -2246,12 +2435,13 @@ function selectDiverseBatch(candidates, limit = 10) {
   const picked = [];
   const usedKeys = new Set();
   const primaryGenreCounts = {};
-  const bucketCounts = { taste: 0, gem: 0, explore: 0, seed: 0 };
+  const bucketCounts = { seed: 0, taste: 0, gem: 0, actor: 0, explore: 0 };
   let animCount = 0;
 
-  // תקרות גיוון קשיחות: מקסימום 2 מצוירים מתוך 10, ומקסימום 3 מכל ז'אנר ראשי
-  const maxAnim = 2;
-  const maxPerBucket = { taste: 4, gem: 3, explore: 3, seed: 3 };
+  const profile = buildTasteProfile();
+  const maxAnim = profile.likesAnimation ? 2 : 1;
+  // 9 מתוך 10 כרטיסים ישירות מהטעם האישי שלך (seed + taste + gem + actor) ומקסימום 1 לגילוי
+  const maxPerBucket = { seed: 5, taste: 4, gem: 2, actor: 2, explore: 1 };
 
   const tryPick = (strict) => {
     for (const item of sorted) {
@@ -2267,10 +2457,9 @@ function selectDiverseBatch(candidates, limit = 10) {
       if (strict) {
         if (anim && animCount >= maxAnim) continue;
         if ((bucketCounts[b] || 0) >= (maxPerBucket[b] || 4)) continue;
-        if (mainGenre && (primaryGenreCounts[mainGenre] || 0) >= 3) continue;
+        if (mainGenre && (primaryGenreCounts[mainGenre] || 0) >= 4) continue;
       } else {
-        // מעבר משלים עדיין שומר שלא יהיה רוב מצויר אם יש תוכן מצולם זמין
-        if (anim && animCount >= 3) continue;
+        if (anim && animCount >= Math.max(2, maxAnim)) continue;
       }
 
       picked.push(item);
@@ -2291,7 +2480,7 @@ function selectDiverseBatch(candidates, limit = 10) {
     }
   }
 
-  // סידור מחדש כך שלעולם לא יופיעו 2 מצוירים ברצף ויתקבל ערבוב טבעי של סרטים/סדרות
+  // סידור מחדש כך שלא יופיעו 2 מצוירים ברצף
   const liveList = picked.filter(i => !isAnimatedItem(i));
   const animList = picked.filter(i => isAnimatedItem(i));
   const ordered = [];
@@ -2356,9 +2545,10 @@ async function refillDeckIfNeeded() {
 
     state.demoExhausted = false;
     const profile = buildTasteProfile();
-    const negIds = profile.negativeGenres.slice(0, 3).map(g => g.id);
+    const negIds = profile.negativeGenres.slice(0, 4).map(g => g.id);
     const withoutNeg = negIds.join(",");
     const withoutAnimAndNeg = Array.from(new Set([...negIds, ANIMATION_GENRE_ID])).join(",");
+    const minDate = `${profile.minPreferredYear}-01-01`;
     const inDeckKeys = new Set(state.deck.map(d => itemKey(d.media_type, d.id)));
     const freshCandidates = [];
     const batchSeen = new Set();
@@ -2366,136 +2556,159 @@ async function refillDeckIfNeeded() {
     const wantMovie = state.deckType === "all" || state.deckType === "movie";
     const wantTv = state.deckType === "all" || state.deckType === "tv";
 
-    for (let attempt = 0; attempt < 4 && freshCandidates.length < 24; attempt++) {
-      const page = ((state.discoverPage - 1) % 200) + 1;
+    const pickSeed = (list) => {
+      const eligible = list.filter(s => state.deckType === "all" || s.media_type === state.deckType);
+      if (!eligible.length) return null;
+      let seed = eligible.find(s => !state.usedSeedKeys.has(s.key));
+      if (!seed) {
+        eligible.forEach(s => state.usedSeedKeys.delete(s.key));
+        seed = eligible[Math.floor(Math.random() * Math.min(eligible.length, 8))];
+      }
+      if (seed) state.usedSeedKeys.add(seed.key);
+      return seed;
+    };
+
+    for (let attempt = 0; attempt < 4 && freshCandidates.length < 22; attempt++) {
+      const page = ((state.discoverPage - 1) % 60) + 1;
       state.discoverPage++;
 
       const requests = [];
-      const era = ERA_WINDOWS[(page + attempt) % ERA_WINDOWS.length];
-      const randomGemPage = Math.floor(Math.random() * 25) + 1;
-      const randomExplorePage = Math.floor(Math.random() * 35) + 1;
-
-      // 1) ערוץ טעם אישי מצולם (Live-Action) — מונע השתלטות של מצוירים
+      const discoverPage = Math.min(20, ((page - 1) % 15) + 1);
       const liveGenresRaw = profile.liveActionGenres.slice(0, 4).map(g => g.id);
+
+      // 1) המקור הכי מדויק: המלצות ישירות (Collaborative Filtering) מתוך 2-3 תכנים שבאמת אהבת!
+      const s1 = pickSeed(profile.liveSeeds);
+      const s2 = pickSeed(profile.liveSeeds);
+      const sAnim = (profile.likesAnimation && attempt === 0) ? pickSeed(profile.animSeeds) : null;
+      [s1, s2, sAnim].filter(Boolean).forEach((seed, idx) => {
+        requests.push(
+          tmdbFetch(`/${seed.media_type}/${seed.id}/recommendations`, { page: 1 })
+            .then(r => (r?.results || []).slice(0, 10).map(x => ({ ...x, media_type: seed.media_type, _bucket: "seed" })))
+            .catch(() => [])
+        );
+        if (idx === 0) {
+          requests.push(
+            tmdbFetch(`/${seed.media_type}/${seed.id}/recommendations`, { page: 2 })
+              .then(r => (r?.results || []).slice(0, 8).map(x => ({ ...x, media_type: seed.media_type, _bucket: "seed" })))
+              .catch(() => [])
+          );
+        }
+      });
+
+      // 2) גילוי ממוקד בדיוק בז'אנרים המובילים שלך + בתקופה המודרנית שאתה אוהב (בלי ישנים אקראיים!)
       if (wantMovie) {
-        const mGenres = mapGenresForMediaType(liveGenresRaw, "movie").slice(0, 2).join("|");
+        const mTop = mapGenresForMediaType(liveGenresRaw, "movie");
+        const mPair = mTop.length >= 2
+          ? `${mTop[attempt % mTop.length]},${mTop[(attempt + 1) % mTop.length]}`
+          : (mTop[0] ? String(mTop[0]) : "");
+        const mOr = mTop.slice(0, 3).join("|");
+
         requests.push(
           tmdbFetch("/discover/movie", {
-            sort_by: attempt % 2 === 0 ? "vote_average.desc" : "popularity.desc",
-            "vote_count.gte": 180,
-            "vote_average.gte": 6.6,
-            with_genres: mGenres,
+            sort_by: attempt % 2 === 0 ? "popularity.desc" : "vote_average.desc",
+            "primary_release_date.gte": minDate,
+            "vote_count.gte": 280,
+            "vote_average.gte": 6.8,
+            with_genres: mPair || mOr,
             without_genres: withoutAnimAndNeg,
-            page: Math.floor(Math.random() * 18) + 1
+            page: discoverPage
           }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "movie", _bucket: "taste" }))).catch(() => [])
         );
 
-        // 2) ערוץ פנינים נסתרות וקלאסיקות (לא מה שטרנדי/מיינסטרים!)
+        // 3) פנינים איכותיות לא-מיינסטרים אבל עדיין בז'אנרים שלך ומודרניות!
         requests.push(
           tmdbFetch("/discover/movie", {
             sort_by: "vote_average.desc",
-            "vote_count.gte": 45,
-            "vote_count.lte": 1100,
-            "vote_average.gte": 7.0,
-            "primary_release_date.gte": era.gte,
-            "primary_release_date.lte": era.lte,
+            "primary_release_date.gte": `${Math.max(2012, profile.minPreferredYear)}-01-01`,
+            "vote_count.gte": 140,
+            "vote_count.lte": 2200,
+            "vote_average.gte": 7.2,
+            with_genres: mOr,
             without_genres: withoutAnimAndNeg,
-            page: randomGemPage
-          }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "movie", _bucket: "gem" }))).catch(() => [])
-        );
-
-        // 3) ערוץ גילוי סגנונות מגוונים (מתחלף בין כל הז'אנרים)
-        const expMovieGenre = EXPLORE_MOVIE_GENRES[(page * 3 + attempt) % EXPLORE_MOVIE_GENRES.length];
-        requests.push(
-          tmdbFetch("/discover/movie", {
-            sort_by: "vote_count.desc",
-            "vote_count.gte": 90,
-            "vote_average.gte": 6.7,
-            with_genres: String(expMovieGenre),
-            without_genres: withoutAnimAndNeg,
-            page: randomExplorePage
-          }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "movie", _bucket: "explore" }))).catch(() => [])
+            page: ((page + attempt) % 10) + 1
+          }).then(r => (r?.results || []).slice(0, 8).map(x => ({ ...x, media_type: "movie", _bucket: "gem" }))).catch(() => [])
         );
       }
 
       if (wantTv) {
-        const tvGenres = mapGenresForMediaType(liveGenresRaw, "tv").slice(0, 2).join("|");
+        const tvTop = mapGenresForMediaType(liveGenresRaw, "tv");
+        const tvPair = tvTop.length >= 2
+          ? `${tvTop[attempt % tvTop.length]},${tvTop[(attempt + 1) % tvTop.length]}`
+          : (tvTop[0] ? String(tvTop[0]) : "");
+        const tvOr = tvTop.slice(0, 3).join("|");
+
         requests.push(
           tmdbFetch("/discover/tv", {
-            sort_by: attempt % 2 === 0 ? "vote_average.desc" : "popularity.desc",
-            "vote_count.gte": 90,
-            "vote_average.gte": 6.8,
-            with_genres: tvGenres,
+            sort_by: attempt % 2 === 0 ? "popularity.desc" : "vote_average.desc",
+            "first_air_date.gte": minDate,
+            "vote_count.gte": 140,
+            "vote_average.gte": 7.0,
+            with_genres: tvPair || tvOr,
             without_genres: withoutAnimAndNeg,
-            page: Math.floor(Math.random() * 15) + 1
+            page: discoverPage
           }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "tv", _bucket: "taste" }))).catch(() => [])
         );
 
-        // פנינים נסתרות בסדרות (מיני-סדרות, איכות לא טרנדית)
         requests.push(
           tmdbFetch("/discover/tv", {
             sort_by: "vote_average.desc",
-            "vote_count.gte": 35,
-            "vote_count.lte": 750,
-            "vote_average.gte": 7.2,
-            "first_air_date.gte": era.gte,
-            "first_air_date.lte": era.lte,
+            "first_air_date.gte": `${Math.max(2014, profile.minPreferredYear)}-01-01`,
+            "vote_count.gte": 80,
+            "vote_count.lte": 1500,
+            "vote_average.gte": 7.4,
+            with_genres: tvOr,
             without_genres: withoutAnimAndNeg,
-            page: Math.floor(Math.random() * 18) + 1
-          }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "tv", _bucket: "gem" }))).catch(() => [])
-        );
-
-        // גילוי סגנונות מגוונים בסדרות
-        const expTvGenre = EXPLORE_TV_GENRES[(page * 2 + attempt) % EXPLORE_TV_GENRES.length];
-        requests.push(
-          tmdbFetch("/discover/tv", {
-            sort_by: "vote_count.desc",
-            "vote_count.gte": 60,
-            "vote_average.gte": 6.8,
-            with_genres: String(expTvGenre),
-            without_genres: withoutAnimAndNeg,
-            page: Math.floor(Math.random() * 20) + 1
-          }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "tv", _bucket: "explore" }))).catch(() => [])
+            page: ((page + attempt) % 10) + 1
+          }).then(r => (r?.results || []).slice(0, 8).map(x => ({ ...x, media_type: "tv", _bucket: "gem" }))).catch(() => [])
         );
       }
 
-      // 4) ערוץ אנימציה/אנימה מאוזן (מוסיף קצת מזה רק אם לא נדחה על ידי המשתמש)
-      if (!negIds.includes(ANIMATION_GENRE_ID) && attempt === 0) {
-        const animType = wantMovie && wantTv ? (page % 2 === 0 ? "tv" : "movie") : (wantTv ? "tv" : "movie");
+      // 4) התאמה לפי שחקנים/שחקניות שאתה אוהב
+      if (profile.topCastIds.length > 0 && attempt === 0) {
+        const favActorId = profile.topCastIds[page % profile.topCastIds.length];
+        const actorType = wantMovie ? "movie" : "tv";
+        requests.push(
+          tmdbFetch(`/discover/${actorType}`, {
+            with_people: String(favActorId),
+            sort_by: "vote_average.desc",
+            "vote_count.gte": 150,
+            "vote_average.gte": 6.8,
+            without_genres: withoutNeg,
+            page: 1
+          }).then(r => (r?.results || []).slice(0, 6).map(x => ({ ...x, media_type: actorType, _bucket: "actor" }))).catch(() => [])
+        );
+      }
+
+      // 5) אנימה/אנימציה מותאמת (רק אם לא נדחה ע"י המשתמש)
+      if (!negIds.includes(ANIMATION_GENRE_ID) && profile.likesAnimation && attempt === 0) {
+        const animType = wantTv ? "tv" : "movie";
         requests.push(
           tmdbFetch(`/discover/${animType}`, {
             sort_by: "vote_average.desc",
-            "vote_count.gte": 120,
-            "vote_average.gte": 7.3,
+            "vote_count.gte": 200,
+            "vote_average.gte": 7.6,
+            [animType === "tv" ? "first_air_date.gte" : "primary_release_date.gte"]: minDate,
             with_genres: String(ANIMATION_GENRE_ID),
             without_genres: withoutNeg,
-            page: Math.floor(Math.random() * 16) + 1
+            page: (page % 10) + 1
           }).then(r => (r?.results || []).slice(0, 5).map(x => ({ ...x, media_type: animType, _bucket: "taste" }))).catch(() => [])
         );
       }
 
-      // 5) המלצות ישירות מהיסטוריית המשתמש — מעדיף זרע מצולם + זרע נוסף בצורה מאוזנת
-      const pickSeed = (list) => {
-        const eligible = list.filter(s => state.deckType === "all" || s.media_type === state.deckType);
-        if (!eligible.length) return null;
-        let seed = eligible.find(s => !state.usedSeedKeys.has(s.key));
-        if (!seed) {
-          eligible.forEach(s => state.usedSeedKeys.delete(s.key));
-          seed = eligible[attempt % eligible.length];
-        }
-        state.usedSeedKeys.add(seed.key);
-        return seed;
-      };
-
-      const liveSeed = pickSeed(profile.liveSeeds);
-      const animSeed = attempt === 0 ? pickSeed(profile.animSeeds) : null;
-      [liveSeed, animSeed].filter(Boolean).forEach(seed => {
+      // 6) רענון עדין (מקסימום 1 מתוך 10): להיט איכותי מודרני בלבד (2016+, ציון 7.6+)
+      if (attempt === 0) {
+        const expType = wantMovie && wantTv ? (page % 2 === 0 ? "movie" : "tv") : (wantTv ? "tv" : "movie");
         requests.push(
-          tmdbFetch(`/${seed.media_type}/${seed.id}/recommendations`, { page: 1 })
-            .then(r => (r?.results || []).slice(0, 6).map(x => ({ ...x, media_type: seed.media_type, _bucket: "seed" })))
-            .catch(() => [])
+          tmdbFetch(`/discover/${expType}`, {
+            sort_by: "vote_average.desc",
+            [expType === "tv" ? "first_air_date.gte" : "primary_release_date.gte"]: "2016-01-01",
+            "vote_count.gte": expType === "tv" ? 300 : 800,
+            "vote_average.gte": 7.6,
+            without_genres: withoutAnimAndNeg,
+            page: (page % 8) + 1
+          }).then(r => (r?.results || []).slice(0, 4).map(x => ({ ...x, media_type: expType, _bucket: "explore" }))).catch(() => [])
         );
-      });
+      }
 
       const batches = await Promise.all(requests);
       const merged = batches.flat();
@@ -2504,6 +2717,13 @@ async function refillDeckIfNeeded() {
         if (!item || !item.id || !item.poster_path) continue;
         const k = itemKey(item.media_type, item.id);
         if (state.library[k] || state.seenKeys.has(k) || inDeckKeys.has(k) || batchSeen.has(k)) continue;
+        // סינון מוקדם של סרטים עתיקים אקראיים או דלי הצבעות שלא הגיעו מזרע ישיר
+        const yr = Number((item.release_date || item.first_air_date || "").slice(0, 4));
+        const votes = Number(item.vote_count) || 0;
+        const avg = Number(item.vote_average) || 0;
+        if (item._bucket !== "seed" && yr && yr < profile.minPreferredYear && !(avg >= 8.2 && votes >= 3000)) continue;
+        if (item._bucket !== "seed" && votes < 60) continue;
+
         batchSeen.add(k);
         const scored = scoreCandidateForUser(item, profile);
         freshCandidates.push({ ...item, _rawScore: scored.rawScore, matchScore: scored.matchScore });
@@ -2519,7 +2739,6 @@ async function refillDeckIfNeeded() {
       return;
     }
 
-    // מעשירים מיד את 2 הראשונים (זמן טעינה כפול במהירות) ואת השאר במקביל ברקע
     const firstBatch = await Promise.all(chosen.slice(0, 2).map(enrichMediaItem));
     state.deck.push(...firstBatch, ...chosen.slice(2));
     renderDeck();
@@ -2549,9 +2768,12 @@ function buildCardInnerHtml(item) {
   const isOngoing = isTv && ["Returning Series", "In Production", "Planned"].includes(item.status);
   const statusText = isTv ? (isOngoing ? `🟢 ${t("ongoing")}` : `🏁 ${t("ended")}`) : `🎬 ${t("released")}`;
 
+  const hasUniverse = (!isTv && (item.collection_count > 1 || item.collection_id));
   const countText = isTv
     ? `📺 ${item.number_of_seasons || "?"} ${t("seasons")} • ${item.number_of_episodes || "?"} ${t("episodes")}`
-    : (item.collection_count > 1 ? `🎞️ ${item.collection_count} ${t("moviesInFranchise")}` : `🎞️ ${t("standaloneMovie")}`);
+    : (hasUniverse
+        ? `<button type="button" class="universe-link-btn" data-universe-btn="1" title="לחץ להצגת כל הסרטים והסדרות בעולם זה">🎞️ ${item.collection_count || 2} ${t("moviesInFranchise")} ↗</button>`
+        : `🎞️ ${t("standaloneMovie")}`);
 
   const nextEpBadge = (isOngoing && item.next_episode_to_air?.air_date)
     ? `<span class="badge badge-next-ep">📅 ${t("nextEpisode")}: ${escapeHtml(item.next_episode_to_air.air_date)}</span>`
@@ -2622,6 +2844,12 @@ function createDeckCardElement(item, isTop) {
         btn.getAttribute("data-genre-name") || "",
         btn.getAttribute("data-genre-type") || "all"
       );
+    });
+  });
+  card.querySelectorAll("[data-universe-btn]").forEach(btn => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openUniverseCollection(item);
     });
   });
   if (isTop) attachSwipeHandlers(card, item);
@@ -2701,7 +2929,7 @@ function attachSwipeHandlers(card, item) {
 
   card.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
-    if (e.target.closest("a, button, .genre-pill, .rating-chip, .provider-chip")) return;
+    if (e.target.closest("a, button, .genre-pill, .rating-chip, .provider-chip, .universe-link-btn")) return;
     dragging = true;
     startX = e.clientX;
     startY = e.clientY;
@@ -3016,7 +3244,12 @@ function renderDetailModal(item) {
         <h2 class="modal-title">${escapeHtml(item.title)}</h2>
         <div class="card-ratings-row">${ratingsHtml}</div>
         <div class="card-meta-row">
-          <span>${isTv ? `📺 ${item.number_of_seasons || "?"} ${t("seasons")} • ${item.number_of_episodes || "?"} ${t("episodes")}` : (item.collection_count > 1 ? `🎞️ ${item.collection_count} ${t("moviesInFranchise")}` : `🎞️ ${t("standaloneMovie")}`)}</span>
+          <span>${isTv
+            ? `📺 ${item.number_of_seasons || "?"} ${t("seasons")} • ${item.number_of_episodes || "?"} ${t("episodes")}`
+            : ((item.collection_count > 1 || item.collection_id)
+                ? `<button type="button" class="universe-link-btn" data-universe-btn="1" title="הצג את כל הסרטים והסדרות בעולם זה">🎞️ ${item.collection_count || 2} ${t("moviesInFranchise")} ↗</button>`
+                : `🎞️ ${t("standaloneMovie")}`)}</span>
+          ${isTv ? `<button type="button" class="universe-link-btn" data-universe-btn="1" title="חפש סרטים וסדרות נוספים מהעולם הזה">🌌 עולם התוכן ↗</button>` : ""}
           <span>⏱️ ${t("universeTime")}: ${formatDuration(item.total_runtime_mins)}</span>
         </div>
         <div class="card-providers-row"><strong>${t("watchOn")}:</strong> ${providersHtml}</div>
@@ -3223,6 +3456,9 @@ function renderDetailModal(item) {
         btn.getAttribute("data-genre-type") || "all"
       );
     });
+  });
+  content.querySelectorAll("[data-universe-btn]").forEach(btn => {
+    btn.addEventListener("click", () => openUniverseCollection(item));
   });
 
   renderPublicContributions();
@@ -3834,6 +4070,10 @@ function renderLibrary() {
 
   const grid = document.getElementById("libraryGrid");
   if (filtered.length === 0) {
+    if (state.isCloudSyncingMedia && allItems.length === 0) {
+      grid.innerHTML = `<div style="grid-column:1/-1;margin-bottom:8px;">${renderInlineLoader("טוען את הרשימות שלך מהענן...")}</div>${renderSkeletonCards(6)}`;
+      return;
+    }
     grid.innerHTML = `<div class="empty-state">${t("emptyLibrary")}</div>`;
     return;
   }
@@ -4406,6 +4646,129 @@ async function openGenreDiscovery(genreId, genreName, preferredType = "all") {
   } catch (err) {
     console.error("Genre discovery error:", err);
     statusEl.textContent = `שגיאה בטעינת הז'אנר ${genreName}`;
+    grid.innerHTML = "";
+  } finally {
+    setGlobalBusy(false);
+  }
+}
+
+async function openUniverseCollection(item) {
+  closeDetailModal();
+  switchView("search");
+
+  document.getElementById("searchQuery").value = "";
+  document.getElementById("searchType").value = "all";
+  document.getElementById("searchYear").value = "";
+  document.getElementById("searchPerson").value = "";
+  document.getElementById("searchProvider").value = "";
+  document.getElementById("searchGenre").value = "";
+  document.getElementById("searchMinRating").value = "";
+
+  const statusEl = document.getElementById("searchResultsStatus");
+  const grid = document.getElementById("searchResultsGrid");
+  const displayName = item.collection_name || item.title || "";
+
+  if (!state.settings.tmdbKey.trim()) {
+    const root = getBestEnglishTitle(item).split(/[:\-–(]/)[0].trim().toLowerCase();
+    const hits = STARTER_CATALOG.filter(x => (x.title + " " + x.original_title).toLowerCase().includes(root));
+    statusEl.textContent = `🌌 עולם התוכן של ${displayName} (מצב הדגמה — ${hits.length} תוצאות)`;
+    if (hits.length) renderSearchResultCards(grid, hits);
+    else grid.innerHTML = `<div class="empty-state">הוסף מפתח TMDB במסך "חשבון" כדי לראות את כל הסרטים והסדרות בעולם זה.</div>`;
+    return;
+  }
+
+  setGlobalBusy(true);
+  statusEl.innerHTML = renderInlineLoader(`טוען את כל הסרטים והסדרות מהעולם של "${displayName}"...`);
+  grid.innerHTML = renderSkeletonCards(8);
+
+  try {
+    let colId = item.collection_id || null;
+    let colName = item.collection_name || "";
+
+    // אם פריט ישן נשמר לפני עדכון זה — שולף את מזהה האוסף שלו מ-TMDB
+    if (!colId && item.media_type === "movie") {
+      const det = await tmdbFetch(`/movie/${item.id}`).catch(() => null);
+      if (det?.belongs_to_collection?.id) {
+        colId = det.belongs_to_collection.id;
+        colName = det.belongs_to_collection.name || "";
+      }
+    }
+
+    // שם בסיס נקי לחיפוש גם סדרות וסרטי ספין-אוף מאותו עולם
+    const rawBase = colName || getBestEnglishTitle(item) || item.title || "";
+    const cleanBase = rawBase
+      .replace(/\s*(Collection|Film Series|Trilogy|Saga|אוסף|סדרת הסרטים)\s*$/i, "")
+      .split(/[:–—]/)[0]
+      .replace(/\s+(Part\s+\w+|\d+|II|III|IV|V)$/i, "")
+      .trim();
+
+    const reqs = [];
+    if (colId) {
+      reqs.push(
+        tmdbFetch(`/collection/${colId}`)
+          .then(c => {
+            if (c?.name && !colName) colName = c.name;
+            return (c?.parts || []).map(p => ({ ...p, media_type: "movie", _fromCollection: true }));
+          })
+          .catch(() => [])
+      );
+    }
+    if (cleanBase.length >= 2) {
+      reqs.push(
+        tmdbFetch("/search/multi", { query: cleanBase, language: tmdbLang() })
+          .then(r => (r?.results || []).filter(x => x.media_type === "movie" || x.media_type === "tv"))
+          .catch(() => [])
+      );
+      if (state.settings.lang !== "en") {
+        reqs.push(
+          tmdbFetch("/search/multi", { query: cleanBase, language: "en-US" })
+            .then(r => (r?.results || []).filter(x => x.media_type === "movie" || x.media_type === "tv"))
+            .catch(() => [])
+        );
+      }
+    }
+
+    const batches = await Promise.all(reqs);
+    const seen = new Set();
+    const baseLower = cleanBase.toLowerCase();
+    const results = [];
+
+    for (const entry of batches.flat()) {
+      if (!entry || !entry.id || !entry.poster_path) continue;
+      if (entry.media_type !== "movie" && entry.media_type !== "tv") continue;
+      const k = itemKey(entry.media_type, entry.id);
+      if (seen.has(k)) continue;
+
+      if (!entry._fromCollection) {
+        const hay = `${entry.title || ""} ${entry.name || ""} ${entry.original_title || ""} ${entry.original_name || ""}`.toLowerCase();
+        if (!hay.includes(baseLower)) continue;
+        if ((entry.vote_count || 0) < 15 && entry.id !== item.id) continue;
+      }
+
+      seen.add(k);
+      results.push(entry);
+    }
+
+    // מיון כרונולוגי לפי תאריך יציאה (סדר הצפייה המומלץ בעולם התוכן)
+    results.sort((a, b) => {
+      const da = a.release_date || a.first_air_date || "9999-99-99";
+      const db = b.release_date || b.first_air_date || "9999-99-99";
+      return da.localeCompare(db);
+    });
+
+    const finalLabel = colName || cleanBase || item.title;
+    const moviesCnt = results.filter(r => r.media_type === "movie").length;
+    const tvCnt = results.filter(r => r.media_type === "tv").length;
+    statusEl.textContent = `🌌 עולם התוכן "${finalLabel}" — ${results.length} כותרים (${moviesCnt} סרטים, ${tvCnt} סדרות • לפי סדר יציאה)`;
+
+    if (results.length === 0) {
+      grid.innerHTML = `<div class="empty-state">לא נמצאו סרטים או סדרות נוספים מהעולם הזה.</div>`;
+      return;
+    }
+    renderSearchResultCards(grid, results);
+  } catch (err) {
+    console.error("Universe collection error:", err);
+    statusEl.textContent = "אירעה שגיאה בטעינת עולם התוכן.";
     grid.innerHTML = "";
   } finally {
     setGlobalBusy(false);
