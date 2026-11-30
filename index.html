@@ -6,6 +6,9 @@
   <meta name="theme-color" content="#090d16" />
   <meta name="description" content="Meir Director's Cut — אפליקציית מעקב סרטים וסדרות חכמה בסגנון טינדר עם סנכרון ענן" />
   <title>Meir Director's Cut</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;600;800;900&family=Outfit:wght@600;800;900&display=swap" rel="stylesheet" />
   <link rel="preconnect" href="https://api.themoviedb.org" crossorigin />
   <link rel="preconnect" href="https://image.tmdb.org" crossorigin />
   <link rel="preconnect" href="https://www.gstatic.com" crossorigin />
@@ -19,7 +22,10 @@
   <div id="authGate" class="auth-gate hidden">
     <div class="auth-card glass">
       <img src="./icon.svg" alt="Meir Director's Cut" class="auth-logo" />
-      <h1 class="brand-title">Meir Director's Cut</h1>
+      <h1 class="brand-title" dir="ltr">
+        <span class="brand-meir-lg">MEIR</span>
+        <span class="brand-cut-pill-lg">DIRECTOR’S CUT</span>
+      </h1>
       <p class="auth-subtitle" data-i18n="authSubtitle">מעקב סרטים וסדרות אינסופי, המלצות חכמות וסנכרון מאובטח בענן של גוגל</p>
       <div id="authStatusMsg" class="auth-status-msg hidden"></div>
       <button id="btnGoogleLoginGate" class="btn btn-primary btn-lg full-width">
@@ -39,10 +45,10 @@
   <header class="top-header glass">
     <div id="btnHeaderHome" class="header-left" role="button" tabindex="0" title="חזור לפיד הראשי">
       <img src="./icon.svg" alt="Logo" class="header-logo" />
-      <div>
+      <div class="brand-stack">
         <div class="header-title" dir="ltr">
           <span class="brand-meir">MEIR</span>
-          <span class="brand-cut">Director's Cut</span>
+          <span class="brand-cut-pill">DIRECTOR’S CUT</span>
         </div>
         <div id="syncBadge" class="sync-badge local">🟠 מצב מקומי</div>
       </div>
@@ -302,6 +308,19 @@
         <div class="glass panel-box">
           <h3>⚡ מקורות חכמים פעילים אוטומטית (ללא צורך במפתח)</h3>
           <p class="muted-text">• <strong>TVMaze API</strong> — תאריך ושעת שידור מדויקים לפרק הבא בסדרות רצות.<br>• <strong>Jikan / MyAnimeList API</strong> — דירוג MAL אמיתי אוטומטי לכל תוכן אנימה.<br>• <strong>ציון הבמאי המשוקלל</strong> — שקלול אוטומטי של כל אתרי הדירוג הפעילים.</p>
+        </div>
+
+        <!-- חוסם פרסומות וטרקרים מובנה -->
+        <div class="glass panel-box">
+          <div class="label-with-link">
+            <h3>🛡️ חוסם פרסומות וטרקרים מובנה</h3>
+            <span id="adShieldCounterBadge" class="badge badge-ongoing">🛡️ פעיל • 0 נחסמו</span>
+          </div>
+          <p class="muted-text">חוסם בקשות לשרתי פרסומות ומעקב ברמת הרשת, מנקה פרמטרי מעקב (`utm`, `fbclid`, `gclid`) מקישורים, ומנגן טריילרים דרך שרת YouTube נקי ממעקב.</p>
+          <label class="toggle-row">
+            <input id="settingAdBlock" type="checkbox" checked />
+            <span>הפעל חוסם פרסומות והגנת פרטיות (Ad-Shield)</span>
+          </label>
         </div>
 
         <!-- מפתחות API -->
