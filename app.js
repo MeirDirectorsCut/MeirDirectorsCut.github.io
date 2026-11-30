@@ -3373,137 +3373,344 @@ async function loadSeasonEpisodes(item, seasonNum) {
 }
 
 // =========================================================================
-// 🎨 שיתוף חברתי — כרטיס סרט מעוצב ב-Canvas כולל הערות וקישורים
+// 🎨 שיתוף חברתי — כרטיס קולנועי מעוצב (900x1350) עם תמונה חסינת-CORS וכל הפרטים
 // =========================================================================
-function openShareModal(item) {
+async function openShareModal(item) {
   state.currentShareItem = item;
   document.getElementById("shareModalOverlay").classList.remove("hidden");
-  drawShareCard(item);
+  await drawShareCard(item);
 }
 
-function drawShareCard(item) {
+async function loadCorsSafeImage(url) {
+  if (!url) return null;
+  const fullUrl = url.startsWith("http") ? url : new URL(url, location.href).toString();
+  // ניסיון 1: Fetch -> Blob (עוקף מטמון לא-CORS של הדפדפן ומבטיח תמונה חדה)
+  try {
+    const res = await fetch(fullUrl, { mode: "cors", cache: "no-store" });
+    if (res.ok) {
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const img = await new Promise((resolve, reject) => {
+        const i = new Image();
+        i.onload = () => resolve(i);
+        i.onerror = reject;
+        i.src = objUrl;
+      });
+      img._revokeUrl = objUrl;
+      return img;
+    }
+  } catch {}
+
+  // ניסיון 2: טעינת תמונה עם פרמטר cache-bust ו-crossOrigin
+  try {
+    const sep = fullUrl.includes("?") ? "&" : "?";
+    return await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.crossOrigin = "anonymous";
+      i.onload = () => resolve(i);
+      i.onerror = reject;
+      i.src = `${fullUrl}${sep}cors=1`;
+    });
+  } catch {
+    return null;
+  }
+}
+
+function drawRoundedRectPath(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+async function drawShareCard(item) {
   const canvas = document.getElementById("shareCardCanvas");
   const ctx = canvas.getContext("2d");
-  const W = canvas.width, H = canvas.height;
+  const W = 900, H = 1350;
+  canvas.width = W;
+  canvas.height = H;
 
-  // רקע קולנועי מדורג
-  const grad = ctx.createLinearGradient(0, 0, W, H);
-  grad.addColorStop(0, "#0f172a");
-  grad.addColorStop(0.55, "#1e1b4b");
-  grad.addColorStop(1, "#090d16");
-  ctx.fillStyle = grad;
+  const isHe = state.settings.lang === "he";
+  const overviewText = needsTranslation(item.overview, state.settings.lang)
+    ? await translateTextSmart(item.overview, state.settings.lang, item.title)
+    : (item.overview || "");
+
+  // 1) רקע קולנועי מדורג
+  const bgGrad = ctx.createLinearGradient(0, 0, W, H);
+  bgGrad.addColorStop(0, "#080c17");
+  bgGrad.addColorStop(0.45, "#151d38");
+  bgGrad.addColorStop(1, "#060912");
+  ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, W, H);
 
-  // מסגרת זהב עדינה
-  ctx.strokeStyle = "rgba(245,158,11,0.65)";
-  ctx.lineWidth = 6;
-  ctx.strokeRect(24, 24, W - 48, H - 48);
+  // טעינה מקבילית של פוסטר + רקע (Backdrop)
+  const [posterImg, backdropImg] = await Promise.all([
+    loadCorsSafeImage(posterUrl(item.poster_path, "w500")),
+    item.backdrop_path ? loadCorsSafeImage(posterUrl(item.backdrop_path, "w780")) : Promise.resolve(null)
+  ]);
 
-  // כותרת מותג
-  ctx.fillStyle = "#fbbf24";
-  ctx.font = "bold 30px system-ui";
+  // 2) תמונת רקע עליונה מעודנת
+  if (backdropImg) {
+    ctx.save();
+    ctx.globalAlpha = 0.24;
+    const scale = Math.max(W / backdropImg.width, 520 / backdropImg.height);
+    const bw = backdropImg.width * scale, bh = backdropImg.height * scale;
+    ctx.drawImage(backdropImg, (W - bw) / 2, 0, bw, bh);
+    ctx.restore();
+    const fade = ctx.createLinearGradient(0, 0, 0, 560);
+    fade.addColorStop(0, "rgba(8,12,23,0.45)");
+    fade.addColorStop(1, "#0d1324");
+    ctx.fillStyle = fade;
+    ctx.fillRect(0, 0, W, 560);
+    if (backdropImg._revokeUrl) URL.revokeObjectURL(backdropImg._revokeUrl);
+  }
+
+  // 3) מסגרת זהב קולנועית מעוגלת
+  drawRoundedRectPath(ctx, 22, 22, W - 44, H - 44, 34);
+  ctx.strokeStyle = "rgba(251, 191, 36, 0.52)";
+  ctx.lineWidth = 4;
+  ctx.stroke();
+
+  // 4) כותרת המותג + תגית קטגוריה
+  ctx.direction = "ltr";
   ctx.textAlign = "center";
-  ctx.fillText("MEIR DIRECTOR'S CUT", W / 2, 82);
+  drawRoundedRectPath(ctx, W / 2 - 210, 48, 420, 48, 14);
+  ctx.fillStyle = "rgba(245, 158, 11, 0.2)";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(251, 191, 36, 0.65)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.fillStyle = "#fde68a";
+  ctx.font = "900 24px Outfit, system-ui, sans-serif";
+  ctx.fillText("MEIR DIRECTOR’S CUT", W / 2, 80);
 
-  // תגית קטגוריה
+  const catColors = { like: "#34d399", watched: "#22d3ee", nope: "#fb7185", hide: "#c084fc" };
   const catLabel = (item.category || "PICK").toUpperCase();
-  ctx.fillStyle = "rgba(255,255,255,0.14)";
-  ctx.fillRect(W / 2 - 120, 102, 240, 44);
-  ctx.fillStyle = "#34d399";
-  ctx.font = "bold 24px system-ui";
-  ctx.fillText(`★ ${catLabel} ★`, W / 2, 132);
+  const catColor = catColors[item.category] || "#fbbf24";
+  drawRoundedRectPath(ctx, W / 2 - 115, 110, 230, 38, 19);
+  ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
+  ctx.fill();
+  ctx.strokeStyle = catColor;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.fillStyle = catColor;
+  ctx.font = "800 20px system-ui, sans-serif";
+  ctx.fillText(`★ ${catLabel} ★`, W / 2, 136);
 
-  const renderTextBody = () => {
-    ctx.textAlign = "center";
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "900 44px system-ui";
-    wrapCanvasText(ctx, item.title || "", W / 2, 620, W - 120, 52, 2);
+  // 5) פוסטר מעוגל חד עם צל
+  const pw = 290, ph = 430, px = (W - pw) / 2, py = 166;
+  ctx.save();
+  ctx.shadowColor = "rgba(0,0,0,0.75)";
+  ctx.shadowBlur = 32;
+  ctx.shadowOffsetY = 14;
+  drawRoundedRectPath(ctx, px, py, pw, ph, 22);
+  ctx.fillStyle = "#111827";
+  ctx.fill();
+  ctx.restore();
 
-    ctx.fillStyle = "#cbd5e1";
-    ctx.font = "600 24px system-ui";
-    const metaLine = `${item.media_type === "tv" ? "TV Series" : "Movie"} • ${item.release_year || ""} • ⭐ ${item.ratings?.tmdb || item.vote_average || "-"}`;
-    ctx.fillText(metaLine, W / 2, 725);
+  if (posterImg) {
+    ctx.save();
+    drawRoundedRectPath(ctx, px, py, pw, ph, 22);
+    ctx.clip();
+    ctx.drawImage(posterImg, px, py, pw, ph);
+    ctx.restore();
+    if (posterImg._revokeUrl) URL.revokeObjectURL(posterImg._revokeUrl);
+  } else {
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "bold 74px system-ui";
+    ctx.fillText("🎬", W / 2, py + ph / 2 + 24);
+  }
+  drawRoundedRectPath(ctx, px, py, pw, ph, 22);
+  ctx.strokeStyle = "rgba(255,255,255,0.28)";
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
 
-    const pubNotes = (state.currentModalItem?.key === item.key ? state.publicEntries.filter(e => e.type === "note").map(e => e.text) : []);
-    const displayNote = pubNotes.join(" • ") || (item.notes || "").trim();
-    const pubLinks = (state.currentModalItem?.key === item.key ? state.publicEntries.filter(e => e.type === "link") : []);
-    const links = pubLinks.length > 0 ? pubLinks : (item.links || []);
+  // 6) שם הכותר ופרטי בסיס
+  ctx.direction = isHe ? "rtl" : "ltr";
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "900 42px Heebo, Outfit, system-ui, sans-serif";
+  let curY = wrapCanvasText(ctx, item.title || "", W / 2, 650, W - 110, 48, 2);
 
-    // הערות כלליות
+  const isTv = item.media_type === "tv";
+  const metaParts = [
+    isTv ? t("series") : t("movie"),
+    item.release_year || "",
+    isTv && item.number_of_seasons ? `${item.number_of_seasons} ${t("seasons")} • ${item.number_of_episodes || "?"} ${t("episodes")}` : "",
+    item.total_runtime_mins ? `⏱️ ${formatDuration(item.total_runtime_mins)}` : ""
+  ].filter(Boolean).join("  •  ");
+
+  ctx.fillStyle = "#cbd5e1";
+  ctx.font = "600 22px Heebo, system-ui, sans-serif";
+  ctx.fillText(metaParts, W / 2, curY + 14);
+  curY += 50;
+
+  // 7) שורת דירוגים מעוצבת (ציון במאי + אתרים + דירוג אישי)
+  const r = item.ratings || {};
+  const unified = r.unified ? { score: r.unified } : computeUnifiedScore(r);
+  const ratingBadges = [
+    unified ? { txt: `🏆 ${unified.score}/100`, col: "#fde68a", bg: "rgba(245,158,11,0.28)" } : null,
+    r.imdb ? { txt: `IMDb ${r.imdb}`, col: "#fbbf24", bg: "rgba(255,255,255,0.1)" } : null,
+    r.rt ? { txt: `🍅 ${r.rt}`, col: "#fb7185", bg: "rgba(255,255,255,0.1)" } : null,
+    r.tmdb ? { txt: `TMDB ${r.tmdb}`, col: "#38bdf8", bg: "rgba(255,255,255,0.1)" } : null,
+    r.mc ? { txt: `MC ${r.mc}`, col: "#4ade80", bg: "rgba(255,255,255,0.1)" } : null,
+    r.mal ? { txt: `MAL ${r.mal}`, col: "#818cf8", bg: "rgba(255,255,255,0.1)" } : null,
+    item.userRating ? { txt: `⭐ ${item.userRating}/10`, col: "#ffffff", bg: "rgba(99,102,241,0.55)" } : null
+  ].filter(Boolean).slice(0, 5);
+
+  if (ratingBadges.length > 0) {
+    ctx.direction = "ltr";
+    ctx.font = "800 20px system-ui, sans-serif";
+    const gap = 10;
+    const widths = ratingBadges.map(b => Math.round(ctx.measureText(b.txt).width + 26));
+    const totalW = widths.reduce((a, b) => a + b, 0) + gap * (ratingBadges.length - 1);
+    let rx = (W - totalW) / 2;
+    ratingBadges.forEach((b, i) => {
+      drawRoundedRectPath(ctx, rx, curY - 22, widths[i], 36, 10);
+      ctx.fillStyle = b.bg;
+      ctx.fill();
+      ctx.strokeStyle = "rgba(255,255,255,0.18)";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = b.col;
+      ctx.textAlign = "center";
+      ctx.fillText(b.txt, rx + widths[i] / 2, curY + 3);
+      rx += widths[i] + gap;
+    });
+    curY += 42;
+  }
+
+  // 8) ז'אנרים + איפה לצפות
+  ctx.direction = isHe ? "rtl" : "ltr";
+  ctx.textAlign = "center";
+  const genresStr = (item.genres || []).slice(0, 4).map(g => g.name).join(" • ");
+  const provStr = (item.providers || []).slice(0, 3).map(p => p.name).join(", ");
+  const subDetails = [genresStr ? `🎭 ${genresStr}` : "", provStr ? `📺 ${provStr}` : ""].filter(Boolean).join("   |   ");
+  if (subDetails) {
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "600 20px Heebo, system-ui, sans-serif";
+    curY = wrapCanvasText(ctx, subDetails, W / 2, curY + 4, W - 120, 28, 2);
+    curY += 12;
+  }
+
+  // 9) תקציר קצר בשפת האפליקציה
+  if (overviewText) {
+    ctx.fillStyle = "#e2e8f0";
+    ctx.font = "400 21px Heebo, system-ui, sans-serif";
+    curY = wrapCanvasText(ctx, overviewText, W / 2, curY + 8, W - 130, 30, 3);
+    curY += 16;
+  }
+
+  // 10) הערות וקישורים כלליים
+  const pubNotes = (state.currentModalItem?.key === item.key ? state.publicEntries.filter(e => e.type === "note").map(e => e.text) : []);
+  const displayNote = pubNotes.join(" • ") || (item.notes || "").trim();
+  const pubLinks = (state.currentModalItem?.key === item.key ? state.publicEntries.filter(e => e.type === "link") : []);
+  const links = pubLinks.length > 0 ? pubLinks : (item.links || []);
+
+  if (displayNote || links.length > 0) {
+    const boxY = Math.min(curY + 4, H - 295);
+    const boxH = Math.max(120, H - 84 - boxY);
+    drawRoundedRectPath(ctx, 58, boxY, W - 116, boxH, 18);
+    ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,0.14)";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    let innerY = boxY + 34;
     if (displayNote) {
-      ctx.fillStyle = "rgba(255,255,255,0.08)";
-      ctx.fillRect(64, 760, W - 128, 195);
       ctx.fillStyle = "#fde68a";
-      ctx.font = "bold 22px system-ui";
-      ctx.fillText("🌐 Community Notes", W / 2, 795);
+      ctx.font = "800 20px Heebo, system-ui, sans-serif";
+      ctx.fillText(isHe ? "🌐 הערות כלליות" : "🌐 Community Notes", W / 2, innerY);
+      innerY += 30;
       ctx.fillStyle = "#f8fafc";
-      ctx.font = "22px system-ui";
-      wrapCanvasText(ctx, displayNote, W / 2, 835, W - 165, 32, 4);
+      ctx.font = "400 20px Heebo, system-ui, sans-serif";
+      innerY = wrapCanvasText(ctx, displayNote, W / 2, innerY, W - 160, 28, links.length ? 2 : 4);
+      innerY += 10;
     }
-    if (links.length > 0) {
+
+    if (links.length > 0 && innerY < boxY + boxH - 22) {
+      ctx.direction = "ltr";
       ctx.fillStyle = "#38bdf8";
-      ctx.font = "bold 21px system-ui";
-      ctx.fillText(`🔗 ${links.length} Attached Link(s):`, W / 2, 1005);
-      ctx.font = "19px monospace";
-      links.slice(0, 3).forEach((l, i) => {
-        const txt = (l.title ? `${l.title}: ` : "") + l.url;
-        ctx.fillText(txt.slice(0, 58), W / 2, 1040 + i * 30);
+      ctx.font = "700 18px monospace";
+      links.slice(0, 3).forEach((l) => {
+        if (innerY > boxY + boxH - 16) return;
+        const txt = `🔗 ${l.title ? `${l.title}: ` : ""}${l.url}`;
+        ctx.fillText(txt.slice(0, 62), W / 2, innerY);
+        innerY += 26;
       });
     }
+  }
 
-    ctx.fillStyle = "rgba(255,255,255,0.45)";
-    ctx.font = "18px system-ui";
-    ctx.fillText("Shared via Meir Director's Cut", W / 2, H - 46);
-  };
-
-  // ניסיון ציור פוסטר (עם fallback נקי במקרה של CORS)
-  const img = new Image();
-  img.crossOrigin = "anonymous";
-  img.onload = () => {
-    const pw = 270, ph = 395;
-    ctx.drawImage(img, (W - pw) / 2, 168, pw, ph);
-    renderTextBody();
-  };
-  img.onerror = () => {
-    ctx.fillStyle = "rgba(255,255,255,0.08)";
-    ctx.fillRect(W / 2 - 135, 168, 270, 395);
-    ctx.fillStyle = "#94a3b8";
-    ctx.font = "bold 64px system-ui";
-    ctx.fillText("🎬", W / 2, 385);
-    renderTextBody();
-  };
-  img.src = posterUrl(item.poster_path);
+  // 11) חתימה תחתונה
+  ctx.direction = "ltr";
+  ctx.textAlign = "center";
+  ctx.fillStyle = "rgba(255,255,255,0.48)";
+  ctx.font = "600 18px Outfit, system-ui, sans-serif";
+  ctx.fillText("Meir Director’s Cut  •  meirdirectorscut.github.io", W / 2, H - 42);
 }
 
 function wrapCanvasText(ctx, text, x, y, maxWidth, lineHeight, maxLines) {
-  const words = text.split(/\s+/);
+  const words = String(text || "").split(/\s+/).filter(Boolean);
   let line = "", lineCount = 0;
   for (let i = 0; i < words.length; i++) {
-    const test = line + words[i] + " ";
-    if (ctx.measureText(test).width > maxWidth && i > 0) {
-      ctx.fillText(line.trim(), x, y + lineCount * lineHeight);
-      line = words[i] + " ";
+    const test = line ? `${line} ${words[i]}` : words[i];
+    if (ctx.measureText(test).width > maxWidth && line) {
+      ctx.fillText(line, x, y + lineCount * lineHeight);
+      line = words[i];
       lineCount++;
       if (lineCount >= maxLines - 1) {
-        ctx.fillText((line + words.slice(i + 1).join(" ")).slice(0, 55) + "...", x, y + lineCount * lineHeight);
-        return;
+        let rest = [line, ...words.slice(i + 1)].join(" ");
+        while (rest.length > 3 && ctx.measureText(rest + "...").width > maxWidth) {
+          rest = rest.slice(0, -1);
+        }
+        ctx.fillText(rest.trim() + "...", x, y + lineCount * lineHeight);
+        return y + (lineCount + 1) * lineHeight;
       }
     } else {
       line = test;
     }
   }
-  if (line.trim()) ctx.fillText(line.trim(), x, y + lineCount * lineHeight);
+  if (line) {
+    ctx.fillText(line, x, y + lineCount * lineHeight);
+    lineCount++;
+  }
+  return y + Math.max(1, lineCount) * lineHeight;
 }
 
 function buildSharePlainText(item) {
   const pubNotes = (state.currentModalItem?.key === item.key ? state.publicEntries.filter(e => e.type === "note") : []);
   const pubLinks = (state.currentModalItem?.key === item.key ? state.publicEntries.filter(e => e.type === "link") : []);
   const allLinks = pubLinks.length > 0 ? pubLinks : (item.links || []);
+  const r = item.ratings || {};
+  const unified = r.unified ? { score: r.unified } : computeUnifiedScore(r);
+
+  const ratingParts = [
+    unified ? `🏆 ${unified.score}/100` : "",
+    r.imdb ? `IMDb ${r.imdb}` : "",
+    r.rt ? `🍅 RT ${r.rt}` : "",
+    r.tmdb ? `TMDB ${r.tmdb}` : "",
+    r.mc ? `MC ${r.mc}` : "",
+    r.mal ? `MAL ${r.mal}` : "",
+    item.userRating ? `⭐ הדירוג שלי: ${item.userRating}/10` : ""
+  ].filter(Boolean).join(" | ");
 
   const lines = [
-    `🎬 ${item.title} (${item.release_year || ""})`,
-    `⭐ TMDB: ${item.ratings?.tmdb || item.vote_average || "-"} | ${item.category ? item.category.toUpperCase() : ""}`
+    `🎬 ${item.title}${item.release_year ? ` (${item.release_year})` : ""}${item.category ? ` [${item.category.toUpperCase()}]` : ""}`
   ];
+  if (ratingParts) lines.push(ratingParts);
+  if (item.genres?.length) lines.push(`🎭 ז'אנרים: ${item.genres.map(g => g.name).join(", ")}`);
+  if (item.providers?.length) lines.push(`📺 איפה לצפות: ${item.providers.map(p => p.name).join(", ")}`);
+  if (item.media_type === "tv" && item.number_of_seasons) {
+    lines.push(`📺 ${item.number_of_seasons} עונות • ${item.number_of_episodes || "?"} פרקים${item.total_runtime_mins ? ` • ⏱️ ${formatDuration(item.total_runtime_mins)}` : ""}`);
+  } else if (item.total_runtime_mins) {
+    lines.push(`⏱️ זמן צפייה: ${formatDuration(item.total_runtime_mins)}`);
+  }
+  if (item.overview) lines.push(`\n📖 תקציר:\n${item.overview}`);
+
   if (pubNotes.length > 0) {
     lines.push(`\n🌐 הערות כלליות:`);
     pubNotes.forEach(n => lines.push(`• ${n.authorName || "משתמש"}: ${n.text}`));
@@ -3514,7 +3721,8 @@ function buildSharePlainText(item) {
     lines.push(`\n🔗 קישורים כלליים:`);
     allLinks.forEach(l => lines.push(`• ${l.title ? l.title + " — " : ""}${l.url}`));
   }
-  lines.push("\n— נשלח מ-Meir Director's Cut");
+  lines.push(`\n🔗 לעמוד התוכן: ${getRatingSourceUrl("tmdb", item)}`);
+  lines.push("— נשלח מ-Meir Director's Cut");
   return lines.join("\n");
 }
 
@@ -3967,6 +4175,184 @@ function bindStaticGridClicks(container, items) {
 }
 
 // =========================================================================
+// 🎭 גילוי מיידי בלחיצה על שחקן/שחקנית או על ז'אנר מכל כרטיס
+// =========================================================================
+function renderSearchResultCards(grid, results) {
+  grid.innerHTML = results.slice(0, 36).map(it => {
+    const k = itemKey(it.media_type, it.id);
+    const yr = it.release_year || (it.release_date || it.first_air_date || "").slice(0, 4);
+    return `
+      <div class="media-card">
+        <div class="media-poster-wrap" data-pick-key="${escapeHtml(k)}">
+          <img src="${posterUrl(it.poster_path)}" alt="${escapeHtml(it.title || it.name)}" loading="lazy" />
+          <span class="badge media-poster-badge ${it.media_type === "tv" ? "badge-tv" : "badge-movie"}">${it.media_type === "tv" ? t("series") : t("movie")}</span>
+          <span class="media-rating-badge">⭐ ${it.vote_average ? Number(it.vote_average).toFixed(1) : "-"}</span>
+        </div>
+        <div class="media-body">
+          <div class="media-title" data-pick-key="${escapeHtml(k)}">${escapeHtml(it.title || it.name)}</div>
+          <div class="media-sub">${escapeHtml(yr)}</div>
+        </div>
+      </div>
+    `;
+  }).join("");
+  bindStaticGridClicks(grid, results);
+}
+
+async function openPersonFilmography(actorId, actorName) {
+  closeDetailModal();
+  switchView("search");
+
+  document.getElementById("searchQuery").value = "";
+  document.getElementById("searchType").value = "all";
+  document.getElementById("searchYear").value = "";
+  document.getElementById("searchPerson").value = actorName || "";
+  document.getElementById("searchProvider").value = "";
+  document.getElementById("searchGenre").value = "";
+  document.getElementById("searchMinRating").value = "";
+
+  const statusEl = document.getElementById("searchResultsStatus");
+  const grid = document.getElementById("searchResultsGrid");
+
+  if (!state.settings.tmdbKey.trim()) {
+    const hits = STARTER_CATALOG.filter(x =>
+      (x.cast || []).some(c => c.name.toLowerCase() === (actorName || "").toLowerCase())
+    );
+    statusEl.textContent = `🎭 סרטים וסדרות של ${actorName} (מצב הדגמה — ${hits.length} תוצאות)`;
+    if (hits.length) renderSearchResultCards(grid, hits);
+    else grid.innerHTML = `<div class="empty-state">הוסף מפתח TMDB במסך "חשבון" כדי לראות את כל הסרטים והסדרות של ${escapeHtml(actorName)}.</div>`;
+    return;
+  }
+
+  setGlobalBusy(true);
+  statusEl.innerHTML = renderInlineLoader(`טוען את כל הסרטים והסדרות בהשתתפות ${actorName}...`);
+  grid.innerHTML = renderSkeletonCards(8);
+
+  try {
+    let pid = actorId;
+    if (!pid && actorName) {
+      const pRes = await tmdbFetch("/search/person", { query: actorName });
+      pid = pRes?.results?.[0]?.id || 0;
+    }
+    if (!pid) {
+      statusEl.textContent = `לא נמצא מידע נוסף עבור ${actorName}`;
+      grid.innerHTML = `<div class="empty-state">לא נמצאו תוצאות עבור שחקן זה.</div>`;
+      return;
+    }
+
+    const credits = await tmdbFetch(`/person/${pid}/combined_credits`);
+    const seen = new Set();
+    const rawList = [...(credits?.cast || []), ...(credits?.crew || []).filter(c => c.job === "Director")];
+    const results = rawList
+      .filter(it => {
+        if (!it || !it.id || !it.poster_path) return false;
+        if (it.media_type !== "movie" && it.media_type !== "tv") return false;
+        const k = itemKey(it.media_type, it.id);
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      })
+      .sort((a, b) => (b.popularity || 0) - (a.popularity || 0) || (b.vote_count || 0) - (a.vote_count || 0));
+
+    statusEl.textContent = `🎭 סרטים וסדרות של ${actorName} (${results.length} תוצאות)`;
+    if (results.length === 0) {
+      grid.innerHTML = `<div class="empty-state">לא נמצאו סרטים או סדרות נוספים עבור ${escapeHtml(actorName)}.</div>`;
+      return;
+    }
+    renderSearchResultCards(grid, results);
+  } catch (err) {
+    console.error("Person filmography error:", err);
+    statusEl.textContent = `שגיאה בטעינת תוצאות עבור ${actorName}`;
+    grid.innerHTML = "";
+  } finally {
+    setGlobalBusy(false);
+  }
+}
+
+async function openGenreDiscovery(genreId, genreName, preferredType = "all") {
+  closeDetailModal();
+  switchView("search");
+
+  document.getElementById("searchQuery").value = "";
+  document.getElementById("searchType").value = "all";
+  document.getElementById("searchYear").value = "";
+  document.getElementById("searchPerson").value = "";
+  document.getElementById("searchProvider").value = "";
+  document.getElementById("searchMinRating").value = "";
+
+  const genreSel = document.getElementById("searchGenre");
+  if (genreSel && genreId) {
+    if (!Array.from(genreSel.options).some(o => Number(o.value) === Number(genreId))) {
+      const opt = document.createElement("option");
+      opt.value = String(genreId);
+      opt.textContent = genreName || `ז'אנר #${genreId}`;
+      genreSel.appendChild(opt);
+    }
+    genreSel.value = String(genreId);
+  }
+
+  const statusEl = document.getElementById("searchResultsStatus");
+  const grid = document.getElementById("searchResultsGrid");
+
+  if (!state.settings.tmdbKey.trim()) {
+    const hits = STARTER_CATALOG.filter(x =>
+      (x.genres || []).some(g => g.id === Number(genreId) || g.name === genreName)
+    );
+    statusEl.textContent = `🎭 תוצאות נוספות בז'אנר ${genreName} (מצב הדגמה — ${hits.length})`;
+    if (hits.length) renderSearchResultCards(grid, hits);
+    else grid.innerHTML = `<div class="empty-state">הוסף מפתח TMDB במסך "חשבון" כדי לראות מאות תוצאות בז'אנר ${escapeHtml(genreName)}.</div>`;
+    return;
+  }
+
+  setGlobalBusy(true);
+  statusEl.innerHTML = renderInlineLoader(`טוען סרטים וסדרות מומלצים בז'אנר ${genreName}...`);
+  grid.innerHTML = renderSkeletonCards(8);
+
+  try {
+    const movieGenres = mapGenresForMediaType([Number(genreId)], "movie").join("|");
+    const tvGenres = mapGenresForMediaType([Number(genreId)], "tv").join("|");
+
+    const reqs = [];
+    if (movieGenres) {
+      reqs.push(
+        tmdbFetch("/discover/movie", {
+          with_genres: movieGenres,
+          sort_by: "popularity.desc",
+          "vote_count.gte": 80,
+          page: 1
+        }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "movie" }))).catch(() => [])
+      );
+    }
+    if (tvGenres) {
+      reqs.push(
+        tmdbFetch("/discover/tv", {
+          with_genres: tvGenres,
+          sort_by: "popularity.desc",
+          "vote_count.gte": 50,
+          page: 1
+        }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "tv" }))).catch(() => [])
+      );
+    }
+
+    const merged = (await Promise.all(reqs)).flat()
+      .filter(it => it && it.id && it.poster_path)
+      .sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
+
+    statusEl.textContent = `🎭 סרטים וסדרות בז'אנר "${genreName}" (${merged.length} תוצאות)`;
+    if (merged.length === 0) {
+      grid.innerHTML = `<div class="empty-state">לא נמצאו תוצאות נוספות בז'אנר זה.</div>`;
+      return;
+    }
+    renderSearchResultCards(grid, merged);
+  } catch (err) {
+    console.error("Genre discovery error:", err);
+    statusEl.textContent = `שגיאה בטעינת הז'אנר ${genreName}`;
+    grid.innerHTML = "";
+  } finally {
+    setGlobalBusy(false);
+  }
+}
+
+// =========================================================================
 // 🔍 דף 4: חיפוש גלובלי מתקדם (שנה, שחקן/במאי, סטרימינג, ז'אנר, דירוג)
 // =========================================================================
 async function runAdvancedSearch(e) {
@@ -4026,10 +4412,16 @@ async function runAdvancedSearch(e) {
         sort_by: "popularity.desc"
       };
       if (type === "all" || type === "movie") {
-        reqs.push(tmdbFetch("/discover/movie", { ...common, primary_release_year: year }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "movie" }))));
+        const mG = genre ? mapGenresForMediaType([Number(genre)], "movie").join("|") : "";
+        if (!genre || mG) {
+          reqs.push(tmdbFetch("/discover/movie", { ...common, with_genres: mG, primary_release_year: year }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "movie" }))));
+        }
       }
       if (type === "all" || type === "tv") {
-        reqs.push(tmdbFetch("/discover/tv", { ...common, first_air_date_year: year }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "tv" }))));
+        const tG = genre ? mapGenresForMediaType([Number(genre)], "tv").join("|") : "";
+        if (!genre || tG) {
+          reqs.push(tmdbFetch("/discover/tv", { ...common, with_genres: tG, first_air_date_year: year }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "tv" }))));
+        }
       }
       results = (await Promise.all(reqs)).flat();
       if (query) {
