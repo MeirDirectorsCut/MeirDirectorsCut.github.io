@@ -1,5 +1,5 @@
 // גרסה 2.9 — Meir Director's Cut (Self-Healing, Auth-Safe & uBlock Origin Style Filter Engine)
-const CACHE_NAME = 'MeirDirectorsCut-v3.0';
+const CACHE_NAME = 'MeirDirectorsCut-v3.1';
 let adBlockEnabled = true;
 let uboStrictMode = true;
 let customBlockRules = [];
