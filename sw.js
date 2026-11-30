@@ -1,5 +1,5 @@
-// גרסה 2.1 — Meir Director's Cut (Self-Healing, Auth-Safe & Built-in Ad-Shield)
-const CACHE_NAME = 'MeirDirectorsCut-v2.1';
+// גרסה  — Meir Director's Cut (Self-Healing, Auth-Safe & Built-in Ad-Shield)
+const CACHE_NAME = 'MeirDirectorsCut-v2.2';
 let adBlockEnabled = true;
 
 const AD_BLOCK_PATTERNS = [
