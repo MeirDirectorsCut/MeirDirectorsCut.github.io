@@ -31,6 +31,9 @@
       <button id="btnGoogleLoginGate" class="btn btn-primary btn-lg full-width">
         <span>🔐</span> <span data-i18n="loginWithGoogle">התחבר עם Google (שמירה בענן)</span>
       </button>
+      <button id="btnGateSignOut" class="btn btn-danger full-width hidden">
+        🚪 <span>התנתק / החלף חשבון Google</span>
+      </button>
       <button id="btnContinueLocal" class="btn btn-ghost full-width">
         <span data-i18n="continueLocal">המשך במצב מקומי (ללא ענן כרגע)</span>
       </button>
@@ -373,6 +376,29 @@
             <button id="btnTestApis" class="btn btn-glass">🔍 <span data-i18n="testApis">בדוק מפתחות</span></button>
           </div>
           <div id="apiTestOutput" class="small-status"></div>
+        </div>
+
+        <!-- פאנל ניהול משתמשים והרשאות (מוצג למנהלים בלבד) -->
+        <div id="adminUsersPanel" class="glass panel-box full-span hidden">
+          <div class="label-with-link">
+            <h3>🛡️ ניהול משתמשים והרשאות (אדמין)</h3>
+            <span id="adminUsersSummary" class="badge badge-next-ep">טוען משתמשים...</span>
+          </div>
+          <p class="muted-text">רק משתמשים שתאשר כאן יוכלו להצטרף לענן ולצפות בהערות והקישורים הכלליים. המפתחות ורשימות הצפייה של כל משתמש נשארים פרטיים לחשבונו בלבד.</p>
+
+          <form id="adminAddUserForm" class="admin-add-row">
+            <input id="adminNewEmailInput" type="email" class="input-glass" placeholder="הוסף ואשר כתובת Gmail מראש (example@gmail.com)..." required />
+            <button type="submit" id="btnAdminAddUser" class="btn btn-accent">✅ הוסף ואשר מראש</button>
+          </form>
+
+          <div class="category-tabs" id="adminFilterTabs">
+            <button type="button" class="cat-tab active" data-admin-filter="pending">🟡 ממתינים <span class="count-badge" id="adm-cnt-pending">0</span></button>
+            <button type="button" class="cat-tab" data-admin-filter="approved">🟢 מאושרים <span class="count-badge" id="adm-cnt-approved">0</span></button>
+            <button type="button" class="cat-tab" data-admin-filter="rejected">🔴 חסומים <span class="count-badge" id="adm-cnt-rejected">0</span></button>
+            <button type="button" class="cat-tab" data-admin-filter="all">👥 הכל <span class="count-badge" id="adm-cnt-all">0</span></button>
+          </div>
+
+          <div id="adminUsersList" class="admin-users-list"></div>
         </div>
 
         <!-- גיבוי וייבוא -->
