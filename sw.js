@@ -1,5 +1,29 @@
-// גרסה 1.0 — Meir Director's Cut (Self-Healing & Auth-Safe)
-const CACHE_NAME = 'MeirDirectorsCut-v1.8';
+// גרסה 2.1 — Meir Director's Cut (Self-Healing, Auth-Safe & Built-in Ad-Shield)
+const CACHE_NAME = 'MeirDirectorsCut-v2.1';
+let adBlockEnabled = true;
+
+const AD_BLOCK_PATTERNS = [
+  'doubleclick.net',
+  'googlesyndication.com',
+  'googleadservices.com',
+  'adservice.google.',
+  'google-analytics.com',
+  'googletagmanager.com',
+  'taboola.com',
+  'outbrain.com',
+  'criteo.com',
+  'criteo.net',
+  'popads.net',
+  'adnxs.com',
+  'amazon-adsystem.com',
+  'scorecardresearch.com',
+  'hotjar.com',
+  'clarity.ms',
+  'mgid.com',
+  'propellerads.com',
+  'exoclick.com',
+  'connect.facebook.net'
+];
 
 const urlsToCache = [
   './',
@@ -9,6 +33,12 @@ const urlsToCache = [
   './manifest.json',
   './icon.svg'
 ];
+
+self.addEventListener('message', event => {
+  if (event.data && event.data.type === 'SET_ADBLOCK') {
+    adBlockEnabled = event.data.enabled !== false;
+  }
+});
 
 self.addEventListener('install', event => {
   self.skipWaiting();
@@ -37,7 +67,19 @@ self.addEventListener('fetch', event => {
 
   const url = new URL(event.request.url);
 
-  // חוק ברזל 1: לא נוגעים בבקשות Firebase, TMDB, OMDb, YouTube או שרתים חיצוניים
+  // 🛡️ חסימת פרסומות וטרקרים ברמת הרשת (לא נוגע ב-Firebase, TMDB, OMDb, MDBList או YouTube)
+  if (adBlockEnabled && url.origin !== self.location.origin) {
+    const full = (url.hostname + url.pathname).toLowerCase();
+    if (AD_BLOCK_PATTERNS.some(p => full.includes(p))) {
+      event.respondWith(new Response('', { status: 204, statusText: 'Blocked by Ad-Shield' }));
+      self.clients.matchAll({ type: 'window' }).then(list => {
+        list.forEach(c => c.postMessage({ type: 'AD_BLOCKED', host: url.hostname }));
+      });
+      return;
+    }
+  }
+
+  // חוק ברזל 1: לא נוגעים בבקשות Firebase, TMDB, OMDb, YouTube או שרתים חיצוניים לגיטימיים
   if (url.origin !== self.location.origin || url.pathname.startsWith('/__/')) {
     return;
   }
