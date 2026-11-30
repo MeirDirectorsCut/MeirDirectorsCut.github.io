@@ -72,22 +72,17 @@ body {
 }
 .brand-stack { display: flex; flex-direction: column; gap: 2px; }
 .header-title {
-  display: inline-flex; align-items: center; gap: 7px;
+  display: inline-flex; align-items: center;
   font-family: "Outfit", system-ui, sans-serif;
   line-height: 1;
 }
-.brand-meir {
-  font-size: 1.22rem; font-weight: 900; letter-spacing: 1.6px;
-  color: #ffffff;
-  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.7);
-}
 .brand-cut-pill {
-  font-size: 0.64rem; font-weight: 800; letter-spacing: 1.35px;
+  font-size: 0.86rem; font-weight: 900; letter-spacing: 1.5px;
   color: #fde68a;
-  background: linear-gradient(135deg, rgba(245, 158, 11, 0.22), rgba(217, 119, 6, 0.14));
-  border: 1px solid rgba(251, 191, 36, 0.52);
-  padding: 3px 8px; border-radius: 7px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.24), rgba(217, 119, 6, 0.14));
+  border: 1px solid rgba(251, 191, 36, 0.56);
+  padding: 5px 11px; border-radius: 9px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 3px 12px rgba(245, 158, 11, 0.2);
   white-space: nowrap;
 }
 
@@ -154,9 +149,7 @@ html.adblock-active [id^="google_ads_iframe"] {
 }
 
 @media (max-width: 640px) {
-  .header-title { gap: 5px; }
-  .brand-meir { font-size: 1.02rem; letter-spacing: 1.1px; }
-  .brand-cut-pill { font-size: 0.56rem; letter-spacing: 0.9px; padding: 2px 6px; }
+  .brand-cut-pill { font-size: 0.72rem; letter-spacing: 1px; padding: 4px 8px; }
 }
 
 .sync-badge { font-size: 0.72rem; color: var(--text-muted); margin-top: 2px; }
@@ -259,16 +252,16 @@ body.is-discover-view .main-container {
 .auth-card { max-width: 420px; width: 100%; padding: 28px 24px; border-radius: 26px; text-align: center; display: flex; flex-direction: column; gap: 14px; }
 .auth-logo { width: 82px; height: 82px; margin: 0 auto; border-radius: 20px; box-shadow: 0 12px 30px rgba(245,158,11,0.28); }
 .brand-title {
-  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  display: flex; justify-content: center;
   font-family: "Outfit", system-ui, sans-serif;
 }
-.brand-meir-lg { font-size: 2rem; font-weight: 900; letter-spacing: 3px; color: #ffffff; }
 .brand-cut-pill-lg {
-  font-size: 0.78rem; font-weight: 800; letter-spacing: 2.2px;
+  font-size: 1.12rem; font-weight: 900; letter-spacing: 2px;
   color: #fde68a;
-  background: rgba(245, 158, 11, 0.18);
-  border: 1px solid rgba(251, 191, 36, 0.55);
-  padding: 4px 14px; border-radius: 999px;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.24), rgba(217, 119, 6, 0.14));
+  border: 1px solid rgba(251, 191, 36, 0.58);
+  padding: 7px 18px; border-radius: 12px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 6px 20px rgba(245, 158, 11, 0.22);
 }
 .auth-subtitle { color: var(--text-muted); font-size: 0.92rem; line-height: 1.5; }
 .auth-hint { color: var(--text-muted); font-size: 0.78rem; }
@@ -391,13 +384,13 @@ body.is-discover-view .main-container {
   -webkit-backface-visibility: hidden;
 }
 .stamp-like {
-  top: 48px; inset-inline-start: 22px; transform: translate3d(0,0,0) rotate(-12deg);
+  top: 48px; left: 22px; right: auto; transform: translate3d(0,0,0) rotate(-12deg);
   color: #34d399;
   text-shadow: 0 0 12px rgba(16,185,129,0.9);
   box-shadow: 0 0 18px rgba(16,185,129,0.75);
 }
 .stamp-nope {
-  top: 48px; inset-inline-end: 22px; transform: translate3d(0,0,0) rotate(12deg);
+  top: 48px; right: 22px; left: auto; transform: translate3d(0,0,0) rotate(12deg);
   color: #fb7185;
   text-shadow: 0 0 12px rgba(244,63,94,0.9);
   box-shadow: 0 0 18px rgba(244,63,94,0.75);
@@ -804,7 +797,7 @@ body.is-discover-view .main-container {
 .link-item-title { font-size: 0.88rem; font-weight: 800; color: #f8fafc; }
 .link-item a { color: #38bdf8; text-decoration: none; font-size: 0.8rem; font-weight: 600; word-break: break-all; direction: ltr; text-align: start; }
 .link-item a:hover { text-decoration: underline; }
-.add-link-row { display: grid; grid-template-columns: 1fr 1.5fr auto; gap: 8px; }
+.add-link-row { display: flex; flex-direction: column; gap: 8px; }
 
 /* Admin User Management Panel */
 .admin-add-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
