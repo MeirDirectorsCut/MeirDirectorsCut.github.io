@@ -3,8 +3,8 @@ import {
   getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, signOut, onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
 import {
-  initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
-  doc, setDoc, deleteDoc, getDoc, getDocs, collection, onSnapshot,
+  initializeFirestore, persistentLocalCache, memoryLocalCache,
+  doc, setDoc, deleteDoc, getDoc, getDocFromServer, getDocs, getDocsFromServer, collection, onSnapshot,
   terminate, clearIndexedDbPersistence
 } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 
@@ -36,7 +36,8 @@ const STORAGE_KEYS = {
   LOCAL_BYPASS: "mdc_local_bypass_v1",
   FEED_MEMORY: "mdc_feed_memory_v1",
   SYNC_QUEUE: "mdc_sync_queue_v1",
-  AD_STATS: "mdc_ad_stats_v1"
+  AD_STATS: "mdc_ad_stats_v1",
+  LAST_TRACK_CHECK: "mdc_last_track_check_v1"
 };
 
 // =========================================================================
@@ -79,6 +80,7 @@ const I18N = {
     catWatched: "WATCHED",
     catNope: "NOPE",
     catHide: "HIDE",
+    catTracked: "במעקב",
     catAll: "הכל",
     recsSubtitle: "מותאם אוטומטית על בסיס הז'אנרים והתכנים שסימנת כ-LIKE ו-WATCHED",
     refresh: "רענן המלצות",
@@ -186,6 +188,7 @@ const I18N = {
     catWatched: "WATCHED",
     catNope: "NOPE",
     catHide: "HIDE",
+    catTracked: "Tracked",
     catAll: "All",
     recsSubtitle: "Automatically curated from the genres & titles in your LIKE and WATCHED lists",
     refresh: "Refresh",
@@ -763,9 +766,17 @@ function initFirebaseIfConfigured() {
     if (!state.fbApp) {
       state.fbApp = initializeApp(cfg);
       state.auth = getAuth(state.fbApp);
-      state.db = initializeFirestore(state.fbApp, {
-        localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
-      });
+      try {
+        state.db = initializeFirestore(state.fbApp, {
+          localCache: persistentLocalCache(),
+          experimentalAutoDetectLongPolling: true
+        });
+      } catch {
+        state.db = initializeFirestore(state.fbApp, {
+          localCache: memoryLocalCache(),
+          experimentalAutoDetectLongPolling: true
+        });
+      }
 
       getRedirectResult(state.auth).catch((err) => {
         console.error("Google redirect login error:", err);
@@ -818,12 +829,11 @@ async function handleSignedInUser(user) {
       renderAccountCard();
       updateSyncBadge("synced");
 
-      // מפעילים סנכרון חי ופאנל ניהול משתמשים לאדמין מיד
+      // מפעילים סנכרון חי + משיכה ישירה מהשרת במקביל (פותר לגמרי רשימות ריקות במובייל)
       state.cloudInitialLoaded = false;
       startRealtimeSync(user.uid);
       startAdminUsersListener();
 
-      // עדכון פרופיל גישה + משיכת מפתחות + העלאת שינויים מקומיים במקביל
       await Promise.all([
         setDoc(accessRef, {
           email,
@@ -833,6 +843,7 @@ async function handleSignedInUser(user) {
           status: "approved",
           updatedAt: new Date().toISOString()
         }, { merge: true }).catch(() => {}),
+        pullAllMediaFromServer(user.uid, false),
         syncUserProfileWithCloud(user.uid),
         flushPendingSync(user.uid)
       ]);
@@ -840,7 +851,12 @@ async function handleSignedInUser(user) {
     }
 
     document.getElementById("adminUsersPanel")?.classList.add("hidden");
-    const accessSnap = await getDoc(accessRef);
+    let accessSnap;
+    try {
+      accessSnap = navigator.onLine ? await getDocFromServer(accessRef) : await getDoc(accessRef);
+    } catch {
+      accessSnap = await getDoc(accessRef);
+    }
     const status = accessSnap.exists() ? accessSnap.data().status : null;
 
     if (status === "approved") {
@@ -863,6 +879,7 @@ async function handleSignedInUser(user) {
           status: "approved",
           updatedAt: new Date().toISOString()
         }, { merge: true }).catch(() => {}),
+        pullAllMediaFromServer(user.uid, false),
         syncUserProfileWithCloud(user.uid),
         flushPendingSync(user.uid)
       ]);
@@ -956,7 +973,12 @@ function scheduleUserProfileCloudSave() {
 
 async function syncUserProfileWithCloud(uid) {
   const userRef = doc(state.db, "users", uid);
-  const snap = await getDoc(userRef);
+  let snap;
+  try {
+    snap = navigator.onLine ? await getDocFromServer(userRef) : await getDoc(userRef);
+  } catch {
+    snap = await getDoc(userRef);
+  }
   const cloudData = snap.exists() ? snap.data() : {};
 
   const prevTmdb = state.settings.tmdbKey || "";
@@ -1013,7 +1035,27 @@ async function syncUserProfileWithCloud(uid) {
   }
 }
 
-function applyCloudMediaSnapshot(docsArray, isFullInitial = false) {
+async function pullAllMediaFromServer(uid, forceRender = true) {
+  if (!uid || !state.db) return 0;
+  const colRef = collection(state.db, "users", uid, "media");
+  try {
+    let snap;
+    try {
+      snap = navigator.onLine ? await getDocsFromServer(colRef) : await getDocs(colRef);
+    } catch {
+      snap = await getDocs(colRef);
+    }
+    const fullDocs = snap.docs.map(d => ({ key: d.id, data: d.data(), removed: false }));
+    applyCloudMediaSnapshot(fullDocs, true, true);
+    return fullDocs.length;
+  } catch (err) {
+    console.error("Direct server pull failed:", err);
+    if (forceRender) { renderLibrary(); renderStats(); }
+    return 0;
+  }
+}
+
+function applyCloudMediaSnapshot(docsArray, isFullInitial = false, forceRender = false) {
   let changed = false;
   const cloudKeys = new Set();
 
@@ -1035,17 +1077,21 @@ function applyCloudMediaSnapshot(docsArray, isFullInitial = false) {
     const localItem = state.library[key];
     const pendingUpsertTs = state.syncQueue.upserts[key];
     if (localItem && pendingUpsertTs && (localItem.updatedAt || "") > cloudTs) {
-      return; // שומר את העריכה המקומית החדשה יותר עד שתסתנכרן לענן
+      return;
     }
 
-    if (!localItem || (localItem.updatedAt || "") !== cloudTs || localItem.category !== data.category) {
+    if (
+      !localItem ||
+      (localItem.updatedAt || "") !== cloudTs ||
+      localItem.category !== data.category ||
+      Boolean(localItem.tracked) !== Boolean(data.tracked)
+    ) {
       state.library[key] = data;
       state.seenKeys.add(key);
       changed = true;
     }
   });
 
-  // בסנכרון הראשוני: כל פריט שנוצר במצב מקומי ועדיין לא קיים בענן נכנס מיד לתור ההעלאה!
   if (isFullInitial && !state.cloudInitialLoaded) {
     state.cloudInitialLoaded = true;
     let queuedLocalOnly = 0;
@@ -1061,11 +1107,13 @@ function applyCloudMediaSnapshot(docsArray, isFullInitial = false) {
     }
   }
 
-  if (changed) {
+  if (changed || isFullInitial || forceRender) {
     saveLocalLibrary();
     saveFeedMemoryToLocal();
-    scheduleUiRefresh();
-    checkNewEpisodeNotifications(false);
+    // רינדור ישיר ומיידי כדי שגם במובייל הרשימות והסטטיסטיקות יתעדכנו בשבריר שנייה
+    renderLibrary();
+    renderStats();
+    if (changed) checkNewEpisodeNotifications(false);
   }
   updateSyncBadge();
 }
@@ -1073,7 +1121,6 @@ function applyCloudMediaSnapshot(docsArray, isFullInitial = false) {
 function startRealtimeSync(uid) {
   if (state.unsubSnapshot) state.unsubSnapshot();
   if (state.unsubUserDoc) state.unsubUserDoc();
-
   const userRef = doc(state.db, "users", uid);
   state.unsubUserDoc = onSnapshot(userRef, (snap) => {
     if (!snap.exists() || snap.metadata.hasPendingWrites) return;
@@ -1118,21 +1165,26 @@ function startRealtimeSync(uid) {
     console.error("User profile snapshot error:", err);
   });
 
-  // סנכרון חי מהיר לספריית הסרטים והסדרות
+  // סנכרון חי מהיר לספריית הסרטים והסדרות (כולל מעבר cache -> server במובייל)
   const colRef = collection(state.db, "users", uid, "media");
-  state.unsubSnapshot = onSnapshot(colRef, (snapshot) => {
-    const isInitialFromServer = !state.cloudInitialLoaded && !snapshot.metadata.fromCache;
-    if (isInitialFromServer) {
+  state.unsubSnapshot = onSnapshot(colRef, { includeMetadataChanges: true }, (snapshot) => {
+    if (!snapshot.metadata.fromCache && !state.cloudInitialLoaded) {
       const fullDocs = snapshot.docs.map(d => ({ key: d.id, data: d.data(), removed: false }));
-      applyCloudMediaSnapshot(fullDocs, true);
+      applyCloudMediaSnapshot(fullDocs, true, true);
+      return;
+    }
+    const changes = snapshot.docChanges().map(ch => ({
+      key: ch.doc.id,
+      data: ch.doc.data(),
+      removed: ch.type === "removed"
+    }));
+    if (changes.length > 0) {
+      applyCloudMediaSnapshot(changes, false, true);
+    } else if (snapshot.docs.length > 0 && Object.keys(state.library).length === 0) {
+      const fullDocs = snapshot.docs.map(d => ({ key: d.id, data: d.data(), removed: false }));
+      applyCloudMediaSnapshot(fullDocs, false, true);
     } else {
-      const changes = snapshot.docChanges().map(ch => ({
-        key: ch.doc.id,
-        data: ch.doc.data(),
-        removed: ch.type === "removed"
-      }));
-      if (changes.length > 0) applyCloudMediaSnapshot(changes, false);
-      else updateSyncBadge();
+      updateSyncBadge();
     }
   }, (err) => {
     console.error("Snapshot error:", err);
@@ -1662,6 +1714,8 @@ async function enrichMediaItem(raw) {
     return {
       ...cachedRich,
       category: existing?.category ?? cachedRich.category ?? null,
+      tracked: Boolean(existing?.tracked),
+      trackMeta: existing?.trackMeta || null,
       userRating: existing?.userRating ?? null,
       notes: existing?.notes || "",
       links: existing?.links || [],
@@ -1782,6 +1836,8 @@ async function enrichMediaItem(raw) {
         profile: c.profile_path ? posterUrl(c.profile_path, "w185") : ""
       })),
       category: existing?.category || null,
+      tracked: Boolean(existing?.tracked),
+      trackMeta: existing?.trackMeta || null,
       userRating: existing?.userRating || null,
       notes: existing?.notes || "",
       links: existing?.links || [],
@@ -2727,6 +2783,7 @@ function renderDetailModal(item) {
         <button class="modal-cat-btn ${currentCat === "nope" ? "active-nope" : ""}" data-modal-cat="nope">❌ NOPE</button>
         <button class="modal-cat-btn ${currentCat === "hide" ? "active-hide" : ""}" data-modal-cat="hide">🚫 HIDE</button>
         <button id="btnOpenShareFromModal" class="btn btn-sm btn-accent">📤 ${t("shareBtn")}</button>
+        <button id="btnToggleTrack" type="button" class="btn btn-sm modal-track-btn ${item.tracked ? "tracked-active" : ""}">${item.tracked ? "🔔 במעקב פעיל" : "🔕 עקוב לעדכונים"}</button>
         <button id="btnAiRecap" class="btn btn-sm btn-primary">🧠 ${isTv ? "רענון זיכרון AI (ללא ספוילרים)" : "ניתוח במאי AI (ללא ספוילרים)"}</button>
       </div>
 
@@ -2820,6 +2877,34 @@ function renderDetailModal(item) {
   });
 
   document.getElementById("btnOpenShareFromModal")?.addEventListener("click", () => openShareModal(item));
+
+  document.getElementById("btnToggleTrack")?.addEventListener("click", async () => {
+    const trackBtn = document.getElementById("btnToggleTrack");
+    item.tracked = !item.tracked;
+    if (item.tracked) {
+      item.trackMeta = buildTrackMeta(item);
+      if (!item.category) {
+        item.category = "like";
+        updateModalCatButtonsInPlace("like");
+      }
+      if ("Notification" in window && Notification.permission === "default") {
+        requestNotificationPermission();
+      }
+    }
+    item.updatedAt = new Date().toISOString();
+    if (trackBtn) {
+      trackBtn.classList.toggle("tracked-active", item.tracked);
+      trackBtn.textContent = item.tracked ? "🔔 במעקב פעיל" : "🔕 עקוב לעדכונים";
+    }
+    await saveItemToCloud(item);
+    scheduleUiRefresh();
+    showToast(
+      item.tracked
+        ? `🔔 הופעל מעקב מלא על "${item.title}" — תקבל התראה על כל פרק, עונה, סרט המשך או טריילר חדש!`
+        : `🔕 המעקב על "${item.title}" בוטל`,
+      item.tracked ? "success" : "info"
+    );
+  });
 
   content.querySelectorAll("[data-user-rate]").forEach(btn => {
     btn.addEventListener("click", async () => {
@@ -3227,8 +3312,11 @@ function buildSharePlainText(item) {
 // =========================================================================
 function renderLibrary() {
   const allItems = Object.values(state.library);
-  const counts = { like: 0, watched: 0, nope: 0, hide: 0, all: allItems.length };
-  allItems.forEach(i => { if (counts[i.category] !== undefined) counts[i.category]++; });
+  const counts = { like: 0, watched: 0, nope: 0, hide: 0, tracked: 0, all: allItems.length };
+  allItems.forEach(i => {
+    if (counts[i.category] !== undefined) counts[i.category]++;
+    if (i.tracked) counts.tracked++;
+  });
 
   Object.entries(counts).forEach(([k, v]) => {
     const el = document.getElementById(`cnt-${k}`);
@@ -3239,7 +3327,11 @@ function renderLibrary() {
   const sortBy = document.getElementById("librarySortSelect")?.value || "updated";
 
   let filtered = allItems.filter(item => {
-    if (state.activeLibraryCat !== "all" && item.category !== state.activeLibraryCat) return false;
+    if (state.activeLibraryCat === "tracked") {
+      if (!item.tracked) return false;
+    } else if (state.activeLibraryCat !== "all" && item.category !== state.activeLibraryCat) {
+      return false;
+    }
     if (!q) return true;
     const hay = [
       item.title, item.original_title, item.notes,
@@ -3279,6 +3371,7 @@ function renderLibrary() {
           <img src="${posterUrl(item.poster_path)}" alt="${escapeHtml(item.title)}" loading="lazy" />
           <span class="badge media-poster-badge ${item.media_type === "tv" ? "badge-tv" : "badge-movie"}">${item.media_type === "tv" ? t("series") : t("movie")}</span>
           <span class="media-rating-badge">${item.ratings?.unified ? `🏆 ${item.ratings.unified}` : `⭐ ${item.ratings?.tmdb || item.vote_average || "-"}`}</span>
+          ${item.tracked ? `<span class="media-track-badge" title="במעקב עדכונים פעיל">🔔</span>` : ""}
         </div>
         <div class="media-body">
           <div class="media-title" data-open-key="${escapeHtml(item.key)}">${escapeHtml(item.title)} ${noteDot}</div>
@@ -3915,38 +4008,141 @@ async function sendLocalNotification(title, body) {
   }
 }
 
+function buildTrackMeta(item) {
+  return {
+    status: item.status || "",
+    seasons: Number(item.number_of_seasons || 0),
+    episodes: Number(item.number_of_episodes || 0),
+    collectionCount: Number(item.collection_count || 1),
+    trailerKey: item.trailer_key || "",
+    nextAirDate: item.next_episode_to_air?.air_date ? String(item.next_episode_to_air.air_date).slice(0, 10) : ""
+  };
+}
+
 async function checkNewEpisodeNotifications(isManualTest = false) {
   const today = new Date().toISOString().slice(0, 10);
   const notified = JSON.parse(localStorage.getItem(STORAGE_KEYS.NOTIFIED_EPS) || "{}");
-  let foundToday = 0;
+  let alertsSent = 0;
 
-  for (const item of Object.values(state.library)) {
-    if (item.media_type === "tv" && (item.category === "like" || item.category === "watched") && item.next_episode_to_air?.air_date) {
-      const ep = item.next_episode_to_air;
-      const stamp = `${item.key}_S${ep.season_number}E${ep.episode_number}`;
-      if (String(ep.air_date).slice(0, 10) <= today && !notified[stamp]) {
-        foundToday++;
-        notified[stamp] = true;
+  if (isManualTest) setGlobalBusy(true);
+
+  try {
+    // 1) בדיקת שידור פרק היום לכל הסדרות ב-LIKE / WATCHED / מעקב
+    for (const item of Object.values(state.library)) {
+      if (item.media_type === "tv" && (item.tracked || item.category === "like" || item.category === "watched") && item.next_episode_to_air?.air_date) {
+        const ep = item.next_episode_to_air;
+        const stamp = `${item.key}_S${ep.season_number}E${ep.episode_number}`;
+        if (String(ep.air_date).slice(0, 10) <= today && !notified[stamp]) {
+          alertsSent++;
+          notified[stamp] = true;
+          const title = `🎬 פרק חדש זמין: ${item.title}!`;
+          const body = `עונה ${ep.season_number} פרק ${ep.episode_number}${ep.name ? ` (${ep.name})` : ""} יצא היום!`;
+          showToast(`${title} ${body}`, "success");
+          await sendLocalNotification(title, body);
+        }
+      }
+    }
+
+    // 2) בדיקה חיה מול TMDB ו-TVMaze לכל הסרטים והסדרות שסומנו ב-"🔔 במעקב"
+    const trackedItems = Object.values(state.library).filter(i => i.tracked);
+    const lastCheckTs = Number(localStorage.getItem(STORAGE_KEYS.LAST_TRACK_CHECK) || 0);
+    const shouldPollLive = trackedItems.length > 0 && state.settings.tmdbKey.trim() && navigator.onLine &&
+      (isManualTest || (Date.now() - lastCheckTs > 2 * 60 * 60 * 1000));
+
+    if (shouldPollLive) {
+      localStorage.setItem(STORAGE_KEYS.LAST_TRACK_CHECK, String(Date.now()));
+      if (isManualTest) showToast(`🔔 בודק עדכונים חיים עבור ${trackedItems.length} תכנים במעקב...`, "info");
+
+      const chunkSize = 4;
+      for (let i = 0; i < trackedItems.length; i += chunkSize) {
+        await Promise.all(trackedItems.slice(i, i + chunkSize).map(async (item) => {
+          try {
+            const oldMeta = item.trackMeta || buildTrackMeta(item);
+            // ניקוי מטמון זיכרון כדי לקבל מידע חי מהשרת
+            const fresh = await enrichMediaItem({ id: item.id, media_type: item.media_type, title: item.title });
+            const newMeta = buildTrackMeta(fresh);
+            const updates = [];
+
+            if (item.media_type === "tv") {
+              if (newMeta.seasons > oldMeta.seasons) {
+                updates.push(`עונה חדשה (${newMeta.seasons}) נוספה!`);
+              }
+              if (newMeta.episodes > oldMeta.episodes) {
+                updates.push(`נוספו פרקים חדשים (סה״כ ${newMeta.episodes} פרקים)`);
+              }
+              if (newMeta.nextAirDate && newMeta.nextAirDate !== oldMeta.nextAirDate) {
+                updates.push(`נקבע תאריך לפרק הבא: ${fresh.next_episode_to_air?.air_date || newMeta.nextAirDate}`);
+              }
+            } else {
+              if (newMeta.collectionCount > oldMeta.collectionCount) {
+                updates.push(`סרט המשך חדש נוסף לעולם התוכן (${newMeta.collectionCount} סרטים)!`);
+              }
+            }
+
+            if (oldMeta.status && newMeta.status && newMeta.status !== oldMeta.status) {
+              updates.push(`סטטוס עודכן: ${newMeta.status}`);
+            }
+            if (newMeta.trailerKey && newMeta.trailerKey !== oldMeta.trailerKey) {
+              updates.push("יצא טריילר רשמי חדש!");
+            }
+
+            const updatedEntry = {
+              ...item,
+              status: fresh.status || item.status,
+              number_of_seasons: fresh.number_of_seasons ?? item.number_of_seasons,
+              number_of_episodes: fresh.number_of_episodes ?? item.number_of_episodes,
+              collection_count: fresh.collection_count ?? item.collection_count,
+              next_episode_to_air: fresh.next_episode_to_air || item.next_episode_to_air,
+              trailer_key: fresh.trailer_key || item.trailer_key,
+              ratings: fresh.ratings || item.ratings,
+              tracked: true,
+              trackMeta: newMeta
+            };
+
+            if (updates.length > 0) {
+              const stamp = `${item.key}_UPD_${JSON.stringify(newMeta)}`;
+              if (!notified[stamp]) {
+                notified[stamp] = true;
+                alertsSent++;
+                const notifTitle = `🔔 עדכון חדש: ${item.title}`;
+                const notifBody = updates.join(" • ");
+                showToast(`${notifTitle} — ${notifBody}`, "success");
+                await sendLocalNotification(notifTitle, notifBody);
+              }
+              await saveItemToCloud(updatedEntry);
+            } else if (!item.trackMeta) {
+              await saveItemToCloud(updatedEntry);
+            }
+          } catch (err) {
+            console.warn("Track poll error:", item.key, err);
+          }
+        }));
+      }
+    }
+
+    localStorage.setItem(STORAGE_KEYS.NOTIFIED_EPS, JSON.stringify(notified));
+    if (alertsSent > 0) scheduleUserProfileCloudSave();
+
+    if (isManualTest && alertsSent === 0) {
+      if (Notification.permission === "granted") {
         await sendLocalNotification(
-          `🎬 פרק חדש זמין: ${item.title}!`,
-          `עונה ${ep.season_number} פרק ${ep.episode_number} (${ep.name || ""}) יצא היום!`
+          "Meir Director's Cut 🔔",
+          trackedItems.length > 0
+            ? `נבדקו ${trackedItems.length} תכנים במעקב — הכל מעודכן! תקבל התראה מיד כשייצא עדכון חדש.`
+            : "מערכת ההתראות פעילה! סמן 🔔 'עקוב לעדכונים' על כל סרט או סדרה כדי לקבל התראות."
         );
       }
+      showToast(
+        trackedItems.length > 0
+          ? `✅ נבדקו ${trackedItems.length} תכנים במעקב — אין עדכון חדש כרגע.`
+          : "🔔 מערכת ההתראות פעילה! פתח סרט או סדרה ולחץ 'עקוב לעדכונים'.",
+        "info"
+      );
     }
-  }
-  localStorage.setItem(STORAGE_KEYS.NOTIFIED_EPS, JSON.stringify(notified));
-  if (foundToday > 0) scheduleUserProfileCloudSave();
-
-  if (isManualTest) {
-    if (foundToday === 0) {
-      if (Notification.permission === "granted") {
-        await sendLocalNotification("Meir Director's Cut 🔔", "מערכת ההתראות פעילה! תקבל עדכון ברגע שייצא פרק חדש בסדרות שלך.");
-      }
-      showToast("בדיקת התראות הושלמה — אין פרק חדש שיצא ממש היום.", "info");
-    }
+  } finally {
+    if (isManualTest) setGlobalBusy(false);
   }
 }
-
 // =========================================================================
 // ⚙️ חשבון, הגדרות, בדיקת מפתחות וייצוא/ייבוא JSON
 // =========================================================================
@@ -4365,9 +4561,19 @@ function switchView(viewName) {
   });
 
   if (viewName !== "discover") window.scrollTo({ top: 0 });
-  if (viewName === "library") renderLibrary();
+  if (viewName === "library") {
+    renderLibrary();
+    if (state.user && state.isApproved && (!state.cloudInitialLoaded || Object.keys(state.library).length === 0) && navigator.onLine) {
+      pullAllMediaFromServer(state.user.uid, true);
+    }
+  }
   if (viewName === "recs") renderSmartRecommendations();
-  if (viewName === "stats") renderStats();
+  if (viewName === "stats") {
+    renderStats();
+    if (state.user && state.isApproved && (!state.cloudInitialLoaded || Object.keys(state.library).length === 0) && navigator.onLine) {
+      pullAllMediaFromServer(state.user.uid, true);
+    }
+  }
   if (viewName === "account") { populateSettingsInputs(); renderAccountCard(); }
 }
 
@@ -4641,10 +4847,9 @@ function bindEvents() {
     setGlobalBusy(true);
     try {
       await flushPendingSync(state.user.uid, false);
-      const ok = await saveUserProfileToCloud(true);
-      const snap = await getDocs(collection(state.db, "users", state.user.uid, "media"));
-      applyCloudMediaSnapshot(snap.docs.map(d => ({ key: d.id, data: d.data(), removed: false })), true);
-      if (ok) showToast("כל הרשימות, הסטטיסטיקות והמפתחות סונכרנו מול הענן! ☁️", "success");
+      await syncUserProfileWithCloud(state.user.uid);
+      const pulledCount = await pullAllMediaFromServer(state.user.uid, true);
+      showToast(`☁️ סנכרון הושלם! נטענו ${pulledCount} פריטים לרשימות ולסטטיסטיקות.`, "success");
     } finally {
       setBtnBusy("btnForceCloudSync", false);
       setGlobalBusy(false);
@@ -4676,18 +4881,126 @@ function bindEvents() {
     e.target.value = "";
   });
 
-  // התקנת PWA
+  // התקנת Web App (PWA) + באנר קופץ שנעלם הצידה אוטומטית
+  const triggerPwaInstall = async () => {
+    if (state.deferredInstallPrompt) {
+      state.deferredInstallPrompt.prompt();
+      const choice = await state.deferredInstallPrompt.userChoice;
+      state.deferredInstallPrompt = null;
+      document.getElementById("btnInstallPwa")?.classList.add("hidden");
+      dismissPwaInstallBanner();
+      if (choice?.outcome === "accepted") {
+        showToast("🎉 האפליקציה מותקנת כעת במכשיר שלך!", "success");
+      }
+      return;
+    }
+    const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
+    dismissPwaInstallBanner();
+    showToast(
+      isIos
+        ? "להתקנה באייפון: לחץ על כפתור השיתוף ⬆️ למטה ובחר 'הוסף למסך הבית'"
+        : "להתקנה כאפליקציה: לחץ על תפריט הדפדפן (⋮) ובחר 'התקן אפליקציה' / 'הוסף למסך הבית'",
+      "info"
+    );
+  };
+
   window.addEventListener("beforeinstallprompt", (e) => {
     e.preventDefault();
     state.deferredInstallPrompt = e;
-    document.getElementById("btnInstallPwa").classList.remove("hidden");
+    document.getElementById("btnInstallPwa")?.classList.remove("hidden");
+    showPwaInstallBanner();
   });
-  document.getElementById("btnInstallPwa").addEventListener("click", async () => {
-    if (!state.deferredInstallPrompt) return;
-    state.deferredInstallPrompt.prompt();
-    await state.deferredInstallPrompt.userChoice;
+
+  window.addEventListener("appinstalled", () => {
     state.deferredInstallPrompt = null;
-    document.getElementById("btnInstallPwa").classList.add("hidden");
+    document.getElementById("btnInstallPwa")?.classList.add("hidden");
+    dismissPwaInstallBanner();
+  });
+
+  document.getElementById("btnInstallPwa")?.addEventListener("click", triggerPwaInstall);
+  document.getElementById("btnBannerInstallPwa")?.addEventListener("click", triggerPwaInstall);
+  document.getElementById("btnDismissPwaBanner")?.addEventListener("click", dismissPwaInstallBanner);
+  document.getElementById("btnBannerLaterPwa")?.addEventListener("click", dismissPwaInstallBanner);
+}
+
+// 📲 באנר התקנת Web App עם ספירה לאחור והיעלמות חלקה הצידה
+let pwaBannerTimer = null;
+let pwaBannerRemaining = 9000;
+let pwaBannerStartTs = 0;
+
+function isRunningAsInstalledPwa() {
+  return window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+}
+
+function dismissPwaInstallBanner() {
+  clearTimeout(pwaBannerTimer);
+  const banner = document.getElementById("pwaInstallBanner");
+  if (!banner || banner.classList.contains("hidden")) return;
+  sessionStorage.setItem("mdc_pwa_banner_seen", "1");
+  banner.classList.add("slide-out");
+  setTimeout(() => {
+    banner.classList.add("hidden");
+    banner.classList.remove("slide-out");
+  }, 540);
+}
+
+function startPwaBannerCountdown(ms) {
+  const bar = document.getElementById("pwaBannerBar");
+  pwaBannerRemaining = ms;
+  pwaBannerStartTs = Date.now();
+  if (bar) {
+    bar.style.transition = "none";
+    bar.style.transform = `scaleX(${Math.max(0, ms / 9000)})`;
+    requestAnimationFrame(() => {
+      bar.style.transition = `transform ${ms}ms linear`;
+      bar.style.transform = "scaleX(0)";
+    });
+  }
+  clearTimeout(pwaBannerTimer);
+  pwaBannerTimer = setTimeout(dismissPwaInstallBanner, ms);
+}
+
+function showPwaInstallBanner() {
+  if (isRunningAsInstalledPwa() || sessionStorage.getItem("mdc_pwa_banner_seen")) return;
+  const banner = document.getElementById("pwaInstallBanner");
+  if (!banner || !banner.classList.contains("hidden")) return;
+
+  sessionStorage.setItem("mdc_pwa_banner_seen", "1");
+  banner.classList.remove("hidden", "slide-out");
+  startPwaBannerCountdown(9000);
+
+  if (!banner.dataset.bound) {
+    banner.dataset.bound = "1";
+    const pause = () => {
+      clearTimeout(pwaBannerTimer);
+      pwaBannerRemaining = Math.max(1200, pwaBannerRemaining - (Date.now() - pwaBannerStartTs));
+      const bar = document.getElementById("pwaBannerBar");
+      if (bar) {
+        bar.style.transition = "none";
+        bar.style.transform = `scaleX(${Math.max(0, pwaBannerRemaining / 9000)})`;
+      }
+    };
+    const resume = () => {
+      if (!banner.classList.contains("hidden") && !banner.classList.contains("slide-out")) {
+        startPwaBannerCountdown(pwaBannerRemaining);
+      }
+    };
+    banner.addEventListener("mouseenter", pause);
+    banner.addEventListener("mouseleave", resume);
+    banner.addEventListener("touchstart", pause, { passive: true });
+    banner.addEventListener("touchend", resume, { passive: true });
+  }
+}
+
+// 🖼️ רענון מיידי של אייקון האתר והלוגו במובייל ברגע שמשתנה בגיטהאב
+function refreshSiteIconsNow() {
+  if (!navigator.onLine) return;
+  const bust = `v=2.4&t=${Math.floor(Date.now() / 60000)}`;
+  const freshIcon = `./icon.svg?${bust}`;
+  document.getElementById("appFavicon")?.setAttribute("href", freshIcon);
+  document.getElementById("appAppleIcon")?.setAttribute("href", freshIcon);
+  document.querySelectorAll('img[src^="./icon.svg"]').forEach(img => {
+    img.src = freshIcon;
   });
 }
 
@@ -4695,6 +5008,7 @@ function bindEvents() {
 (function boot() {
   document.body.classList.add("is-discover-view");
   registerServiceWorker();
+  refreshSiteIconsNow();
   initAdShield();
   applyLanguage();
   bindEvents();
@@ -4705,8 +5019,15 @@ function bindEvents() {
     document.getElementById("authGate").classList.remove("hidden");
   }
 
+  // תמיכה בקיצורי דרך מהאייקון במסך הבית (#library / #search)
+  const hashView = (location.hash || "").replace("#", "");
+  if (["discover", "library", "recs", "search", "stats", "account"].includes(hashView)) {
+    switchView(hashView);
+  }
+
   renderLibrary();
   renderStats();
   refillDeckIfNeeded();
+  setTimeout(() => showPwaInstallBanner(), 2400);
   setTimeout(() => checkNewEpisodeNotifications(false), 4500);
 })();
