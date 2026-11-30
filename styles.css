@@ -781,15 +781,47 @@ body.is-discover-view .main-container {
 .ep-title { font-weight: 700; font-size: 0.86rem; }
 .ep-meta { font-size: 0.74rem; color: var(--text-muted); }
 
-/* Notes & Links */
+/* Community Notes & Links (Public) */
 .notes-links-box { display: flex; flex-direction: column; gap: 12px; padding: 14px; border-radius: 16px; background: rgba(255,255,255,0.04); border: 1px solid var(--border); }
-.links-list { display: flex; flex-direction: column; gap: 6px; }
-.link-item {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 8px 10px; border-radius: 10px; background: rgba(15,23,42,0.75); border: 1px solid var(--border);
+.public-subhead { font-size: 0.9rem; font-weight: 800; color: #fde68a; margin-top: 4px; }
+.public-entries-list, .links-list { display: flex; flex-direction: column; gap: 8px; }
+.public-note-card {
+  padding: 10px 12px; border-radius: 12px;
+  background: rgba(15, 23, 42, 0.78); border: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 6px;
 }
-.link-item a { color: #38bdf8; text-decoration: none; font-size: 0.86rem; font-weight: 600; word-break: break-all; }
+.public-author-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.public-author-meta { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.public-author-avatar { width: 24px; height: 24px; border-radius: 50%; object-fit: cover; border: 1px solid var(--border); flex-shrink: 0; }
+.public-author-name { font-size: 0.8rem; font-weight: 700; color: #f8fafc; }
+.public-author-date { font-size: 0.72rem; color: var(--text-muted); }
+.public-note-text { font-size: 0.88rem; line-height: 1.55; color: #e2e8f0; white-space: pre-wrap; word-break: break-word; unicode-bidi: plaintext; }
+.link-item {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+  padding: 10px 12px; border-radius: 12px; background: rgba(15,23,42,0.78); border: 1px solid var(--border);
+}
+.link-item-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.link-item-title { font-size: 0.88rem; font-weight: 800; color: #f8fafc; }
+.link-item a { color: #38bdf8; text-decoration: none; font-size: 0.8rem; font-weight: 600; word-break: break-all; direction: ltr; text-align: start; }
+.link-item a:hover { text-decoration: underline; }
 .add-link-row { display: grid; grid-template-columns: 1fr 1.5fr auto; gap: 8px; }
+
+/* Admin User Management Panel */
+.admin-add-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.admin-users-list { display: flex; flex-direction: column; gap: 8px; max-height: 380px; overflow-y: auto; scrollbar-width: thin; }
+.admin-user-row {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 12px; border-radius: 14px;
+  background: rgba(15, 23, 42, 0.78); border: 1px solid var(--border);
+}
+.admin-user-info { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+.admin-user-info img { width: 38px; height: 38px; border-radius: 50%; object-fit: cover; border: 1px solid var(--border); flex-shrink: 0; }
+.admin-user-email { font-size: 0.82rem; color: #cbd5e1; word-break: break-all; direction: ltr; text-align: start; }
+.admin-user-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+@media (max-width: 640px) {
+  .admin-add-row { grid-template-columns: 1fr; }
+}
 
 /* Toasts */
 .toast-container {
