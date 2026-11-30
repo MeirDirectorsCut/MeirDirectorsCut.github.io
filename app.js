@@ -4,7 +4,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
-  doc, setDoc, deleteDoc, getDoc, collection, onSnapshot,
+  doc, setDoc, deleteDoc, getDoc, getDocs, collection, onSnapshot,
   terminate, clearIndexedDbPersistence
 } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 
@@ -34,7 +34,9 @@ const STORAGE_KEYS = {
   SETTINGS: "mdc_settings_v1",
   NOTIFIED_EPS: "mdc_notified_eps_v1",
   LOCAL_BYPASS: "mdc_local_bypass_v1",
-  FEED_MEMORY: "mdc_feed_memory_v1"
+  FEED_MEMORY: "mdc_feed_memory_v1",
+  SYNC_QUEUE: "mdc_sync_queue_v1",
+  AD_STATS: "mdc_ad_stats_v1"
 };
 
 // =========================================================================
@@ -387,6 +389,11 @@ const state = {
   unsubSnapshot: null,
   unsubUserDoc: null,
   profileSyncTimer: null,
+  syncQueue: loadSyncQueue(),
+  cloudInitialLoaded: false,
+  isFlushingSync: false,
+  uiRefreshScheduled: false,
+  adBlockedCount: Number(localStorage.getItem(STORAGE_KEYS.AD_STATS) || 0),
   isApproved: false
 };
 
@@ -415,11 +422,123 @@ function loadSettings() {
       mdblistKey: raw.mdblistKey || "",
       omdbKey: raw.omdbKey || "",
       geminiKey: raw.geminiKey || "",
+      adBlockEnabled: raw.adBlockEnabled !== false,
       firebaseConfig: raw.firebaseConfig || null,
       updatedAt: raw.updatedAt || ""
     };
   } catch {
-    return { lang: "he", region: "IL", tmdbKey: "", mdblistKey: "", omdbKey: "", geminiKey: "", firebaseConfig: null, updatedAt: "" };
+    return { lang: "he", region: "IL", tmdbKey: "", mdblistKey: "", omdbKey: "", geminiKey: "", adBlockEnabled: true, firebaseConfig: null, updatedAt: "" };
+  }
+}
+
+function loadSyncQueue() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STORAGE_KEYS.SYNC_QUEUE) || "{}");
+    return {
+      upserts: raw.upserts && typeof raw.upserts === "object" ? raw.upserts : {},
+      deletes: raw.deletes && typeof raw.deletes === "object" ? raw.deletes : {}
+    };
+  } catch {
+    return { upserts: {}, deletes: {} };
+  }
+}
+
+function saveSyncQueue() {
+  localStorage.setItem(STORAGE_KEYS.SYNC_QUEUE, JSON.stringify(state.syncQueue));
+}
+
+function getPendingSyncCount() {
+  return Object.keys(state.syncQueue.upserts || {}).length + Object.keys(state.syncQueue.deletes || {}).length;
+}
+
+function scheduleUiRefresh() {
+  if (state.uiRefreshScheduled) return;
+  state.uiRefreshScheduled = true;
+  requestAnimationFrame(() => {
+    state.uiRefreshScheduled = false;
+    renderLibrary();
+    renderStats();
+  });
+}
+
+// 🛡️ חוסם פרסומות וטרקרים מובנה (Ad-Shield)
+const AD_TRACKING_PARAMS = [
+  "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
+  "fbclid", "gclid", "dclid", "msclkid", "yclid", "mc_cid", "mc_eid", "igshid"
+];
+const AD_DOM_PATTERN = /doubleclick|googlesyndication|googleadservices|taboola|outbrain|popads|adnxs|criteo|mgid|propellerads|exoclick/i;
+
+function cleanTrackingUrl(rawUrl) {
+  if (!state.settings.adBlockEnabled) return rawUrl;
+  try {
+    const u = new URL(rawUrl);
+    let stripped = false;
+    AD_TRACKING_PARAMS.forEach(p => {
+      if (u.searchParams.has(p)) { u.searchParams.delete(p); stripped = true; }
+    });
+    if (stripped) recordAdBlocked(1);
+    return u.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
+function recordAdBlocked(delta = 1) {
+  state.adBlockedCount = (Number(state.adBlockedCount) || 0) + delta;
+  localStorage.setItem(STORAGE_KEYS.AD_STATS, String(state.adBlockedCount));
+  updateAdShieldUI();
+}
+
+function updateAdShieldUI() {
+  const enabled = state.settings.adBlockEnabled !== false;
+  document.documentElement.classList.toggle("adblock-active", enabled);
+  const badge = document.getElementById("adShieldCounterBadge");
+  if (badge) {
+    badge.className = `badge ${enabled ? "badge-ongoing" : "badge-ended"}`;
+    badge.textContent = enabled ? `🛡️ פעיל • ${state.adBlockedCount} נחסמו` : "⚪ כבוי";
+  }
+  const cb = document.getElementById("settingAdBlock");
+  if (cb) cb.checked = enabled;
+}
+
+function syncAdBlockStateToSW() {
+  const enabled = state.settings.adBlockEnabled !== false;
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.ready.then(reg => {
+      const target = navigator.serviceWorker.controller || reg.active;
+      target?.postMessage({ type: "SET_ADBLOCK", enabled });
+    }).catch(() => {});
+  }
+}
+
+let adObserverStarted = false;
+function initAdShield() {
+  updateAdShieldUI();
+  syncAdBlockStateToSW();
+
+  if ("serviceWorker" in navigator && !adObserverStarted) {
+    navigator.serviceWorker.addEventListener("message", (event) => {
+      if (event.data?.type === "AD_BLOCKED") recordAdBlocked(1);
+    });
+  }
+
+  if (!adObserverStarted && typeof MutationObserver !== "undefined") {
+    adObserverStarted = true;
+    const obs = new MutationObserver((mutations) => {
+      if (!state.settings.adBlockEnabled) return;
+      for (const m of mutations) {
+        m.addedNodes.forEach(node => {
+          if (node.nodeType !== 1) return;
+          const tag = node.tagName;
+          const src = node.getAttribute?.("src") || "";
+          if ((tag === "IFRAME" || tag === "SCRIPT" || tag === "INS") && AD_DOM_PATTERN.test(src || node.className || "")) {
+            node.remove();
+            recordAdBlocked(1);
+          }
+        });
+      }
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
   }
 }
 
@@ -566,17 +685,28 @@ function applyLanguage() {
 function updateSyncBadge(statusOverride = null) {
   const badge = document.getElementById("syncBadge");
   if (!badge) return;
+  const pending = getPendingSyncCount();
   let mode = statusOverride;
   if (!mode) {
     if (!state.user) mode = "local";
     else if (!state.isApproved) mode = "pending";
+    else if (!navigator.onLine) mode = "pending";
     else mode = "synced";
   }
   badge.className = `sync-badge ${mode}`;
-  if (mode === "synced") badge.textContent = t("syncSynced");
-  else if (mode === "pending") badge.textContent = t("syncPending");
-  else if (mode === "error") badge.textContent = t("syncError");
-  else badge.textContent = t("syncLocal");
+  if (mode === "synced") {
+    badge.textContent = pending > 0 ? `🔄 מסנכרן (${pending})...` : t("syncSynced");
+  } else if (mode === "pending") {
+    if (!navigator.onLine && state.user) {
+      badge.textContent = pending > 0 ? `🟡 אופליין • ${pending} יסונכרנו` : "🟡 מצב אופליין";
+    } else {
+      badge.textContent = t("syncPending");
+    }
+  } else if (mode === "error") {
+    badge.textContent = t("syncError");
+  } else {
+    badge.textContent = pending > 0 ? `${t("syncLocal")} • ${pending} ממתינים` : t("syncLocal");
+  }
 }
 
 // =========================================================================
@@ -663,30 +793,56 @@ async function handleSignedInUser(user) {
 
   try {
     const accessRef = doc(state.db, "allowedUsers", email);
-    const accessSnap = await getDoc(accessRef);
 
     if (isAdmin) {
-      // מנהל מאשר את עצמו אוטומטית ומעדכן פרופיל
-      await setDoc(accessRef, {
-        email,
-        uid: user.uid,
-        displayName: user.displayName || "",
-        photoURL: user.photoURL || "",
-        status: "approved",
-        updatedAt: new Date().toISOString()
-      }, { merge: true });
+      // מנהל מאושר מיידית — מתחילים סנכרון חי באפס המתנה בלי להיתקע על כתיבות מקדימות!
       state.isApproved = true;
-    } else if (accessSnap.exists() && accessSnap.data().status === "approved") {
+      document.getElementById("authGate").classList.add("hidden");
+      renderAccountCard();
+      updateSyncBadge("synced");
+
+      // מפעילים סנכרון חי מיד כדי שהרשימות והסטטיסטיקות ייטענו בשבריר שנייה
+      state.cloudInitialLoaded = false;
+      startRealtimeSync(user.uid);
+
+      // עדכון פרופיל גישה + משיכת מפתחות + העלאת שינויים מקומיים במקביל
+      await Promise.all([
+        setDoc(accessRef, {
+          email,
+          uid: user.uid,
+          displayName: user.displayName || "",
+          photoURL: user.photoURL || "",
+          status: "approved",
+          updatedAt: new Date().toISOString()
+        }, { merge: true }).catch(() => {}),
+        syncUserProfileWithCloud(user.uid),
+        flushPendingSync(user.uid)
+      ]);
+      return;
+    }
+
+    const accessSnap = await getDoc(accessRef);
+    if (accessSnap.exists() && accessSnap.data().status === "approved") {
       state.isApproved = true;
-      await setDoc(accessRef, {
-        uid: user.uid,
-        displayName: user.displayName || "",
-        photoURL: user.photoURL || "",
-        status: "approved",
-        updatedAt: new Date().toISOString()
-      }, { merge: true });
+      document.getElementById("authGate").classList.add("hidden");
+      renderAccountCard();
+      updateSyncBadge("synced");
+
+      state.cloudInitialLoaded = false;
+      startRealtimeSync(user.uid);
+
+      await Promise.all([
+        setDoc(accessRef, {
+          uid: user.uid,
+          displayName: user.displayName || "",
+          photoURL: user.photoURL || "",
+          status: "approved",
+          updatedAt: new Date().toISOString()
+        }, { merge: true }).catch(() => {}),
+        syncUserProfileWithCloud(user.uid),
+        flushPendingSync(user.uid)
+      ]);
     } else {
-      // פתיחת בקשת אישור למשתמש חדש (בדיוק לפי מנגנון MHLMP)
       if (!accessSnap.exists()) {
         await setDoc(accessRef, {
           email,
@@ -704,18 +860,7 @@ async function handleSignedInUser(user) {
       gateMsg.textContent = "הבקשה שלך נשלחה וממתינה לאישור מנהל ב-Firestore (allowedUsers).";
       gateMsg.classList.remove("hidden");
       renderAccountCard();
-      return;
     }
-
-    document.getElementById("authGate").classList.add("hidden");
-    updateSyncBadge("synced");
-    renderAccountCard();
-    // 1. מיזוג וסנכרון מלא של מפתחות API, הגדרות, זיכרון פיד והתראות
-    await syncUserProfileWithCloud(user.uid);
-    // 2. הפעלת סנכרון חי לספרייה ולפרופיל
-    startRealtimeSync(user.uid);
-    // 3. העלאת פריטי ספרייה מקומיים לענן
-    await pushLocalItemsToCloud(user.uid);
   } catch (err) {
     console.error("Cloud auth check error:", err);
     updateSyncBadge("error");
@@ -738,6 +883,7 @@ function buildUserProfilePayload() {
       mdblistKey: state.settings.mdblistKey || "",
       omdbKey: state.settings.omdbKey || "",
       geminiKey: state.settings.geminiKey || "",
+      adBlockEnabled: state.settings.adBlockEnabled !== false,
       firebaseConfig: state.settings.firebaseConfig || null,
       updatedAt: state.settings.updatedAt || new Date().toISOString()
     },
@@ -752,11 +898,11 @@ function buildUserProfilePayload() {
 }
 
 async function saveUserProfileToCloud(showErrorToast = false) {
-  if (!state.user || !state.isApproved || !state.db) return false;
+  if (!state.user || !state.isApproved || !state.db || !navigator.onLine) return false;
   try {
     const userRef = doc(state.db, "users", state.user.uid);
     await setDoc(userRef, buildUserProfilePayload(), { merge: true });
-    updateSyncBadge("synced");
+    updateSyncBadge();
     return true;
   } catch (err) {
     console.error("Cloud profile save failed:", err);
@@ -769,11 +915,11 @@ async function saveUserProfileToCloud(showErrorToast = false) {
 }
 
 function scheduleUserProfileCloudSave() {
-  if (!state.user || !state.isApproved || !state.db) return;
+  if (!state.user || !state.isApproved || !state.db || !navigator.onLine) return;
   clearTimeout(state.profileSyncTimer);
   state.profileSyncTimer = setTimeout(() => {
     saveUserProfileToCloud(false);
-  }, 1000);
+  }, 900);
 }
 
 async function syncUserProfileWithCloud(uid) {
@@ -787,7 +933,7 @@ async function syncUserProfileWithCloud(uid) {
   const localTs = state.settings.updatedAt || "";
   const cloudTs = cloudSettings.updatedAt || "";
 
-  // מיזוג חכם: אם יש הגדרות עדכניות יותר בענן (או שהמכשיר הנוכחי חדש וריק) — מושכים מהענן
+  let needPushBack = false;
   if (cloudTs && (!localTs || cloudTs > localTs)) {
     state.settings = {
       lang: cloudSettings.lang || state.settings.lang || "he",
@@ -796,41 +942,34 @@ async function syncUserProfileWithCloud(uid) {
       mdblistKey: cloudSettings.mdblistKey !== undefined ? cloudSettings.mdblistKey : (state.settings.mdblistKey || ""),
       omdbKey: cloudSettings.omdbKey !== undefined ? cloudSettings.omdbKey : (state.settings.omdbKey || ""),
       geminiKey: cloudSettings.geminiKey !== undefined ? cloudSettings.geminiKey : (state.settings.geminiKey || ""),
+      adBlockEnabled: cloudSettings.adBlockEnabled !== undefined ? cloudSettings.adBlockEnabled : (state.settings.adBlockEnabled !== false),
       firebaseConfig: state.settings.firebaseConfig || cloudSettings.firebaseConfig || null,
       updatedAt: cloudTs
     };
-  } else if (!localTs && !cloudTs) {
-    state.settings = {
-      lang: cloudSettings.lang || state.settings.lang || "he",
-      region: cloudSettings.region || state.settings.region || "IL",
-      tmdbKey: state.settings.tmdbKey || cloudSettings.tmdbKey || "",
-      mdblistKey: state.settings.mdblistKey || cloudSettings.mdblistKey || "",
-      omdbKey: state.settings.omdbKey || cloudSettings.omdbKey || "",
-      geminiKey: state.settings.geminiKey || cloudSettings.geminiKey || "",
-      firebaseConfig: state.settings.firebaseConfig || cloudSettings.firebaseConfig || null,
-      updatedAt: new Date().toISOString()
-    };
+  } else {
+    if (!state.settings.updatedAt) state.settings.updatedAt = new Date().toISOString();
+    needPushBack = true;
   }
   saveSettingsToLocal();
 
-  // מיזוג זיכרון הפיד (איחוד מלא ללא איבוד היסטוריה)
   const cloudFeed = cloudData.feedMemory || {};
   state.discoverPage = Math.max(state.discoverPage || 1, Number(cloudFeed.discoverPage) || 1);
   (cloudFeed.seenKeys || []).forEach(k => state.seenKeys.add(k));
   (cloudFeed.usedSeedKeys || []).forEach(k => state.usedSeedKeys.add(k));
   saveFeedMemoryToLocal();
 
-  // מיזוג התראות שכבר נשלחו
   let localNotif = {};
   try { localNotif = JSON.parse(localStorage.getItem(STORAGE_KEYS.NOTIFIED_EPS) || "{}"); } catch { localNotif = {}; }
   const mergedNotif = { ...(cloudData.notifiedEps || {}), ...localNotif };
   localStorage.setItem(STORAGE_KEYS.NOTIFIED_EPS, JSON.stringify(mergedNotif));
 
-  // כתיבת המצב הממוזג לענן כדי שכל המכשירים יהיו זהים
-  await saveUserProfileToCloud(true);
+  if (needPushBack || !snap.exists()) {
+    saveUserProfileToCloud(false);
+  }
 
-  // החלת ההגדרות שהגיעו מהענן מיד על המסך והפיד
   populateSettingsInputs();
+  updateAdShieldUI();
+  syncAdBlockStateToSW();
   if (state.settings.lang !== prevLang) applyLanguage();
   document.getElementById("apiNoticeBanner").classList.toggle("hidden", Boolean(state.settings.tmdbKey.trim()));
 
@@ -842,11 +981,67 @@ async function syncUserProfileWithCloud(uid) {
   }
 }
 
+function applyCloudMediaSnapshot(docsArray, isFullInitial = false) {
+  let changed = false;
+  const cloudKeys = new Set();
+
+  docsArray.forEach(({ key, data, removed }) => {
+    if (removed) {
+      const pendingUpsertTs = state.syncQueue.upserts[key];
+      if (!pendingUpsertTs && state.library[key]) {
+        delete state.library[key];
+        changed = true;
+      }
+      return;
+    }
+
+    cloudKeys.add(key);
+    const cloudTs = data.updatedAt || "";
+    const pendingDeleteTs = state.syncQueue.deletes[key];
+    if (pendingDeleteTs && pendingDeleteTs >= cloudTs) return;
+
+    const localItem = state.library[key];
+    const pendingUpsertTs = state.syncQueue.upserts[key];
+    if (localItem && pendingUpsertTs && (localItem.updatedAt || "") > cloudTs) {
+      return; // שומר את העריכה המקומית החדשה יותר עד שתסתנכרן לענן
+    }
+
+    if (!localItem || (localItem.updatedAt || "") !== cloudTs || localItem.category !== data.category) {
+      state.library[key] = data;
+      state.seenKeys.add(key);
+      changed = true;
+    }
+  });
+
+  // בסנכרון הראשוני: כל פריט שנוצר במצב מקומי ועדיין לא קיים בענן נכנס מיד לתור ההעלאה!
+  if (isFullInitial && !state.cloudInitialLoaded) {
+    state.cloudInitialLoaded = true;
+    let queuedLocalOnly = 0;
+    Object.entries(state.library).forEach(([k, item]) => {
+      if (!cloudKeys.has(k) && !state.syncQueue.deletes[k]) {
+        state.syncQueue.upserts[k] = item.updatedAt || new Date().toISOString();
+        queuedLocalOnly++;
+      }
+    });
+    if (queuedLocalOnly > 0) {
+      saveSyncQueue();
+      if (state.user && state.isApproved) flushPendingSync(state.user.uid);
+    }
+  }
+
+  if (changed) {
+    saveLocalLibrary();
+    saveFeedMemoryToLocal();
+    scheduleUiRefresh();
+    checkNewEpisodeNotifications(false);
+  }
+  updateSyncBadge();
+}
+
 function startRealtimeSync(uid) {
   if (state.unsubSnapshot) state.unsubSnapshot();
   if (state.unsubUserDoc) state.unsubUserDoc();
 
-  // סנכרון חי להגדרות, מפתחות API וזיכרון פיד מכל מכשיר אחר
   const userRef = doc(state.db, "users", uid);
   state.unsubUserDoc = onSnapshot(userRef, (snap) => {
     if (!snap.exists() || snap.metadata.hasPendingWrites) return;
@@ -863,6 +1058,8 @@ function startRealtimeSync(uid) {
       };
       saveSettingsToLocal();
       populateSettingsInputs();
+      updateAdShieldUI();
+      syncAdBlockStateToSW();
       if (state.settings.lang !== prevLang) applyLanguage();
       document.getElementById("apiNoticeBanner").classList.toggle("hidden", Boolean(state.settings.tmdbKey.trim()));
       if (state.settings.tmdbKey.trim() !== prevTmdb.trim()) {
@@ -889,29 +1086,22 @@ function startRealtimeSync(uid) {
     console.error("User profile snapshot error:", err);
   });
 
-  // סנכרון חי לספריית הסרטים והסדרות
+  // סנכרון חי מהיר לספריית הסרטים והסדרות
   const colRef = collection(state.db, "users", uid, "media");
   state.unsubSnapshot = onSnapshot(colRef, (snapshot) => {
-    let changed = false;
-    snapshot.docChanges().forEach(change => {
-      const data = change.doc.data();
-      const key = change.doc.id;
-      if (change.type === "removed") {
-        if (state.library[key]) { delete state.library[key]; changed = true; }
-      } else {
-        state.library[key] = data;
-        state.seenKeys.add(key);
-        changed = true;
-      }
-    });
-    if (changed) {
-      saveLocalLibrary();
-      saveFeedMemoryToLocal();
-      renderLibrary();
-      renderStats();
-      checkNewEpisodeNotifications(false);
+    const isInitialFromServer = !state.cloudInitialLoaded && !snapshot.metadata.fromCache;
+    if (isInitialFromServer) {
+      const fullDocs = snapshot.docs.map(d => ({ key: d.id, data: d.data(), removed: false }));
+      applyCloudMediaSnapshot(fullDocs, true);
+    } else {
+      const changes = snapshot.docChanges().map(ch => ({
+        key: ch.doc.id,
+        data: ch.doc.data(),
+        removed: ch.type === "removed"
+      }));
+      if (changes.length > 0) applyCloudMediaSnapshot(changes, false);
+      else updateSyncBadge();
     }
-    updateSyncBadge("synced");
   }, (err) => {
     console.error("Snapshot error:", err);
     updateSyncBadge("error");
@@ -930,53 +1120,112 @@ async function saveItemToCloud(entry) {
 
   state.library[key] = cleanEntry;
   state.seenKeys.add(key);
+  delete state.syncQueue.deletes[key];
+  state.syncQueue.upserts[key] = cleanEntry.updatedAt;
   saveLocalLibrary();
+  saveSyncQueue();
   saveFeedMemory();
+  scheduleUiRefresh();
+  updateSyncBadge();
 
-  if (state.user && state.isApproved && state.db) {
+  if (state.user && state.isApproved && state.db && navigator.onLine) {
     try {
       const ref = doc(state.db, "users", state.user.uid, "media", key);
       await setDoc(ref, cleanEntry, { merge: true });
-      updateSyncBadge("synced");
+      if (state.syncQueue.upserts[key] === cleanEntry.updatedAt) {
+        delete state.syncQueue.upserts[key];
+        saveSyncQueue();
+      }
+      updateSyncBadge();
     } catch (err) {
-      console.error("Cloud write failed:", err);
+      console.error("Cloud write queued for retry:", err);
       updateSyncBadge("error");
-      showToast(`שגיאה בשמירת הפריט לענן: ${err.code || err.message}`, "error");
     }
   }
 }
 
 async function deleteItemFromCloud(key) {
   delete state.library[key];
+  delete state.syncQueue.upserts[key];
+  state.syncQueue.deletes[key] = new Date().toISOString();
   saveLocalLibrary();
+  saveSyncQueue();
+  scheduleUiRefresh();
+  updateSyncBadge();
 
-  if (state.user && state.isApproved && state.db) {
+  if (state.user && state.isApproved && state.db && navigator.onLine) {
     try {
       await deleteDoc(doc(state.db, "users", state.user.uid, "media", key));
+      delete state.syncQueue.deletes[key];
+      saveSyncQueue();
+      updateSyncBadge();
     } catch (err) {
-      console.error("Cloud delete failed:", err);
-      showToast(`שגיאה במחיקה מהענן: ${err.code || err.message}`, "error");
+      console.error("Cloud delete queued for retry:", err);
+      updateSyncBadge("error");
     }
   }
 }
 
-async function pushLocalItemsToCloud(uid) {
-  const entries = Object.values(state.library);
-  const chunkSize = 8;
-  for (let i = 0; i < entries.length; i += chunkSize) {
-    await Promise.all(entries.slice(i, i + chunkSize).map(async (entry) => {
-      try {
-        const clean = sanitizeForFirestore({
-          ...entry,
-          createdAt: entry.createdAt || new Date().toISOString(),
-          updatedAt: entry.updatedAt || new Date().toISOString()
-        });
-        await setDoc(doc(state.db, "users", uid, "media", clean.key), clean, { merge: true });
-      } catch (e) {
-        console.warn("Merge item skipped:", entry.key, e);
-      }
-    }));
+async function flushPendingSync(uid, showSuccessToast = false) {
+  if (!uid || !state.db || !navigator.onLine || state.isFlushingSync) return 0;
+  const upsertKeys = Object.keys(state.syncQueue.upserts || {});
+  const deleteKeys = Object.keys(state.syncQueue.deletes || {});
+  const total = upsertKeys.length + deleteKeys.length;
+  if (total === 0) return 0;
+
+  state.isFlushingSync = true;
+  updateSyncBadge("synced");
+  let syncedCount = 0;
+
+  try {
+    const chunkSize = 8;
+    for (let i = 0; i < deleteKeys.length; i += chunkSize) {
+      await Promise.all(deleteKeys.slice(i, i + chunkSize).map(async (k) => {
+        try {
+          await deleteDoc(doc(state.db, "users", uid, "media", k));
+          delete state.syncQueue.deletes[k];
+          syncedCount++;
+        } catch (e) { console.warn("Retry delete skipped:", k, e); }
+      }));
+    }
+
+    for (let i = 0; i < upsertKeys.length; i += chunkSize) {
+      await Promise.all(upsertKeys.slice(i, i + chunkSize).map(async (k) => {
+        const entry = state.library[k];
+        if (!entry) { delete state.syncQueue.upserts[k]; return; }
+        try {
+          const clean = sanitizeForFirestore({
+            ...entry,
+            createdAt: entry.createdAt || new Date().toISOString(),
+            updatedAt: entry.updatedAt || new Date().toISOString()
+          });
+          await setDoc(doc(state.db, "users", uid, "media", k), clean, { merge: true });
+          delete state.syncQueue.upserts[k];
+          syncedCount++;
+        } catch (e) { console.warn("Retry upsert skipped:", k, e); }
+      }));
+    }
+
+    saveSyncQueue();
+    await saveUserProfileToCloud(false);
+    if (syncedCount > 0 && showSuccessToast) {
+      showToast(`☁️ סונכרנו ${syncedCount} שינויים מקומיים לענן בהצלחה!`, "success");
+    }
+  } finally {
+    state.isFlushingSync = false;
+    updateSyncBadge();
   }
+  return syncedCount;
+}
+
+async function pushLocalItemsToCloud(uid) {
+  Object.entries(state.library).forEach(([k, item]) => {
+    if (!state.syncQueue.deletes[k]) {
+      state.syncQueue.upserts[k] = item.updatedAt || new Date().toISOString();
+    }
+  });
+  saveSyncQueue();
+  return flushPendingSync(uid, false);
 }
 async function signInWithGoogle() {
   if (!getActiveFirebaseConfig()) {
@@ -1025,7 +1274,10 @@ async function signInWithGoogle() {
 async function signOutAndClean() {
   if (!state.auth) return;
   try {
-    if (state.isApproved) await saveUserProfileToCloud(false);
+    if (state.isApproved && state.user) {
+      await flushPendingSync(state.user.uid, false);
+      await saveUserProfileToCloud(false);
+    }
     if (state.unsubSnapshot) { state.unsubSnapshot(); state.unsubSnapshot = null; }
     if (state.unsubUserDoc) { state.unsubUserDoc(); state.unsubUserDoc = null; }
     await signOut(state.auth);
@@ -1034,6 +1286,7 @@ async function signOutAndClean() {
       localStorage.removeItem(STORAGE_KEYS.FEED_MEMORY);
       localStorage.removeItem(STORAGE_KEYS.NOTIFIED_EPS);
       localStorage.removeItem(STORAGE_KEYS.SETTINGS);
+      localStorage.removeItem(STORAGE_KEYS.SYNC_QUEUE);
     }
     if (state.db) {
       await terminate(state.db);
@@ -2118,8 +2371,9 @@ function renderDetailModal(item) {
   const isOngoing = isTv && ["Returning Series", "In Production", "Planned"].includes(item.status);
   const currentCat = state.library[item.key]?.category || item.category || "";
 
+  const ytOrigin = state.settings.adBlockEnabled !== false ? "https://www.youtube-nocookie.com" : "https://www.youtube.com";
   const trailerHtml = item.trailer_key
-    ? `<iframe src="https://www.youtube.com/embed/${escapeHtml(item.trailer_key)}?autoplay=1&rel=0&modestbranding=1" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>`
+    ? `<iframe src="${ytOrigin}/embed/${escapeHtml(item.trailer_key)}?autoplay=1&rel=0&modestbranding=1&iv_load_policy=3" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>`
     : `<div class="trailer-fallback" style="background-image:linear-gradient(to top,#090d16,transparent),url('${posterUrl(item.backdrop_path || item.poster_path, "w780")}')">
          <span class="badge">🎬 אין טריילר רשמי זמין</span>
        </div>`;
@@ -2304,6 +2558,7 @@ function renderDetailModal(item) {
     let urlVal = document.getElementById("inputNewLinkUrl").value.trim();
     if (!urlVal) return showToast("יש להזין קישור תקין", "error");
     if (!/^https?:\/\//i.test(urlVal)) urlVal = "https://" + urlVal;
+    urlVal = cleanTrackingUrl(urlVal);
     item.links = item.links || [];
     item.links.push({ title: titleVal || urlVal, url: urlVal });
     if (!item.category) item.category = "like";
@@ -3351,6 +3606,7 @@ function populateSettingsInputs() {
   document.getElementById("inputFirebaseJson").value = state.settings.firebaseConfig
     ? JSON.stringify(state.settings.firebaseConfig, null, 2)
     : "";
+  updateAdShieldUI();
   updateNotifStatusUI();
 }
 
@@ -3692,18 +3948,43 @@ function bindEvents() {
     document.getElementById("authGate").classList.add("hidden");
   });
   document.getElementById("btnGoogleSignOut").addEventListener("click", signOutAndClean);
- document.getElementById("btnForceCloudSync").addEventListener("click", async () => {
+ document.getElementById("settingAdBlock")?.addEventListener("change", async (e) => {
+    state.settings.adBlockEnabled = e.target.checked;
+    state.settings.updatedAt = new Date().toISOString();
+    saveSettingsToLocal();
+    updateAdShieldUI();
+    syncAdBlockStateToSW();
+    await saveUserProfileToCloud(false);
+    showToast(e.target.checked ? "🛡️ חוסם הפרסומות והפרטיות הופעל!" : "חוסם הפרסומות כובה", "info");
+  });
+
+  document.getElementById("btnForceCloudSync").addEventListener("click", async () => {
     if (!state.user || !state.isApproved) return;
     setBtnBusy("btnForceCloudSync", true, "מסנכרן...");
     setGlobalBusy(true);
     try {
+      await flushPendingSync(state.user.uid, false);
       const ok = await saveUserProfileToCloud(true);
-      await pushLocalItemsToCloud(state.user.uid);
-      if (ok) showToast("כל הנתונים, המפתחות וההגדרות סונכרנו לענן! ☁️", "success");
+      const snap = await getDocs(collection(state.db, "users", state.user.uid, "media"));
+      applyCloudMediaSnapshot(snap.docs.map(d => ({ key: d.id, data: d.data(), removed: false })), true);
+      if (ok) showToast("כל הרשימות, הסטטיסטיקות והמפתחות סונכרנו מול הענן! ☁️", "success");
     } finally {
       setBtnBusy("btnForceCloudSync", false);
       setGlobalBusy(false);
     }
+  });
+
+  // סנכרון אוטומטי ברגע שהאינטרנט חוזר אחרי עבודה במצב אופליין
+  window.addEventListener("online", async () => {
+    updateSyncBadge();
+    if (state.user && state.isApproved) {
+      await flushPendingSync(state.user.uid, true);
+      await saveUserProfileToCloud(false);
+    }
+  });
+  window.addEventListener("offline", () => {
+    updateSyncBadge();
+    showToast("עברת למצב אופליין — כל הפעולות נשמרות מקומית ויסתנכרנו אוטומטית בחזרת הרשת", "info");
   });
 
   // גיבוי JSON
@@ -3732,6 +4013,7 @@ function bindEvents() {
 (function boot() {
   document.body.classList.add("is-discover-view");
   registerServiceWorker();
+  initAdShield();
   applyLanguage();
   bindEvents();
   populateSettingsInputs();
