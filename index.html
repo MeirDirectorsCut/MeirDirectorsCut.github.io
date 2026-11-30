@@ -321,17 +321,37 @@
           <p class="muted-text">• <strong>TVMaze API</strong> — תאריך ושעת שידור מדויקים לפרק הבא בסדרות רצות.<br>• <strong>Jikan / MyAnimeList API</strong> — דירוג MAL אמיתי אוטומטי לכל תוכן אנימה.<br>• <strong>ציון הבמאי המשוקלל</strong> — שקלול אוטומטי של כל אתרי הדירוג הפעילים.</p>
         </div>
 
-        <!-- חוסם פרסומות וטרקרים מובנה -->
-        <div class="glass panel-box">
+        <!-- חוסם פרסומות וטרקרים מובנה (מנוע בסגנון uBlock Origin + קישור לתוסף הרשמי) -->
+        <div class="glass panel-box full-span">
           <div class="label-with-link">
-            <h3>🛡️ חוסם פרסומות וטרקרים מובנה</h3>
+            <h3>🛡️ חוסם פרסומות מובנה (Ad-Shield + מנוע uBlock Origin)</h3>
             <span id="adShieldCounterBadge" class="badge badge-ongoing">🛡️ פעיל • 0 נחסמו</span>
           </div>
-          <p class="muted-text">חוסם בקשות לשרתי פרסומות ומעקב ברמת הרשת, מנקה פרמטרי מעקב (`utm`, `fbclid`, `gclid`) מקישורים, ומנגן טריילרים דרך שרת YouTube נקי ממעקב.</p>
-          <label class="toggle-row">
-            <input id="settingAdBlock" type="checkbox" checked />
-            <span>הפעל חוסם פרסומות והגנת פרטיות (Ad-Shield)</span>
-          </label>
+          <p class="muted-text">חוסם אוטומטית מעל 80 רשתות פרסום, טרקרים ופופ-אנדרס לפי רשימות EasyList / EasyPrivacy / Peter Lowe, מנקה קישורים ממעקב ומנגן טריילרים דרך YouTube No-Cookie. תומך גם בחוקי <strong>uBlock Origin</strong> אישיים (<code>||domain.com^</code>).</p>
+
+          <div class="ubo-toggles-grid">
+            <label class="toggle-row">
+              <input id="settingAdBlock" type="checkbox" checked />
+              <span>הפעל מנוע חסימה ראשי (EasyList + EasyPrivacy)</span>
+            </label>
+            <label class="toggle-row">
+              <input id="settingUboStrict" type="checkbox" checked />
+              <span>מצב uBO מחמיר (חסימה קוסמטית, הגנת פופ-אפ וניקוי URL מורחב)</span>
+            </label>
+          </div>
+
+          <div class="form-group">
+            <label for="inputCustomAdFilters">📝 חוקים אישיים בתחביר uBlock Origin (My Filters — שורה לכל חוק, מסתנכרן לענן)</label>
+            <textarea id="inputCustomAdFilters" rows="3" class="input-glass code-input" placeholder="! דוגמה לחוקי uBlock Origin:&#10;||ads.example.com^&#10;@@||allowed-site.com^"></textarea>
+          </div>
+
+          <div class="btn-row">
+            <button id="btnSaveAdFilters" type="button" class="btn btn-sm btn-primary">💾 שמור חוקי חסימה</button>
+            <button id="btnResetAdStats" type="button" class="btn btn-sm btn-glass">🔄 אפס מונה</button>
+            <a href="https://addons.mozilla.org/firefox/addon/ublock-origin/" target="_blank" rel="noopener noreferrer" class="api-direct-link">🦊 התקן uBlock Origin ל-Firefox (מחשב/אנדרואיד) ↗</a>
+            <a href="https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafbddmgiahcphecmpfh" target="_blank" rel="noopener noreferrer" class="api-direct-link">🌐 התקן uBlock Origin Lite ל-Chrome ↗</a>
+          </div>
+          <p class="auth-hint">💡 לחסימת פרסומות וידאו גם בתוך נגן YouTube עצמו ובאתרי צפייה חיצוניים שנפתחים מהקישורים, מומלץ להתקין בנוסף את התוסף הרשמי של uBlock Origin בדפדפן.</p>
         </div>
 
         <!-- מפתחות API -->
