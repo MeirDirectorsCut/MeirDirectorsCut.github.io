@@ -1051,6 +1051,10 @@ async function pullAllMediaFromServer(uid, forceRender = true) {
     return fullDocs.length;
   } catch (err) {
     console.error("Direct server pull failed:", err);
+    updateSyncBadge("error");
+    if (err?.code === "permission-denied") {
+      showToast("🚫 חסומה גישה ל-Firestore: פרסם את firestore.rules המעודכן וודא שהמייל שלך מאושר", "error");
+    }
     if (forceRender) { renderLibrary(); renderStats(); }
     return 0;
   }
@@ -5484,38 +5488,61 @@ function bindEvents() {
     e.target.value = "";
   });
 
-  // התקנת Web App (PWA) + באנר קופץ שנעלם הצידה אוטומטית
-  const triggerPwaInstall = async () => {
-    if (state.deferredInstallPrompt) {
-      state.deferredInstallPrompt.prompt();
-      const choice = await state.deferredInstallPrompt.userChoice;
-      state.deferredInstallPrompt = null;
-      document.getElementById("btnInstallPwa")?.classList.add("hidden");
-      dismissPwaInstallBanner();
-      if (choice?.outcome === "accepted") {
-        showToast("🎉 האפליקציה מותקנת כעת במכשיר שלך!", "success");
-      }
-      return;
+  // התקנת Web App (PWA) ישירה בכרום — לוכד גם אירוע שירה לפני טעינת המודול
+  const adoptDeferredPrompt = () => {
+    if (window.__deferredPwaPrompt) {
+      state.deferredInstallPrompt = window.__deferredPwaPrompt;
+      document.getElementById("btnInstallPwa")?.classList.remove("hidden");
+      showPwaInstallBanner(true);
     }
-    const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
-    dismissPwaInstallBanner();
-    showToast(
-      isIos
-        ? "להתקנה באייפון: לחץ על כפתור השיתוף ⬆️ למטה ובחר 'הוסף למסך הבית'"
-        : "להתקנה כאפליקציה: לחץ על תפריט הדפדפן (⋮) ובחר 'התקן אפליקציה' / 'הוסף למסך הבית'",
-      "info"
-    );
   };
 
+  const triggerPwaInstall = async () => {
+    const promptEv = state.deferredInstallPrompt || window.__deferredPwaPrompt;
+    if (promptEv) {
+      try {
+        clearTimeout(pwaBannerTimer);
+        await promptEv.prompt();
+        const choice = await promptEv.userChoice;
+        state.deferredInstallPrompt = null;
+        window.__deferredPwaPrompt = null;
+        if (choice?.outcome === "accepted") {
+          document.getElementById("btnInstallPwa")?.classList.add("hidden");
+          dismissPwaInstallBanner();
+          showToast("🎉 האפליקציה מותקנת כעת במכשיר שלך!", "success");
+        } else {
+          dismissPwaInstallBanner();
+        }
+        return;
+      } catch (err) {
+        console.warn("PWA native prompt error:", err);
+      }
+    }
+
+    // Fallback ברור אם הדפדפן לא תומך בהתקנה ישירה או טרם הועלה icon.png
+    const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
+    const bannerSpan = document.querySelector("#pwaInstallBanner .pwa-banner-text span");
+    const helpMsg = isIos
+      ? "להתקנה באייפון: לחץ על כפתור השיתוף ⬆️ למטה ובחר 'הוסף למסך הבית'."
+      : "להתקנה ידנית: לחץ על תפריט הדפדפן (⋮) ← 'התקן אפליקציה' / 'הוסף למסך הבית'. (בכרום ודא ש-icon.png הועלה לגיטהאב)";
+    if (bannerSpan) {
+      bannerSpan.textContent = helpMsg;
+      startPwaBannerCountdown(9000);
+    }
+    showToast(helpMsg, "info");
+  };
+
+  adoptDeferredPrompt();
+  window.addEventListener("mdc-pwa-ready", adoptDeferredPrompt);
   window.addEventListener("beforeinstallprompt", (e) => {
     e.preventDefault();
-    state.deferredInstallPrompt = e;
-    document.getElementById("btnInstallPwa")?.classList.remove("hidden");
-    showPwaInstallBanner();
+    window.__deferredPwaPrompt = e;
+    adoptDeferredPrompt();
   });
 
   window.addEventListener("appinstalled", () => {
     state.deferredInstallPrompt = null;
+    window.__deferredPwaPrompt = null;
     document.getElementById("btnInstallPwa")?.classList.add("hidden");
     dismissPwaInstallBanner();
   });
@@ -5524,8 +5551,6 @@ function bindEvents() {
   document.getElementById("btnBannerInstallPwa")?.addEventListener("click", triggerPwaInstall);
   document.getElementById("btnDismissPwaBanner")?.addEventListener("click", dismissPwaInstallBanner);
   document.getElementById("btnBannerLaterPwa")?.addEventListener("click", dismissPwaInstallBanner);
-}
-
 // 📲 באנר התקנת Web App עם ספירה לאחור והיעלמות חלקה הצידה
 let pwaBannerTimer = null;
 let pwaBannerRemaining = 9000;
@@ -5563,8 +5588,9 @@ function startPwaBannerCountdown(ms) {
   pwaBannerTimer = setTimeout(dismissPwaInstallBanner, ms);
 }
 
-function showPwaInstallBanner() {
-  if (isRunningAsInstalledPwa() || sessionStorage.getItem("mdc_pwa_banner_seen")) return;
+function showPwaInstallBanner(forceWhenNativeReady = false) {
+  if (isRunningAsInstalledPwa()) return;
+  if (!forceWhenNativeReady && sessionStorage.getItem("mdc_pwa_banner_seen")) return;
   const banner = document.getElementById("pwaInstallBanner");
   if (!banner || !banner.classList.contains("hidden")) return;
 
