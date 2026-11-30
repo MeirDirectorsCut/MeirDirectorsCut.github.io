@@ -405,6 +405,7 @@ const state = {
   profileSyncTimer: null,
   syncQueue: loadSyncQueue(),
   cloudInitialLoaded: false,
+  isCloudSyncingMedia: false,
   isFlushingSync: false,
   uiRefreshScheduled: false,
   adBlockedCount: Number(localStorage.getItem(STORAGE_KEYS.AD_STATS) || 0),
