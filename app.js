@@ -437,11 +437,13 @@ function loadSettings() {
       omdbKey: raw.omdbKey || "",
       geminiKey: raw.geminiKey || "",
       adBlockEnabled: raw.adBlockEnabled !== false,
+      uboStrictMode: raw.uboStrictMode !== false,
+      customAdFilters: raw.customAdFilters || "",
       firebaseConfig: raw.firebaseConfig || null,
       updatedAt: raw.updatedAt || ""
     };
   } catch {
-    return { lang: "he", region: "IL", tmdbKey: "", mdblistKey: "", omdbKey: "", geminiKey: "", adBlockEnabled: true, firebaseConfig: null, updatedAt: "" };
+    return { lang: "he", region: "IL", tmdbKey: "", mdblistKey: "", omdbKey: "", geminiKey: "", adBlockEnabled: true, uboStrictMode: true, customAdFilters: "", firebaseConfig: null, updatedAt: "" };
   }
 }
 
@@ -475,19 +477,23 @@ function scheduleUiRefresh() {
   });
 }
 
-// 🛡️ חוסם פרסומות וטרקרים מובנה (Ad-Shield)
+// 🛡️ חוסם פרסומות וטרקרים מובנה (Ad-Shield + מנוע פילטרים בסגנון uBlock Origin)
 const AD_TRACKING_PARAMS = [
-  "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
-  "fbclid", "gclid", "dclid", "msclkid", "yclid", "mc_cid", "mc_eid", "igshid"
+  "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "utm_id", "utm_name",
+  "fbclid", "gclid", "dclid", "gbraid", "wbraid", "msclkid", "yclid", "ttclid", "twclid",
+  "mc_cid", "mc_eid", "igshid", "igsh", "si", "spm", "aff_id", "aff_platform", "ref_src",
+  "ref_url", "_hsenc", "_hsmi", "mkt_tok", "vero_id", "oly_anon_id", "oly_enc_id"
 ];
-const AD_DOM_PATTERN = /doubleclick|googlesyndication|googleadservices|taboola|outbrain|popads|adnxs|criteo|mgid|propellerads|exoclick/i;
+const AD_DOM_PATTERN = /doubleclick|googlesyndication|googleadservices|taboola|outbrain|popads|popcash|adnxs|criteo|mgid|propellerads|exoclick|adsterra|monetag|clickadu|revcontent|hilltopads|highperformanceformat|pubmatic|rubiconproject|openx\.net/i;
 
 function cleanTrackingUrl(rawUrl) {
   if (!state.settings.adBlockEnabled) return rawUrl;
   try {
     const u = new URL(rawUrl);
     let stripped = false;
-    AD_TRACKING_PARAMS.forEach(p => {
+    const strict = state.settings.uboStrictMode !== false;
+    const list = strict ? AD_TRACKING_PARAMS : AD_TRACKING_PARAMS.slice(0, 14);
+    list.forEach(p => {
       if (u.searchParams.has(p)) { u.searchParams.delete(p); stripped = true; }
     });
     if (stripped) recordAdBlocked(1);
@@ -505,22 +511,34 @@ function recordAdBlocked(delta = 1) {
 
 function updateAdShieldUI() {
   const enabled = state.settings.adBlockEnabled !== false;
+  const strict = state.settings.uboStrictMode !== false;
   document.documentElement.classList.toggle("adblock-active", enabled);
+  document.documentElement.classList.toggle("ubo-strict", enabled && strict);
   const badge = document.getElementById("adShieldCounterBadge");
   if (badge) {
     badge.className = `badge ${enabled ? "badge-ongoing" : "badge-ended"}`;
-    badge.textContent = enabled ? `🛡️ פעיל • ${state.adBlockedCount} נחסמו` : "⚪ כבוי";
+    badge.textContent = enabled
+      ? `🛡️ uBO ${strict ? "מחמיר" : "פעיל"} • ${state.adBlockedCount} נחסמו`
+      : "⚪ כבוי";
   }
   const cb = document.getElementById("settingAdBlock");
   if (cb) cb.checked = enabled;
+  const strictCb = document.getElementById("settingUboStrict");
+  if (strictCb) strictCb.checked = strict;
+  const filtersEl = document.getElementById("inputCustomAdFilters");
+  if (filtersEl && document.activeElement !== filtersEl) {
+    filtersEl.value = state.settings.customAdFilters || "";
+  }
 }
 
 function syncAdBlockStateToSW() {
   const enabled = state.settings.adBlockEnabled !== false;
+  const strict = state.settings.uboStrictMode !== false;
+  const customFilters = state.settings.customAdFilters || "";
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.ready.then(reg => {
       const target = navigator.serviceWorker.controller || reg.active;
-      target?.postMessage({ type: "SET_ADBLOCK", enabled });
+      target?.postMessage({ type: "SET_ADBLOCK", enabled, strict, customFilters });
     }).catch(() => {});
   }
 }
@@ -553,6 +571,16 @@ function initAdShield() {
       }
     });
     obs.observe(document.body, { childList: true, subtree: true });
+
+    // הגנת Popunder בסגנון uBO — חוסמת פתיחת חלונות פרסום לא רצויים
+    const origOpen = window.open.bind(window);
+    window.open = function (url, target, features) {
+      if (state.settings.adBlockEnabled && state.settings.uboStrictMode && typeof url === "string" && AD_DOM_PATTERN.test(url)) {
+        recordAdBlocked(1);
+        return null;
+      }
+      return origOpen(url, target, features);
+    };
   }
 }
 
@@ -934,6 +962,8 @@ function buildUserProfilePayload() {
       omdbKey: state.settings.omdbKey || "",
       geminiKey: state.settings.geminiKey || "",
       adBlockEnabled: state.settings.adBlockEnabled !== false,
+      uboStrictMode: state.settings.uboStrictMode !== false,
+      customAdFilters: state.settings.customAdFilters || "",
       firebaseConfig: state.settings.firebaseConfig || null,
       updatedAt: state.settings.updatedAt || new Date().toISOString()
     },
@@ -998,6 +1028,8 @@ async function syncUserProfileWithCloud(uid) {
       omdbKey: cloudSettings.omdbKey !== undefined ? cloudSettings.omdbKey : (state.settings.omdbKey || ""),
       geminiKey: cloudSettings.geminiKey !== undefined ? cloudSettings.geminiKey : (state.settings.geminiKey || ""),
       adBlockEnabled: cloudSettings.adBlockEnabled !== undefined ? cloudSettings.adBlockEnabled : (state.settings.adBlockEnabled !== false),
+      uboStrictMode: cloudSettings.uboStrictMode !== undefined ? cloudSettings.uboStrictMode : (state.settings.uboStrictMode !== false),
+      customAdFilters: cloudSettings.customAdFilters !== undefined ? cloudSettings.customAdFilters : (state.settings.customAdFilters || ""),
       firebaseConfig: state.settings.firebaseConfig || cloudSettings.firebaseConfig || null,
       updatedAt: cloudTs
     };
@@ -5543,7 +5575,33 @@ function bindEvents() {
     updateAdShieldUI();
     syncAdBlockStateToSW();
     await saveUserProfileToCloud(false);
-    showToast(e.target.checked ? "🛡️ חוסם הפרסומות והפרטיות הופעל!" : "חוסם הפרסומות כובה", "info");
+    showToast(e.target.checked ? "🛡️ חוסם הפרסומות בסגנון uBO הופעל!" : "חוסם הפרסומות כובה", "info");
+  });
+
+  document.getElementById("settingUboStrict")?.addEventListener("change", async (e) => {
+    state.settings.uboStrictMode = e.target.checked;
+    state.settings.updatedAt = new Date().toISOString();
+    saveSettingsToLocal();
+    updateAdShieldUI();
+    syncAdBlockStateToSW();
+    await saveUserProfileToCloud(false);
+    showToast(e.target.checked ? "🛡️ מצב uBO מחמיר הופעל!" : "מצב uBO מחמיר כובה", "info");
+  });
+
+  document.getElementById("btnSaveAdFilters")?.addEventListener("click", async () => {
+    state.settings.customAdFilters = (document.getElementById("inputCustomAdFilters")?.value || "").trim();
+    state.settings.updatedAt = new Date().toISOString();
+    saveSettingsToLocal();
+    syncAdBlockStateToSW();
+    const synced = await saveUserProfileToCloud(false);
+    showToast(synced ? "🛡️ חוקי ה-uBO האישיים נשמרו וסונכרנו לענן!" : "🛡️ חוקי ה-uBO האישיים נשמרו!", "success");
+  });
+
+  document.getElementById("btnResetAdStats")?.addEventListener("click", () => {
+    state.adBlockedCount = 0;
+    localStorage.setItem(STORAGE_KEYS.AD_STATS, "0");
+    updateAdShieldUI();
+    showToast("מונה החסימות אופס", "info");
   });
 
   document.getElementById("btnForceCloudSync").addEventListener("click", async () => {
