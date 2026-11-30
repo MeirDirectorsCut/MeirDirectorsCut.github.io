@@ -27,12 +27,13 @@ service cloud.firestore {
 
     function isApprovedUser() {
       let email = userEmail();
-      let accessDoc = get(/databases/$(database)/documents/allowedUsers/$(email));
-      return email != "" && accessDoc != null && accessDoc.data.status == "approved";
+      return email != ""
+        && exists(/databases/$(database)/documents/allowedUsers/$(email))
+        && get(/databases/$(database)/documents/allowedUsers/$(email)).data.status == "approved";
     }
 
     function isOwner(userId) {
-      return isLoggedIn() && request.auth.uid == userId && isApprovedUser();
+      return isLoggedIn() && request.auth.uid == userId && (isAdmin() || isApprovedUser());
     }
 
     // =======================================================
@@ -41,7 +42,7 @@ service cloud.firestore {
 
     function isMediaPayloadSafe() {
       let data = request.resource.data;
-      return data.keys().size() <= 45 &&
+      return data.keys().size() <= 65 &&
              ("id" in data) &&
              ("media_type" in data) && data.media_type in ["movie", "tv"] &&
              (!("category" in data) || data.category == null || data.category in ["like", "watched", "nope", "hide"]) &&
@@ -53,8 +54,7 @@ service cloud.firestore {
     function isNotChangingImmutableFields() {
       let data = request.resource.data;
       let oldData = resource.data;
-      return (!("id" in oldData) || oldData.id == null || !("id" in data) || string(data.id) == string(oldData.id)) &&
-             (!("createdAt" in oldData) || oldData.createdAt == null || oldData.createdAt == "" || !("createdAt" in data) || data.createdAt == oldData.createdAt);
+      return (!("id" in oldData) || oldData.id == null || !("id" in data) || string(data.id) == string(oldData.id));
     }
 
     function isAccessDocSafe(emailId) {
@@ -64,7 +64,26 @@ service cloud.firestore {
              (!("email" in data) || data.email == emailId) &&
              (!("displayName" in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 300)) &&
              (!("photoURL" in data) || data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 1500)) &&
+             (!("reviewedBy" in data) || data.reviewedBy == null || (data.reviewedBy is string && data.reviewedBy.size() <= 300)) &&
              (!("status" in data) || data.status in ["pending", "approved", "rejected"]);
+    }
+
+    function isPublicEntrySafe() {
+      let data = request.resource.data;
+      return data.keys().size() <= 14 &&
+             ("type" in data) && data.type in ["note", "link"] &&
+             ("authorUid" in data) && data.authorUid is string && data.authorUid.size() > 0 &&
+             (!("authorIsAdmin" in data) || data.authorIsAdmin is bool) &&
+             (!("authorName" in data) || data.authorName == null || (data.authorName is string && data.authorName.size() <= 200)) &&
+             (!("authorPhoto" in data) || data.authorPhoto == null || (data.authorPhoto is string && data.authorPhoto.size() <= 1500)) &&
+             (!("text" in data) || data.text == null || (data.text is string && data.text.size() <= 200000)) &&
+             (!("title" in data) || data.title == null || (data.title is string && data.title.size() <= 500)) &&
+             (!("url" in data) || data.url == null || (data.url is string && data.url.size() <= 5000));
+    }
+
+    // בעל החשבון בלבד — בודק isAdmin לפני isApprovedUser כדי למנוע שגיאות גישה ולקצר קריאות
+    function isStrictlySelf(userId) {
+      return isLoggedIn() && request.auth.uid == userId && (isAdmin() || isApprovedUser());
     }
 
     // =======================================================
@@ -75,6 +94,7 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // ניהול הרשאות ואישור משתמשים (לאדמין בלבד + בקשה עצמית של משתמש חדש)
     match /allowedUsers/{emailId} {
       allow list: if isAdmin();
       allow get: if isAdmin() || (isLoggedIn() && userEmail() == emailId);
@@ -105,16 +125,38 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // המאגר הפרטי של כל משתמש
+    // המאגר הפרטי והמבודד של כל משתמש (מפתחות API, רשימות צפייה, פרקים, דירוגים) — פרטי לחשבון בלבד!
     match /users/{userId} {
-      allow read, create, update: if isAdmin() || isOwner(userId);
-      allow delete: if isAdmin();
+      allow read, create, update: if isStrictlySelf(userId);
+      allow delete: if isAdmin() && request.auth.uid == userId;
 
       match /media/{mediaKey} {
-        allow read, delete: if isAdmin() || isOwner(userId);
-        allow create: if (isAdmin() || isOwner(userId)) && isMediaPayloadSafe();
-        allow update: if (isAdmin() || isOwner(userId)) && isMediaPayloadSafe() && isNotChangingImmutableFields();
+        allow read, delete: if isStrictlySelf(userId);
+        allow create: if isStrictlySelf(userId) && isMediaPayloadSafe();
+        allow update: if isStrictlySelf(userId) && isMediaPayloadSafe() && isNotChangingImmutableFields();
       }
+    }
+
+    // הערות וקישורים כלליים — גלוי לכל המשתמשים המאושרים; תוכן של אדמין ניתן לעריכה/מחיקה אך ורק ע"י אדמין
+    match /publicMedia/{mediaKey}/items/{entryId} {
+      allow read: if isAdmin() || isApprovedUser();
+      allow create: if (isAdmin() || isApprovedUser())
+                    && isPublicEntrySafe()
+                    && request.resource.data.authorUid == request.auth.uid
+                    && (!("authorIsAdmin" in request.resource.data) || request.resource.data.authorIsAdmin == isAdmin());
+      allow update: if isAdmin() || (
+                      isApprovedUser()
+                      && resource.data.authorUid == request.auth.uid
+                      && !(("authorIsAdmin" in resource.data) && resource.data.authorIsAdmin == true)
+                      && isPublicEntrySafe()
+                      && request.resource.data.authorUid == resource.data.authorUid
+                      && (!("authorIsAdmin" in request.resource.data) || request.resource.data.authorIsAdmin == false)
+                    );
+      allow delete: if isAdmin() || (
+                      isApprovedUser()
+                      && resource.data.authorUid == request.auth.uid
+                      && !(("authorIsAdmin" in resource.data) && resource.data.authorIsAdmin == true)
+                    );
     }
   }
 }
