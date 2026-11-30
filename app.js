@@ -3169,6 +3169,29 @@ function renderDetailModal(item) {
       setGlobalBusy(false);
     }
   });
+  content.querySelectorAll(".cast-card[data-actor-name]").forEach(cardEl => {
+    const goActor = () => {
+      openPersonFilmography(
+        Number(cardEl.getAttribute("data-actor-id") || 0),
+        cardEl.getAttribute("data-actor-name") || ""
+      );
+    };
+    cardEl.addEventListener("click", goActor);
+    cardEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); goActor(); }
+    });
+  });
+
+  content.querySelectorAll(".genre-pill[data-genre-id]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      openGenreDiscovery(
+        Number(btn.getAttribute("data-genre-id")),
+        btn.getAttribute("data-genre-name") || "",
+        btn.getAttribute("data-genre-type") || "all"
+      );
+    });
+  });
+
   renderPublicContributions();
 
   document.getElementById("btnSaveModalNotes")?.addEventListener("click", async () => {
