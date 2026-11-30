@@ -37,7 +37,8 @@ const STORAGE_KEYS = {
   FEED_MEMORY: "mdc_feed_memory_v1",
   SYNC_QUEUE: "mdc_sync_queue_v1",
   AD_STATS: "mdc_ad_stats_v1",
-  LAST_TRACK_CHECK: "mdc_last_track_check_v1"
+  LAST_TRACK_CHECK: "mdc_last_track_check_v1",
+  TRANS_CACHE: "mdc_trans_cache_v1"
 };
 
 // =========================================================================
@@ -1649,10 +1650,183 @@ async function fetchTvMazeNextEpisode(imdbId, title) {
 }
 
 async function fetchJikanMalRating(queryTitle) {
-  if (!queryTitle) return "";
+  if (!queryTitle) return { score: "", url: "" };
   const data = await fetchJsonWithTimeout(`https://api.jikan.moe/v4/anime?q=${encodeURIComponent(queryTitle)}&limit=1`);
-  const score = data?.data?.[0]?.score;
-  return score ? Number(score).toFixed(1) : "";
+  const top = data?.data?.[0];
+  return {
+    score: top?.score ? Number(top.score).toFixed(1) : "",
+    url: top?.url || ""
+  };
+}
+
+// 🌐 מנוע תרגום אוטומטי חכם לתקצירים (Gemini AI + Google Translate גיבוי אוטומטי + מטמון מקומי)
+let transLocalCache = (() => {
+  try { return JSON.parse(localStorage.getItem(STORAGE_KEYS.TRANS_CACHE) || "{}"); }
+  catch { return {}; }
+})();
+
+function saveTransCache() {
+  const keys = Object.keys(transLocalCache);
+  if (keys.length > 320) {
+    keys.slice(0, keys.length - 300).forEach(k => delete transLocalCache[k]);
+  }
+  try { localStorage.setItem(STORAGE_KEYS.TRANS_CACHE, JSON.stringify(transLocalCache)); } catch {}
+}
+
+function needsTranslation(text, targetLang) {
+  const clean = (text || "").trim();
+  if (clean.length < 4) return false;
+  if (targetLang === "he") {
+    const heMatches = clean.match(/[\u0590-\u05FF]/g) || [];
+    const alphaMatches = clean.match(/[A-Za-z\u0590-\u05FF\u0400-\u04FF\u0600-\u06FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/g) || [];
+    return heMatches.length < 3 || (alphaMatches.length > 0 && (heMatches.length / alphaMatches.length) < 0.25);
+  }
+  if (targetLang === "en") {
+    return /[\u0590-\u05FF\u0400-\u04FF\u0600-\u06FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/.test(clean);
+  }
+  return false;
+}
+
+async function translateTextSmart(text, targetLang, contextTitle = "") {
+  const clean = (text || "").trim();
+  if (!clean || !needsTranslation(clean, targetLang) || !navigator.onLine) return clean;
+
+  const cacheKey = `${targetLang}:${clean.length}:${clean.slice(0, 90)}`;
+  if (transLocalCache[cacheKey]) return transLocalCache[cacheKey];
+
+  let translated = "";
+
+  // 1) תרגום קולנועי מקצועי דרך Gemini (אם הוזן מפתח)
+  const gemKey = (state.settings.geminiKey || "").trim();
+  if (gemKey) {
+    const langFull = targetLang === "he" ? "natural, professional Hebrew" : "natural, professional English";
+    const prompt = `Translate this movie/TV synopsis${contextTitle ? ` for "${contextTitle}"` : ""} into ${langFull} like an official streaming service description. Keep it fluent, accurate, and concise. Return ONLY the translated text without quotes or explanations:\n\n${clean}`;
+    const gemData = await fetchJsonWithTimeout(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=${encodeURIComponent(gemKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
+      },
+      3200
+    );
+    const out = gemData?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+    if (out && !needsTranslation(out, targetLang)) translated = out;
+  }
+
+  // 2) גיבוי חינמי מהיר ואוטומטי (Google Translate — עובד מיד ללא מפתח)
+  if (!translated) {
+    const gtx = await fetchJsonWithTimeout(
+      `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(clean.slice(0, 1800))}`,
+      {},
+      2600
+    );
+    if (Array.isArray(gtx?.[0])) {
+      const joined = gtx[0].map(seg => seg?.[0] || "").join("").trim();
+      if (joined) translated = joined;
+    }
+  }
+
+  // 3) גיבוי משני במקרה של חסימת רשת
+  if (!translated && clean.length <= 490) {
+    const mm = await fetchJsonWithTimeout(
+      `https://api.mymemory.translated.net/get?q=${encodeURIComponent(clean)}&langpair=autodetect|${encodeURIComponent(targetLang)}`,
+      {},
+      2400
+    );
+    const mmText = mm?.responseData?.translatedText?.trim();
+    if (mmText && !/MYMEMORY WARNING/i.test(mmText)) translated = mmText;
+  }
+
+  if (translated) {
+    transLocalCache[cacheKey] = translated;
+    saveTransCache();
+    return translated;
+  }
+  return clean;
+}
+
+function getBestEnglishTitle(item) {
+  if (item.en_title) return item.en_title;
+  if (item.original_title && /^[A-Za-z0-9\s:.'",\-!?&()]+$/.test(item.original_title)) return item.original_title;
+  return item.title || item.original_title || "";
+}
+
+function getRatingSourceUrl(source, item) {
+  const type = item.media_type === "tv" ? "tv" : "movie";
+  const enTitle = getBestEnglishTitle(item);
+  const q = encodeURIComponent(enTitle);
+  const qYear = encodeURIComponent(item.release_year ? `${enTitle} ${item.release_year}` : enTitle);
+
+  switch (source) {
+    case "tmdb":
+      return `https://www.themoviedb.org/${type}/${item.id}`;
+    case "imdb":
+      return item.imdb_id ? `https://www.imdb.com/title/${encodeURIComponent(item.imdb_id)}/` : `https://www.imdb.com/find/?q=${q}`;
+    case "rt":
+    case "rta":
+      return `https://www.rottentomatoes.com/search?search=${q}`;
+    case "mc":
+      return `https://www.metacritic.com/search/${q}/`;
+    case "lb":
+      return type === "movie" && item.id
+        ? `https://letterboxd.com/tmdb/${item.id}/`
+        : `https://letterboxd.com/search/${q}/`;
+    case "trakt":
+      return item.id
+        ? `https://trakt.tv/search/tmdb/${item.id}?id_type=${type === "tv" ? "show" : "movie"}`
+        : `https://trakt.tv/search?query=${q}`;
+    case "mal":
+      return item.mal_url || item.ratings?.malUrl || `https://myanimelist.net/anime.php?q=${q}`;
+    case "unified":
+    default:
+      return item.imdb_id
+        ? `https://www.imdb.com/title/${encodeURIComponent(item.imdb_id)}/`
+        : `https://www.themoviedb.org/${type}/${item.id}`;
+  }
+}
+
+function getProviderWatchUrl(providerName, item) {
+  const name = (providerName || "").toLowerCase();
+  const type = item.media_type === "tv" ? "tv" : "movie";
+  const searchTitle = getBestEnglishTitle(item);
+  const q = encodeURIComponent(searchTitle);
+  const tmdbWatchPage = item.watch_link || `https://www.themoviedb.org/${type}/${item.id}/watch`;
+
+  if (name.includes("netflix")) return `https://www.netflix.com/search?q=${q}`;
+  if (name.includes("disney")) return `https://www.disneyplus.com/search?q=${q}`;
+  if (name.includes("amazon") || name.includes("prime video")) return `https://www.primevideo.com/search/ref=atv_nb_sr?phrase=${q}`;
+  if (name.includes("apple tv") || name.includes("apple itunes")) return `https://tv.apple.com/search?term=${q}`;
+  if (name === "max" || name.includes("hbo")) return `https://play.max.com/search/result?q=${q}`;
+  if (name.includes("crunchyroll")) return `https://www.crunchyroll.com/search?q=${q}`;
+  if (name.includes("paramount")) return `https://www.paramountplus.com/search/?q=${q}`;
+  if (name.includes("hulu")) return `https://www.hulu.com/search?q=${q}`;
+  if (name.includes("peacock")) return `https://www.peacocktv.com/search?q=${q}`;
+  if (name.includes("youtube")) return `https://www.youtube.com/results?search_query=${q}`;
+  if (name.includes("google play")) return `https://play.google.com/store/search?q=${q}&c=movies`;
+  if (name.includes("mubi")) return `https://mubi.com/en/search/films?query=${q}`;
+  if (name.includes("viki")) return `https://www.viki.com/search?q=${q}`;
+  if (name.includes("tubi")) return `https://tubitv.com/search/${q}`;
+  if (name.includes("plex")) return `https://watch.plex.tv/search?q=${q}`;
+  return tmdbWatchPage;
+}
+
+function renderProvidersHtml(item, compact = false) {
+  const providers = item.providers || [];
+  if (providers.length === 0) {
+    const watchFallback = item.watch_link || `https://www.themoviedb.org/${item.media_type === "tv" ? "tv" : "movie"}/${item.id}/watch`;
+    return `<a class="provider-chip" href="${escapeHtml(watchFallback)}" target="_blank" rel="noopener noreferrer" title="בדוק אפשרויות צפייה">${t("notInStreaming")} ↗</a>`;
+  }
+  return providers.map(p => {
+    const href = getProviderWatchUrl(p.name, item);
+    return `<a class="provider-chip" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" title="צפה ב-${escapeHtml(p.name)}">${p.logo ? `<img src="${p.logo}" alt="">` : ""}${escapeHtml(p.name)}</a>`;
+  }).join("");
+}
+
+function renderGenresHtml(item, maxCount = 6) {
+  return (item.genres || []).slice(0, maxCount).map(g =>
+    `<button type="button" class="genre-pill" data-genre-id="${g.id}" data-genre-name="${escapeHtml(g.name)}" data-genre-type="${item.media_type}" title="הצג עוד תוצאות בז'אנר ${escapeHtml(g.name)}">${escapeHtml(g.name)}</button>`
+  ).join("");
 }
 
 function computeUnifiedScore(ratings = {}) {
@@ -1676,16 +1850,19 @@ function computeUnifiedScore(ratings = {}) {
 function renderRatingsChipsHtml(item) {
   const r = item.ratings || {};
   const unifiedObj = r.unified ? { score: r.unified, sources: r.sourcesCount || 1 } : computeUnifiedScore(r);
+  const makeLink = (src, cls, label, tip) =>
+    `<a class="rating-chip ${cls}" href="${escapeHtml(getRatingSourceUrl(src, item))}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(tip)}">${label}</a>`;
+
   return [
-    unifiedObj ? `<span class="rating-chip rating-unified" title="ציון משוקלל מ-${unifiedObj.sources} מקורות">🏆 ${unifiedObj.score}/100</span>` : "",
-    r.tmdb ? `<span class="rating-chip rating-tmdb">TMDB ⭐ ${r.tmdb}</span>` : "",
-    r.imdb ? `<span class="rating-chip rating-imdb">IMDb ${r.imdb}</span>` : "",
-    r.rt ? `<span class="rating-chip rating-rt">🍅 ${r.rt}</span>` : "",
-    r.rta ? `<span class="rating-chip rating-rta">🍿 ${r.rta}</span>` : "",
-    r.mc ? `<span class="rating-chip rating-mc">MC ${r.mc}</span>` : "",
-    r.lb ? `<span class="rating-chip rating-lb">LB ${r.lb}</span>` : "",
-    r.trakt ? `<span class="rating-chip rating-trakt">Trakt ${r.trakt}</span>` : "",
-    r.mal ? `<span class="rating-chip rating-mal">MAL ${r.mal}</span>` : ""
+    unifiedObj ? makeLink("unified", "rating-unified", `🏆 ${unifiedObj.score}/100`, `ציון משוקלל מ-${unifiedObj.sources} מקורות — לחץ לפתיחה`) : "",
+    r.tmdb ? makeLink("tmdb", "rating-tmdb", `TMDB ⭐ ${r.tmdb}`, "פתח ב-TMDB") : "",
+    r.imdb ? makeLink("imdb", "rating-imdb", `IMDb ${r.imdb}`, "פתח ב-IMDb") : "",
+    r.rt ? makeLink("rt", "rating-rt", `🍅 ${r.rt}`, "פתח ב-Rotten Tomatoes") : "",
+    r.rta ? makeLink("rta", "rating-rta", `🍿 ${r.rta}`, "ציון קהל ב-Rotten Tomatoes") : "",
+    r.mc ? makeLink("mc", "rating-mc", `MC ${r.mc}`, "פתח ב-Metacritic") : "",
+    r.lb ? makeLink("lb", "rating-lb", `LB ${r.lb}`, "פתח ב-Letterboxd") : "",
+    r.trakt ? makeLink("trakt", "rating-trakt", `Trakt ${r.trakt}`, "פתח ב-Trakt") : "",
+    r.mal ? makeLink("mal", "rating-mal", `MAL ${r.mal}`, "פתח ב-MyAnimeList") : ""
   ].filter(Boolean).join("");
 }
 
@@ -1702,7 +1879,10 @@ function pickBestTrailer(videos = []) {
 
 async function enrichMediaItem(raw) {
   if (!state.settings.tmdbKey.trim()) {
-    return { ...raw, key: itemKey(raw.media_type, raw.id), enriched: true };
+    const translatedOverview = needsTranslation(raw.overview, state.settings.lang)
+      ? await translateTextSmart(raw.overview, state.settings.lang, raw.title)
+      : (raw.overview || "");
+    return { ...raw, overview: translatedOverview, key: itemKey(raw.media_type, raw.id), enriched: true };
   }
   const type = raw.media_type === "tv" ? "tv" : "movie";
   const key = itemKey(type, raw.id);
@@ -1774,11 +1954,19 @@ async function enrichMediaItem(raw) {
     const isJapaneseAnime = (detail.genres || []).some(g => g.id === 16) &&
       (detail.original_language === "ja" || (detail.origin_country || []).includes("JP"));
 
-    const [mdblist, omdb, tvMazeNext, malScore] = await Promise.all([
+    const rawOverview = detail.overview || enFallback?.overview || "";
+    const enTitle = enFallback?.title || enFallback?.name ||
+      (detail.original_language === "en" ? (detail.original_title || detail.original_name) : "") ||
+      raw.original_title || raw.original_name || detail.title || detail.name || "";
+
+    const [mdblist, omdb, tvMazeNext, malData, finalOverview] = await Promise.all([
       fetchMdbListRatings(type, detail.id, imdbId),
       state.settings.mdblistKey.trim() ? Promise.resolve(null) : fetchOmdbRatings(imdbId),
-      isOngoingTv ? fetchTvMazeNextEpisode(imdbId, detail.original_name || detail.name) : Promise.resolve(null),
-      isJapaneseAnime ? fetchJikanMalRating(detail.original_title || detail.original_name || detail.title || detail.name) : Promise.resolve("")
+      isOngoingTv ? fetchTvMazeNextEpisode(imdbId, enTitle || detail.original_name || detail.name) : Promise.resolve(null),
+      isJapaneseAnime ? fetchJikanMalRating(enTitle || detail.original_title || detail.original_name) : Promise.resolve({ score: "", url: "" }),
+      needsTranslation(rawOverview, state.settings.lang)
+        ? translateTextSmart(rawOverview, state.settings.lang, detail.title || detail.name || enTitle)
+        : Promise.resolve(rawOverview)
     ]);
 
     const ratings = {
@@ -1789,7 +1977,8 @@ async function enrichMediaItem(raw) {
       mc: mdblist?.mc || omdb?.mc || "",
       lb: mdblist?.lb || "",
       trakt: mdblist?.trakt || "",
-      mal: malScore || ""
+      mal: malData?.score || "",
+      malUrl: malData?.url || ""
     };
     const unified = computeUnifiedScore(ratings);
     if (unified) {
@@ -1804,15 +1993,18 @@ async function enrichMediaItem(raw) {
       name: detail.next_episode_to_air.name
     } : null);
 
-   const enrichedObj = {
+    const enrichedObj = {
       key,
       id: detail.id,
       media_type: type,
+      imdb_id: imdbId,
+      en_title: enTitle,
+      watch_link: provBlock.link || "",
       title: detail.title || detail.name || raw.title || raw.name,
       original_title: detail.original_title || detail.original_name || "",
       poster_path: detail.poster_path ? posterUrl(detail.poster_path, "w500") : posterUrl(raw.poster_path),
       backdrop_path: detail.backdrop_path ? posterUrl(detail.backdrop_path, "w780") : "",
-      overview: detail.overview || enFallback?.overview || "",
+      overview: finalOverview || rawOverview,
       release_year: (detail.release_date || detail.first_air_date || "").slice(0, 4),
       genres: (detail.genres || []).map(g => ({ id: g.id, name: g.name })),
       vote_average: Number((detail.vote_average || 0).toFixed(1)),
@@ -1831,6 +2023,7 @@ async function enrichMediaItem(raw) {
       providers,
       trailer_key: bestTrailer?.key || "",
       cast: (detail.credits?.cast || []).slice(0, 14).map(c => ({
+        id: c.id || null,
         name: c.name,
         character: c.character || "",
         profile: c.profile_path ? posterUrl(c.profile_path, "w185") : ""
@@ -2329,12 +2522,8 @@ function buildCardInnerHtml(item) {
 
   const ratingsHtml = renderRatingsChipsHtml(item);
 
-  const providersHtml = (item.providers && item.providers.length > 0)
-    ? item.providers.map(p => `<span class="provider-chip">${p.logo ? `<img src="${p.logo}" alt="">` : ""}${escapeHtml(p.name)}</span>`).join("")
-    : `<span class="provider-chip">${t("notInStreaming")}</span>`;
-
-  const genresHtml = (item.genres || []).slice(0, 4).map(g => `<span class="genre-pill">${escapeHtml(g.name)}</span>`).join("");
-
+  const providersHtml = renderProvidersHtml(item, true);
+  const genresHtml = renderGenresHtml(item, 4);
   return `
     <img class="card-poster-bg" src="${posterUrl(item.poster_path)}" alt="${escapeHtml(item.title)}" draggable="false" />
     <div class="card-gradient-overlay"></div>
@@ -2388,7 +2577,28 @@ function createDeckCardElement(item, isTop) {
   card.className = `tinder-card ${isTop ? "top-card" : "under-card"}`;
   card.dataset.key = item.key || itemKey(item.media_type, item.id);
   card.innerHTML = buildCardInnerHtml(item);
+  card.querySelectorAll(".genre-pill[data-genre-id]").forEach(btn => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openGenreDiscovery(
+        Number(btn.getAttribute("data-genre-id")),
+        btn.getAttribute("data-genre-name") || "",
+        btn.getAttribute("data-genre-type") || "all"
+      );
+    });
+  });
   if (isTop) attachSwipeHandlers(card, item);
+
+  // אם לכרטיס שמגיע מהרקע עדיין יש תקציר בשפה אחרת — מתרגם ומעדכן חלק במקום
+  if (needsTranslation(item.overview, state.settings.lang)) {
+    translateTextSmart(item.overview, state.settings.lang, item.title).then(tr => {
+      if (tr && tr !== item.overview) {
+        item.overview = tr;
+        const ovEl = card.querySelector(".card-overview");
+        if (ovEl) ovEl.textContent = tr;
+      }
+    });
+  }
   return card;
 }
 
@@ -2454,6 +2664,7 @@ function attachSwipeHandlers(card, item) {
 
   card.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
+    if (e.target.closest("a, button, .genre-pill, .rating-chip, .provider-chip")) return;
     dragging = true;
     startX = e.clientX;
     startY = e.clientY;
@@ -2587,10 +2798,13 @@ async function openDetailModal(rawItem) {
   content.scrollTop = 0;
   content.innerHTML = `<div class="deck-loader" style="position:relative;min-height:260px;"><div class="spinner"></div></div>`;
 
-  const key = itemKey(rawItem.media_type, rawItem.id);
+ const key = itemKey(rawItem.media_type, rawItem.id);
   let item = state.library[key] ? { ...rawItem, ...state.library[key] } : rawItem;
-  if (!item.enriched || (state.settings.tmdbKey && (!item.cast || item.cast.length === 0))) {
+  const needsEnrich = !item.enriched || (state.settings.tmdbKey && (!item.cast || item.cast.length === 0 || !item.imdb_id));
+  if (needsEnrich) {
     item = await enrichMediaItem(item);
+  } else if (needsTranslation(item.overview, state.settings.lang)) {
+    item = { ...item, overview: await translateTextSmart(item.overview, state.settings.lang, item.title) };
   }
   state.currentModalItem = item;
   state.publicEntries = [];
@@ -2734,18 +2948,15 @@ function renderDetailModal(item) {
 
   const ratingsHtml = renderRatingsChipsHtml(item);
 
-  const providersHtml = (item.providers || []).length
-    ? item.providers.map(p => `<span class="provider-chip">${p.logo ? `<img src="${p.logo}" alt="">` : ""}${escapeHtml(p.name)}</span>`).join("")
-    : `<span class="muted-text">${t("notInStreaming")}</span>`;
+  const providersHtml = renderProvidersHtml(item, false);
 
   const castHtml = (item.cast || []).map(c => `
-    <div class="cast-card">
+    <div class="cast-card" role="button" tabindex="0" data-actor-id="${c.id || ""}" data-actor-name="${escapeHtml(c.name)}" title="הצג עוד סרטים וסדרות של ${escapeHtml(c.name)}">
       <img src="${c.profile || "./icon.svg"}" alt="${escapeHtml(c.name)}" />
       <div class="cast-name">${escapeHtml(c.name)}</div>
       <div class="cast-char">${escapeHtml(c.character)}</div>
     </div>
   `).join("");
-
   const hasLegacyPrivate = Boolean((item.notes && item.notes.trim()) || (item.links && item.links.length > 0));
 
   const seasonsCount = item.number_of_seasons || (item.seasons_meta?.length || 0);
@@ -2772,7 +2983,7 @@ function renderDetailModal(item) {
           <span>⏱️ ${t("universeTime")}: ${formatDuration(item.total_runtime_mins)}</span>
         </div>
         <div class="card-providers-row"><strong>${t("watchOn")}:</strong> ${providersHtml}</div>
-        <div class="card-genres-row">${(item.genres || []).map(g => `<span class="genre-pill">${escapeHtml(g.name)}</span>`).join("")}</div>
+        <div class="card-genres-row">${renderGenresHtml(item, 10)}</div>
         <p dir="auto" style="line-height:1.6;color:#e2e8f0;font-size:0.93rem;unicode-bidi:plaintext;">${escapeHtml(item.overview || "")}</p>
       </div>
 
