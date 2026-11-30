@@ -836,6 +836,82 @@ body.is-discover-view .main-container {
 .toast-error { border-inline-start: 4px solid var(--nope); }
 .toast-info { border-inline-start: 4px solid var(--watched); }
 
+/* כפתור ותגית מעקב עדכונים לסרט/סדרה */
+.modal-track-btn {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  color: #fde68a;
+}
+.modal-track-btn.tracked-active {
+  background: linear-gradient(135deg, #f59e0b, #d97706);
+  color: #090d16;
+  border-color: transparent;
+  font-weight: 800;
+  box-shadow: 0 0 16px rgba(245, 158, 11, 0.55);
+}
+.media-track-badge {
+  position: absolute; bottom: 8px; inset-inline-end: 8px;
+  background: rgba(245, 158, 11, 0.94); color: #090d16;
+  width: 26px; height: 26px; border-radius: 50%;
+  display: grid; place-items: center; font-size: 0.82rem;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
+}
+
+/* באנר התקנת Web App שנעלם הצידה אוטומטית */
+.pwa-install-banner {
+  position: fixed;
+  bottom: calc(82px + env(safe-area-inset-bottom));
+  inset-inline-end: 14px;
+  z-index: 240;
+  width: min(360px, calc(100vw - 28px));
+  padding: 14px 14px 12px;
+  border-radius: 20px;
+  border: 1px solid rgba(251, 191, 36, 0.48);
+  background: rgba(11, 17, 32, 0.96);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.72), 0 0 24px rgba(245, 158, 11, 0.16);
+  display: flex; flex-direction: column; gap: 10px;
+  overflow: hidden;
+  transform: translate3d(0, 0, 0);
+  opacity: 1;
+  transition: transform 0.52s cubic-bezier(.4, 0, .2, 1), opacity 0.45s ease;
+  animation: pwaSlideIn 0.4s cubic-bezier(.22, .61, .36, 1);
+}
+.pwa-install-banner.slide-out {
+  transform: translate3d(-125%, 0, 0);
+  opacity: 0;
+  pointer-events: none;
+}
+html[dir="ltr"] .pwa-install-banner.slide-out {
+  transform: translate3d(125%, 0, 0);
+}
+@keyframes pwaSlideIn {
+  from { transform: translate3d(0, 28px, 0); opacity: 0; }
+  to { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+.pwa-banner-close {
+  position: absolute; top: 8px; inset-inline-end: 8px;
+  width: 26px; height: 26px; border-radius: 50%;
+  border: 1px solid var(--border); background: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1; font-size: 0.8rem; cursor: pointer;
+}
+.pwa-banner-row { display: flex; align-items: center; gap: 11px; padding-inline-end: 20px; }
+.pwa-banner-icon { width: 46px; height: 46px; border-radius: 12px; flex-shrink: 0; border: 1px solid rgba(251, 191, 36, 0.45); }
+.pwa-banner-text { display: flex; flex-direction: column; gap: 3px; }
+.pwa-banner-text strong { font-size: 0.9rem; color: #ffffff; }
+.pwa-banner-text span { font-size: 0.76rem; color: var(--text-muted); line-height: 1.38; }
+.pwa-banner-actions { display: flex; gap: 8px; }
+.pwa-banner-actions .btn { flex: 1; }
+.pwa-banner-progress {
+  position: absolute; bottom: 0; left: 0; right: 0; height: 3px;
+  background: rgba(255, 255, 255, 0.1);
+}
+.pwa-banner-bar {
+  height: 100%; width: 100%;
+  background: linear-gradient(90deg, #f59e0b, #6366f1);
+  transform-origin: right center;
+}
+html[dir="ltr"] .pwa-banner-bar { transform-origin: left center; }
+
 .empty-state {
   grid-column: 1 / -1;
   text-align: center; padding: 40px 20px; color: var(--text-muted);
