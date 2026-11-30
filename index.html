@@ -12,9 +12,9 @@
   <link rel="preconnect" href="https://api.themoviedb.org" crossorigin />
   <link rel="preconnect" href="https://image.tmdb.org" crossorigin />
   <link rel="preconnect" href="https://www.gstatic.com" crossorigin />
-  <link rel="manifest" href="./manifest.json" />
-  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="apple-touch-icon" href="./icon.svg" />
+  <link id="appManifestLink" rel="manifest" href="./manifest.json?v=2.4" />
+  <link id="appFavicon" rel="icon" type="image/svg+xml" href="./icon.svg?v=2.4" />
+  <link id="appAppleIcon" rel="apple-touch-icon" href="./icon.svg?v=2.4" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -138,6 +138,7 @@
         <button class="cat-tab" data-cat="watched">👁️ <span data-i18n="catWatched">WATCHED</span> <span class="count-badge" id="cnt-watched">0</span></button>
         <button class="cat-tab" data-cat="nope">❌ <span data-i18n="catNope">NOPE</span> <span class="count-badge" id="cnt-nope">0</span></button>
         <button class="cat-tab" data-cat="hide">🚫 <span data-i18n="catHide">HIDE</span> <span class="count-badge" id="cnt-hide">0</span></button>
+        <button class="cat-tab" data-cat="tracked">🔔 <span data-i18n="catTracked">במעקב</span> <span class="count-badge" id="cnt-tracked">0</span></button>
         <button class="cat-tab" data-cat="all">📚 <span data-i18n="catAll">הכל</span> <span class="count-badge" id="cnt-all">0</span></button>
       </div>
 
@@ -510,6 +511,23 @@
       <button id="btnSpinTonight" class="btn btn-accent btn-lg full-width">🎲 הגרל לי בחירה להערב!</button>
       <div id="tonightResultBox" class="tonight-result hidden"></div>
     </div>
+  </div>
+
+ <!-- הודעה קופצת להתקנת האתר כאפליקציית Web (נעלמת הצידה אוטומטית) -->
+  <div id="pwaInstallBanner" class="pwa-install-banner glass hidden" role="status" aria-live="polite">
+    <button id="btnDismissPwaBanner" class="pwa-banner-close" type="button" aria-label="סגור">✕</button>
+    <div class="pwa-banner-row">
+      <img src="./icon.svg?v=2.4" alt="Meir Director's Cut" class="pwa-banner-icon" />
+      <div class="pwa-banner-text">
+        <strong>התקן את Meir Director's Cut כאפליקציה</strong>
+        <span>חוויית Web App מלאה: מסך מלא, עבודה אופליין, התראות על פרקים ועדכונים וסנכרון ענן.</span>
+      </div>
+    </div>
+    <div class="pwa-banner-actions">
+      <button id="btnBannerInstallPwa" type="button" class="btn btn-sm btn-accent">📲 התקן אפליקציה</button>
+      <button id="btnBannerLaterPwa" type="button" class="btn btn-sm btn-glass">מאוחר יותר</button>
+    </div>
+    <div class="pwa-banner-progress"><div id="pwaBannerBar" class="pwa-banner-bar"></div></div>
   </div>
 
   <!-- התראות צפות (Toasts) -->
