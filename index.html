@@ -12,10 +12,19 @@
   <link rel="preconnect" href="https://api.themoviedb.org" crossorigin />
   <link rel="preconnect" href="https://image.tmdb.org" crossorigin />
   <link rel="preconnect" href="https://www.gstatic.com" crossorigin />
-  <link id="appManifestLink" rel="manifest" href="./manifest.json?v=2.4" />
-  <link id="appFavicon" rel="icon" type="image/svg+xml" href="./icon.svg?v=2.4" />
-  <link id="appAppleIcon" rel="apple-touch-icon" href="./icon.svg?v=2.4" />
+  <link id="appManifestLink" rel="manifest" href="./manifest.json" />
+  <link id="appFavicon" rel="icon" type="image/png" href="./icon.png" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link id="appAppleIcon" rel="apple-touch-icon" href="./icon.png" />
   <link rel="stylesheet" href="./styles.css" />
+  <script>
+    window.__deferredPwaPrompt = null;
+    window.addEventListener("beforeinstallprompt", function (e) {
+      e.preventDefault();
+      window.__deferredPwaPrompt = e;
+      window.dispatchEvent(new Event("mdc-pwa-ready"));
+    });
+  </script>
 </head>
 <body>
   <!-- מסך כניסה ראשוני / חיבור לענן -->
