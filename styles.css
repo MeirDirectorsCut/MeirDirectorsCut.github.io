@@ -94,16 +94,31 @@ body {
 }
 .toggle-row input[type="checkbox"] { width: 18px; height: 18px; accent-color: #10b981; cursor: pointer; }
 
-/* חסימה קוסמטית של הזרקות פרסומות חיצוניות כשה-Ad-Shield פעיל */
+.ubo-toggles-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 8px;
+}
+
+/* חסימה קוסמטית מורחבת בסגנון uBlock Origin / EasyList */
 html.adblock-active ins.adsbygoogle,
 html.adblock-active iframe[src*="doubleclick"],
 html.adblock-active iframe[src*="googlesyndication"],
 html.adblock-active iframe[src*="taboola"],
 html.adblock-active iframe[src*="outbrain"],
-html.adblock-active [id^="google_ads_iframe"] {
+html.adblock-active iframe[src*="mgid"],
+html.adblock-active iframe[src*="adsterra"],
+html.adblock-active iframe[src*="propellerads"],
+html.adblock-active [id^="google_ads_iframe"],
+html.adblock-active.ubo-strict [class*="sponsored-ad"],
+html.adblock-active.ubo-strict [id*="ad-banner"],
+html.adblock-active.ubo-strict [data-ad-slot],
+html.adblock-active.ubo-strict [data-google-query-id] {
   display: none !important;
   visibility: hidden !important;
   pointer-events: none !important;
+  height: 0 !important;
+  width: 0 !important;
 }
 
 /* פס התקדמות גלובלי + ספינרים + כרטיסי שלד (Skeleton) */
