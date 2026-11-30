@@ -5,20 +5,38 @@
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
+  "display_override": ["standalone", "window-controls-overlay"],
   "background_color": "#090d16",
   "theme_color": "#090d16",
   "orientation": "portrait-primary",
-  "description": "מעקב סרטים וסדרות חכם בסגנון טינדר עם המלצות אישיות וסנכרון מאובטח בענן של גוגל",
+  "description": "מעקב סרטים וסדרות חכם בסגנון טינדר עם המלצות אישיות, התראות עדכונים וסנכרון מאובטח בענן של גוגל",
   "categories": [
     "entertainment",
     "lifestyle"
   ],
   "icons": [
     {
-      "src": "./icon.svg",
+      "src": "./icon.svg?v=2.4",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "גלה תכנים (פיד)",
+      "short_name": "גלה",
+      "url": "./#discover"
+    },
+    {
+      "name": "הרשימות והמעקב שלי",
+      "short_name": "הרשימות",
+      "url": "./#library"
+    },
+    {
+      "name": "חיפוש גלובלי",
+      "short_name": "חיפוש",
+      "url": "./#search"
     }
   ]
 }
