@@ -1,5 +1,5 @@
 // גרסה  — Meir Director's Cut (Self-Healing, Auth-Safe & Built-in Ad-Shield)
-const CACHE_NAME = 'MeirDirectorsCut-v2.5';
+const CACHE_NAME = 'MeirDirectorsCut-v2.6';
 let adBlockEnabled = true;
 
 const AD_BLOCK_PATTERNS = [
@@ -31,6 +31,7 @@ const urlsToCache = [
   './styles.css',
   './app.js',
   './manifest.json',
+  './icon.png',
   './icon.svg'
 ];
 
@@ -43,7 +44,9 @@ self.addEventListener('message', event => {
 self.addEventListener('install', event => {
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then(cache => cache.addAll(urlsToCache))
+    caches.open(CACHE_NAME).then(cache =>
+      Promise.allSettled(urlsToCache.map(url => cache.add(url)))
+    )
   );
 });
 
