@@ -512,7 +512,7 @@ function loadSyncQueue() {
 }
 
 function saveSyncQueue() {
-  localStorage.setItem(STORAGE_KEYS.SYNC_QUEUE, JSON.stringify(state.syncQueue));
+  safeStorageSet(STORAGE_KEYS.SYNC_QUEUE, JSON.stringify(state.syncQueue));
 }
 
 function getPendingSyncCount() {
@@ -670,12 +670,14 @@ function compactItemForLocalCache(it) {
     next_episode_to_air: it.next_episode_to_air || null,
     number_of_seasons: it.number_of_seasons || 0,
     number_of_episodes: it.number_of_episodes || 0,
+    seasons_meta: (it.seasons_meta || []).slice(0, 30),
     collection_id: it.collection_id || null,
     collection_name: it.collection_name || "",
     collection_count: it.collection_count || 1,
     total_runtime_mins: it.total_runtime_mins || 0,
     providers: (it.providers || []).slice(0, 4),
     trailer_key: it.trailer_key || "",
+    vimeo_key: it.vimeo_key || "",
     category: it.category || null,
     tracked: Boolean(it.tracked),
     trackMeta: it.trackMeta || null,
@@ -768,7 +770,7 @@ function loadFeedMemory() {
 }
 
 function saveFeedMemoryToLocal() {
-  localStorage.setItem(STORAGE_KEYS.FEED_MEMORY, JSON.stringify({
+  safeStorageSet(STORAGE_KEYS.FEED_MEMORY, JSON.stringify({
     discoverPage: state.discoverPage,
     seenKeys: Array.from(state.seenKeys).slice(-2500),
     usedSeedKeys: Array.from(state.usedSeedKeys).slice(-300)
@@ -1892,6 +1894,7 @@ async function signOutAndClean() {
       localStorage.removeItem(STORAGE_KEYS.FEED_MEMORY);
       localStorage.removeItem(STORAGE_KEYS.NOTIFIED_EPS);
       localStorage.removeItem(STORAGE_KEYS.SETTINGS);
+      localStorage.removeItem(STORAGE_KEYS.KEYS_VAULT);
       localStorage.removeItem(STORAGE_KEYS.SYNC_QUEUE);
       localStorage.removeItem(STORAGE_KEYS.SESSION_STATE);
     }
@@ -5966,7 +5969,7 @@ async function importJsonBackup(file) {
         count++;
       }
     }
-    await saveUserProfileToCloud(true);
+    await saveUserProfileToCloud(true, true);
     renderLibrary();
     renderStats();
     showToast(`יובאו ${count} פריטים וההגדרות סונכרנו לענן!`, "success");
@@ -6213,7 +6216,7 @@ async function importTxtBackup(file) {
       }
     }
 
-    await saveUserProfileToCloud(true);
+    await saveUserProfileToCloud(true, true);
     scheduleUiRefresh();
     showToast(
       `📥 יובא TXT בהצלחה: ${itemsCount} פריטים, הגדרות ומפתחות${publicRestored ? ` + ${publicRestored} הערות/קישורים כלליים` : ""}!`,
