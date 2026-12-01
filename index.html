@@ -142,8 +142,18 @@
         </div>
       </div>
 
+      <!-- אזור ייעודי להמשך צפייה בסדרות שסימנת בהן פרקים -->
+      <div id="continueWatchingSection" class="continue-watching-box glass hidden">
+        <div class="cw-header">
+          <strong>▶️ ממשיך לצפות (הסדרות הפעילות שלך)</strong>
+          <span id="cwSummaryBadge" class="badge badge-ongoing">0 סדרות</span>
+        </div>
+        <div id="continueWatchingStrip" class="cw-strip"></div>
+      </div>
+
       <div class="category-tabs" id="libraryCategoryTabs">
         <button class="cat-tab active" data-cat="like">💚 <span data-i18n="catLike">LIKE</span> <span class="count-badge" id="cnt-like">0</span></button>
+        <button class="cat-tab" data-cat="watching">▶️ <span data-i18n="catWatching">בצפייה כעת</span> <span class="count-badge" id="cnt-watching">0</span></button>
         <button class="cat-tab" data-cat="watched">👁️ <span data-i18n="catWatched">WATCHED</span> <span class="count-badge" id="cnt-watched">0</span></button>
         <button class="cat-tab" data-cat="nope">❌ <span data-i18n="catNope">NOPE</span> <span class="count-badge" id="cnt-nope">0</span></button>
         <button class="cat-tab" data-cat="hide">🚫 <span data-i18n="catHide">HIDE</span> <span class="count-badge" id="cnt-hide">0</span></button>
@@ -347,11 +357,17 @@
 
           <div class="btn-row">
             <button id="btnSaveAdFilters" type="button" class="btn btn-sm btn-primary">💾 שמור חוקי חסימה</button>
+            <button id="btnSyncAdLists" type="button" class="btn btn-sm btn-accent">📡 עדכן רשימות AdGuard + uBO</button>
+            <button id="btnCopyAdGuardDns" type="button" class="btn btn-sm btn-glass">📋 העתק AdGuard DNS לטלפון</button>
             <button id="btnResetAdStats" type="button" class="btn btn-sm btn-glass">🔄 אפס מונה</button>
-            <a href="https://addons.mozilla.org/firefox/addon/ublock-origin/" target="_blank" rel="noopener noreferrer" class="api-direct-link">🦊 התקן uBlock Origin ל-Firefox (מחשב/אנדרואיד) ↗</a>
-            <a href="https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafbddmgiahcphecmpfh" target="_blank" rel="noopener noreferrer" class="api-direct-link">🌐 התקן uBlock Origin Lite ל-Chrome ↗</a>
           </div>
-          <p class="auth-hint">💡 לחסימת פרסומות וידאו גם בתוך נגן YouTube עצמו ובאתרי צפייה חיצוניים שנפתחים מהקישורים, מומלץ להתקין בנוסף את התוסף הרשמי של uBlock Origin בדפדפן.</p>
+          <div id="adListsStatus" class="small-status">📡 רשימות AdGuard DNS + uBlock Origin פעילות ברקע</div>
+          <div class="btn-row">
+            <a href="https://addons.mozilla.org/firefox/addon/ublock-origin/" target="_blank" rel="noopener noreferrer" class="api-direct-link">🦊 uBlock Origin ל-Firefox ↗</a>
+            <a href="https://adguard-dns.io/en/public-dns.html" target="_blank" rel="noopener noreferrer" class="api-direct-link">🛡️ מדריך AdGuard DNS למובייל ↗</a>
+            <a href="https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafbddmgiahcphecmpfh" target="_blank" rel="noopener noreferrer" class="api-direct-link">🌐 uBlock Origin Lite ל-Chrome ↗</a>
+          </div>
+          <p class="auth-hint">💡 לחסימה מלאה גם בטלפון (ללא תוספים): הגדר בהגדרות הטלפון ← חיבורים ← DNS פרטי ← <code>dns.adguard-dns.com</code>. עבור YouTube בתוך iframe, דפדפן Firefox + uBlock Origin או Brave מספקים 100% חסימה.</p>
         </div>
 
         <!-- מפתחות API -->
