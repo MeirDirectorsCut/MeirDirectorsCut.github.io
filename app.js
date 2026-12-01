@@ -6454,8 +6454,8 @@ function renderNotifCenter() {
   const listEl = document.getElementById("notifCenterList");
   if (!installSlot || !listEl) return;
 
-  // הצגת כפתור התקנת האפליקציה בתוך הפעמון רק אם האפליקציה טרם הותקנה
-  if (!isRunningAsInstalledPwa()) {
+  // הצגת כפתור התקנה בפעמון רק כשהתקנה ישירה של הדפדפן מוכנה (בלי חלונות הוראות)
+  if (!isRunningAsInstalledPwa() && canTriggerNativePwaInstall()) {
     installSlot.innerHTML = `
       <div class="notif-install-card">
         <div>
@@ -6467,7 +6467,7 @@ function renderNotifCenter() {
     `;
     document.getElementById("btnNotifInstallPwa")?.addEventListener("click", () => {
       closeNotifModal();
-      document.getElementById("btnBannerInstallPwa")?.click();
+      triggerPwaInstall();
     });
   } else {
     installSlot.innerHTML = "";
@@ -7043,7 +7043,7 @@ function switchView(viewName, opts = {}) {
 
 function registerServiceWorker() {
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("./sw.js").catch(err => console.warn("SW error:", err));
+    navigator.serviceWorker.register("/sw.js").catch(err => console.warn("SW error:", err));
   }
 }
 
@@ -7435,56 +7435,13 @@ function bindEvents() {
     e.target.value = "";
   });
 
-  // התקנת Web App (PWA) ישירה בכרום — לוכד גם אירוע שירה לפני טעינת המודול
-  const adoptDeferredPrompt = () => {
-    if (window.__deferredPwaPrompt) {
-      state.deferredInstallPrompt = window.__deferredPwaPrompt;
-      document.getElementById("btnInstallPwa")?.classList.remove("hidden");
-      showPwaInstallBanner(true);
-    }
-  };
-
-  const triggerPwaInstall = async () => {
-    const promptEv = state.deferredInstallPrompt || window.__deferredPwaPrompt;
-    if (promptEv) {
-      try {
-        clearTimeout(pwaBannerTimer);
-        await promptEv.prompt();
-        const choice = await promptEv.userChoice;
-        state.deferredInstallPrompt = null;
-        window.__deferredPwaPrompt = null;
-        if (choice?.outcome === "accepted") {
-          document.getElementById("btnInstallPwa")?.classList.add("hidden");
-          dismissPwaInstallBanner();
-          showToast("🎉 האפליקציה מותקנת כעת במכשיר שלך!", "success");
-        } else {
-          dismissPwaInstallBanner();
-        }
-        return;
-      } catch (err) {
-        console.warn("PWA native prompt error:", err);
-      }
-    }
-
-    // Fallback ברור אם הדפדפן לא תומך בהתקנה ישירה או טרם הועלה icon.png
-    const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
-    const bannerSpan = document.querySelector("#pwaInstallBanner .pwa-banner-text span");
-    const helpMsg = isIos
-      ? "להתקנה באייפון: לחץ על כפתור השיתוף ⬆️ למטה ובחר 'הוסף למסך הבית'."
-      : "להתקנה ידנית: לחץ על תפריט הדפדפן (⋮) ← 'התקן אפליקציה' / 'הוסף למסך הבית'. (בכרום ודא ש-icon.png הועלה לגיטהאב)";
-    if (bannerSpan) {
-      bannerSpan.textContent = helpMsg;
-      startPwaBannerCountdown(9000);
-    }
-    showToast(helpMsg, "info");
-  };
-
-  adoptDeferredPrompt();
-  window.addEventListener("mdc-pwa-ready", adoptDeferredPrompt);
+  // התקנת Web App (PWA) ישירה בדיוק כמו ב-MHLMP — מופיעה ומופעלת אך ורק כשההתקנה המקורית זמינה
+  adoptDeferredPwaPrompt();
+  window.addEventListener("mdc-pwa-ready", adoptDeferredPwaPrompt);
   window.addEventListener("beforeinstallprompt", (e) => {
     e.preventDefault();
     window.__deferredPwaPrompt = e;
-    adoptDeferredPrompt();
+    adoptDeferredPwaPrompt();
   });
 
   window.addEventListener("appinstalled", () => {
@@ -7492,6 +7449,7 @@ function bindEvents() {
     window.__deferredPwaPrompt = null;
     document.getElementById("btnInstallPwa")?.classList.add("hidden");
     dismissPwaInstallBanner();
+    renderNotifCenter();
   });
 
   document.getElementById("btnInstallPwa")?.addEventListener("click", triggerPwaInstall);
@@ -7507,6 +7465,39 @@ let pwaBannerStartTs = 0;
 
 function isRunningAsInstalledPwa() {
   return window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+}
+
+function canTriggerNativePwaInstall() {
+  return Boolean(state.deferredInstallPrompt || window.__deferredPwaPrompt);
+}
+
+function adoptDeferredPwaPrompt() {
+  const ev = window.__deferredPwaPrompt || state.deferredInstallPrompt;
+  if (!ev || isRunningAsInstalledPwa()) return;
+  state.deferredInstallPrompt = ev;
+  document.getElementById("btnInstallPwa")?.classList.remove("hidden");
+  showPwaInstallBanner();
+}
+
+async function triggerPwaInstall() {
+  const promptEv = state.deferredInstallPrompt || window.__deferredPwaPrompt;
+  if (!promptEv) return;
+
+  clearTimeout(pwaBannerTimer);
+  document.getElementById("btnInstallPwa")?.classList.add("hidden");
+  dismissPwaInstallBanner();
+
+  try {
+    await promptEv.prompt();
+    const choice = await promptEv.userChoice;
+    state.deferredInstallPrompt = null;
+    window.__deferredPwaPrompt = null;
+    if (choice?.outcome === "accepted") {
+      showToast("🎉 האפליקציה מותקנת כעת במכשיר שלך!", "success");
+    }
+  } catch (err) {
+    console.warn("PWA install prompt error:", err);
+  }
 }
 
 function dismissPwaInstallBanner() {
@@ -7538,7 +7529,7 @@ function startPwaBannerCountdown(ms) {
 }
 
 function showPwaInstallBanner() {
-  if (isRunningAsInstalledPwa()) return;
+  if (isRunningAsInstalledPwa() || !canTriggerNativePwaInstall()) return;
   if (localStorage.getItem("mdc_pwa_banner_seen_v1")) return;
   const banner = document.getElementById("pwaInstallBanner");
   if (!banner || !banner.classList.contains("hidden")) return;
@@ -7656,6 +7647,5 @@ function refreshSiteIconsNow() {
     setTimeout(() => openDetailModal(savedSession.openModalItem), 120);
   }
 
-  setTimeout(() => showPwaInstallBanner(), 2400);
   setTimeout(() => checkNewEpisodeNotifications(false), 4500);
 })();
