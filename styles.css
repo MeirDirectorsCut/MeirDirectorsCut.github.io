@@ -770,15 +770,7 @@ a.provider-chip:hover {
 .trailer-container iframe,
 .trailer-container video { width: 100%; height: 100%; border: none; display: block; background: #000; object-fit: contain; }
 .trailer-fallback { width: 100%; height: 100%; background-size: cover; background-position: center; display: flex; align-items: flex-end; justify-content: center; padding: 16px; }
-.trailer-mode-btn {
-  position: absolute; bottom: 10px; inset-inline-start: 10px; z-index: 20;
-  padding: 4px 10px; border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  background: rgba(9, 13, 22, 0.82); color: #fde68a;
-  font-size: 0.72rem; font-weight: 700; cursor: pointer;
-  backdrop-filter: blur(6px); transition: background 0.16s ease;
-}
-.trailer-mode-btn:hover { background: rgba(245, 158, 11, 0.35); color: #fff; }
+/* נגן נקי ללא שכבות כפתורים מעל הטריילר */
 
 .modal-body { padding: 18px 20px 26px; display: flex; flex-direction: column; gap: 18px; }
 .modal-header-block { display: flex; flex-direction: column; gap: 8px; }
@@ -901,6 +893,47 @@ a.provider-chip:hover {
   font-size: 0.86rem; font-weight: 600;
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   animation: fadeIn 0.2s ease;
+  touch-action: pan-y;
+  user-select: none;
+  cursor: grab;
+  will-change: transform, opacity;
+}
+
+/* אזור "▶️ ממשיך לצפות" בסדרות פעילות */
+.continue-watching-box {
+  padding: 14px 16px; border-radius: 20px; margin-bottom: 16px;
+  border: 1px solid rgba(6, 182, 212, 0.35);
+  background: linear-gradient(135deg, rgba(15, 23, 42, 0.92), rgba(6, 182, 212, 0.08));
+  display: flex; flex-direction: column; gap: 12px;
+}
+.cw-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 0.96rem; }
+.cw-strip {
+  display: flex; gap: 12px; overflow-x: auto; padding-bottom: 6px;
+  scrollbar-width: thin; scroll-snap-type: x proximity;
+}
+.cw-card {
+  min-width: 265px; max-width: 285px; flex-shrink: 0;
+  scroll-snap-align: start;
+  display: flex; gap: 11px; padding: 10px; border-radius: 16px;
+  background: rgba(15, 23, 42, 0.85); border: 1px solid var(--border);
+  transition: transform 0.16s ease, border-color 0.16s ease;
+}
+.cw-card:hover { transform: translateY(-2px); border-color: rgba(34, 211, 238, 0.55); }
+.cw-poster { width: 66px; height: 98px; border-radius: 10px; object-fit: cover; flex-shrink: 0; cursor: pointer; }
+.cw-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.cw-title { font-weight: 800; font-size: 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.cw-meta { font-size: 0.74rem; color: #94a3b8; display: flex; justify-content: space-between; gap: 6px; }
+.cw-progress-track { height: 7px; border-radius: 999px; background: rgba(255, 255, 255, 0.1); overflow: hidden; }
+.cw-progress-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #06b6d4, #10b981); }
+.cw-actions { display: flex; gap: 6px; margin-top: auto; }
+.cw-actions .btn { flex: 1; padding: 5px 8px; font-size: 0.74rem; }
+
+/* תג תיקון חיפוש חכם (AI + היגיון) */
+.ai-correction-banner {
+  display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 13px; border-radius: 12px;
+  background: rgba(99, 102, 241, 0.16); border: 1px solid rgba(99, 102, 241, 0.45);
+  color: #e0e7ff; font-size: 0.84rem; font-weight: 600;
 }
 .toast-success { border-inline-start: 4px solid var(--like); }
 .toast-error { border-inline-start: 4px solid var(--nope); }
