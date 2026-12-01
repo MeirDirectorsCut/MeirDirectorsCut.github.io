@@ -4032,35 +4032,183 @@ function updateEpisodeProgressBadge(item) {
   el.textContent = `${watchedCount} / ${item.number_of_episodes || "?"} נצפו`;
 }
 
+function isGenericEpisodeTitle(name, epNum) {
+  const s = String(name || "").trim();
+  if (!s) return true;
+  return /^(פרק|episode|ep\.?|chapter|part|תוכנית|פרק מס['׳]?)\s*#?\d+$/i.test(s) || s === String(epNum);
+}
+
+async function fetchTvMazeSeasonEpisodes(item, seasonNum) {
+  let show = null;
+  const imdbId = item.imdb_id || item.ratings?.imdbId || "";
+  const searchTitle = getBestEnglishTitle(item) || item.title || "";
+  if (imdbId) {
+    show = await fetchJsonWithTimeout(`https://api.tvmaze.com/lookup/shows?imdb=${encodeURIComponent(imdbId)}`, {}, 3200);
+  }
+  if (!show && searchTitle) {
+    show = await fetchJsonWithTimeout(`https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(searchTitle)}`, {}, 3200);
+  }
+  if (!show?.id) return [];
+
+  const allEps = await fetchJsonWithTimeout(`https://api.tvmaze.com/shows/${show.id}/episodes`, {}, 3500);
+  if (!Array.isArray(allEps)) return [];
+
+  return allEps
+    .filter(ep => Number(ep.season) === Number(seasonNum))
+    .map(ep => ({
+      ep_num: ep.number || 1,
+      name: (ep.name || "").trim(),
+      en_name: (ep.name || "").trim(),
+      overview: String(ep.summary || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(),
+      air_date: ep.airdate || "",
+      runtime: ep.runtime || 45
+    }));
+}
+
+async function translateEpisodeTitlesBatch(titles, targetLang) {
+  if (!navigator.onLine || targetLang !== "he" || !titles.length) return titles;
+  const out = titles.slice();
+  const pendingIdx = [];
+
+  titles.forEach((txt, idx) => {
+    const clean = (txt || "").trim();
+    if (!clean || !needsTranslation(clean, targetLang)) return;
+    const cKey = `ep_${targetLang}:${clean.toLowerCase()}`;
+    if (transLocalCache[cKey]) out[idx] = transLocalCache[cKey];
+    else pendingIdx.push(idx);
+  });
+
+  // תרגום מרוכז בקבוצות קטנות (בקשה אחת מהירה לכל העונה)
+  let ptr = 0;
+  while (ptr < pendingIdx.length) {
+    const batchIdx = [];
+    let charCount = 0;
+    while (ptr < pendingIdx.length && batchIdx.length < 22 && charCount < 1100) {
+      const idx = pendingIdx[ptr];
+      batchIdx.push(idx);
+      charCount += titles[idx].length + 2;
+      ptr++;
+    }
+    const joined = batchIdx.map(i => titles[i].replace(/\r?\n/g, " ")).join("\n");
+    const gtx = await fetchJsonWithTimeout(
+      `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(joined)}`,
+      {},
+      2600
+    );
+    if (Array.isArray(gtx?.[0])) {
+      const mergedText = gtx[0].map(seg => seg?.[0] || "").join("");
+      const splitLines = mergedText.split(/\r?\n/).map(s => s.trim());
+      if (splitLines.length === batchIdx.length) {
+        batchIdx.forEach((origIdx, k) => {
+          if (splitLines[k]) {
+            out[origIdx] = splitLines[k];
+            transLocalCache[`ep_${targetLang}:${titles[origIdx].trim().toLowerCase()}`] = splitLines[k];
+          }
+        });
+        saveTransCache();
+      }
+    }
+  }
+  return out;
+}
+
 async function loadSeasonEpisodes(item, seasonNum) {
   const container = document.getElementById("episodesContainer");
   if (!container) return;
-  container.innerHTML = `<div style="padding:8px;">${renderInlineLoader(`טוען פרקי עונה ${seasonNum}...`)}</div>`;
+  const loadToken = `${item.key}_${seasonNum}_${Date.now()}`;
+  container.dataset.loadToken = loadToken;
+  container.innerHTML = `<div style="padding:8px;">${renderInlineLoader(`טוען כותרות פרקי עונה ${seasonNum}...`)}</div>`;
 
   let episodes = [];
-  if (state.settings.tmdbKey.trim()) {
+  const hasTmdb = Boolean((state.settings.tmdbKey || "").trim());
+
+  // 1) שליפה מ-TMDB בשפת האפליקציה + השלמה אוטומטית מ-en-US לכל פרק שכותרתו חסרה או גנרית ("פרק 1")
+  if (hasTmdb) {
     try {
       const data = await tmdbFetch(`/tv/${item.id}/season/${seasonNum}`);
-      episodes = (data?.episodes || []).map(ep => ({
-        ep_num: ep.episode_number,
-        name: ep.name || `פרק ${ep.episode_number}`,
-        air_date: ep.air_date || "",
-        runtime: ep.runtime || 45
-      }));
+      const rawEps = data?.episodes || [];
+      const needsEnTitles = state.settings.lang !== "en" && rawEps.some(ep => isGenericEpisodeTitle(ep.name, ep.episode_number));
+
+      let enMap = new Map();
+      if (needsEnTitles || rawEps.length === 0) {
+        const enData = await tmdbFetch(`/tv/${item.id}/season/${seasonNum}`, { language: "en-US" }).catch(() => null);
+        (enData?.episodes || []).forEach(ep => enMap.set(ep.episode_number, ep));
+      }
+
+      const sourceList = rawEps.length > 0 ? rawEps : Array.from(enMap.values());
+      episodes = sourceList.map(ep => {
+        const enEp = enMap.get(ep.episode_number);
+        const locGeneric = isGenericEpisodeTitle(ep.name, ep.episode_number);
+        const enReal = enEp && !isGenericEpisodeTitle(enEp.name, ep.episode_number) ? enEp.name.trim() : "";
+        const chosenName = (!locGeneric && ep.name) ? ep.name.trim() : (enReal || ep.name || "");
+        return {
+          ep_num: ep.episode_number,
+          name: chosenName,
+          en_name: enReal && enReal !== chosenName ? enReal : (locGeneric ? enReal : ""),
+          overview: (ep.overview || enEp?.overview || "").trim(),
+          air_date: ep.air_date || enEp?.air_date || "",
+          runtime: ep.runtime || enEp?.runtime || 45
+        };
+      });
     } catch {
       episodes = [];
     }
   }
-  // Fallback אם במצב הדגמה ללא מפתח TMDB
+
+  // 2) גיבוי אוטומטי מ-TVMaze (חינמי ללא מפתח!) אם אין TMDB או שכל הכותרות עדיין גנריות
+  const allGeneric = episodes.length === 0 || episodes.every(ep => isGenericEpisodeTitle(ep.name, ep.ep_num));
+  if (allGeneric && navigator.onLine) {
+    const tvmEps = await fetchTvMazeSeasonEpisodes(item, seasonNum).catch(() => []);
+    if (tvmEps.length > 0) {
+      if (episodes.length === 0) {
+        episodes = tvmEps;
+      } else {
+        const tvmMap = new Map(tvmEps.map(e => [e.ep_num, e]));
+        episodes = episodes.map(ep => {
+          const hit = tvmMap.get(ep.ep_num);
+          if (hit && isGenericEpisodeTitle(ep.name, ep.ep_num) && !isGenericEpisodeTitle(hit.name, ep.ep_num)) {
+            return { ...ep, name: hit.name, en_name: hit.en_name, overview: ep.overview || hit.overview, air_date: ep.air_date || hit.air_date, runtime: ep.runtime || hit.runtime };
+          }
+          return ep;
+        });
+      }
+    }
+  }
+
+  // 3) תרגום מרוכז ומהיר לעברית עבור כותרות שנמשכו באנגלית (כשהאפליקציה בעברית)
+  if (state.settings.lang === "he" && episodes.length > 0) {
+    const rawNames = episodes.map(ep => (!isGenericEpisodeTitle(ep.name, ep.ep_num) ? ep.name : ""));
+    const translatedNames = await translateEpisodeTitlesBatch(rawNames, "he");
+    episodes = episodes.map((ep, idx) => {
+      const tr = translatedNames[idx];
+      if (tr && tr !== ep.name) {
+        return { ...ep, en_name: ep.en_name || ep.name, name: tr };
+      }
+      return ep;
+    });
+  }
+
+  // 4) גיבוי אחרון (אופליין מלא בלבד)
   if (episodes.length === 0) {
-    const estCount = Math.max(6, Math.round((item.number_of_episodes || 10) / (item.number_of_seasons || 1)));
-    episodes = Array.from({ length: Math.min(estCount, 24) }, (_, i) => ({
+    const metaSeason = (item.seasons_meta || []).find(s => Number(s.season_number) === Number(seasonNum));
+    const estCount = Number(metaSeason?.episode_count) || Math.max(6, Math.round((item.number_of_episodes || 10) / (item.number_of_seasons || 1)));
+    episodes = Array.from({ length: Math.min(estCount, 30) }, (_, i) => ({
       ep_num: i + 1,
       name: `פרק ${i + 1}`,
+      en_name: "",
+      overview: "",
       air_date: item.release_year || "",
       runtime: 45
     }));
+  } else {
+    episodes = episodes.map(ep => ({
+      ...ep,
+      name: ep.name || `פרק ${ep.ep_num}`
+    }));
   }
+
+  // מוודא שהמשתמש לא עבר בינתיים לעונה אחרת בזמן הטעינה
+  if (container.dataset.loadToken !== loadToken) return;
 
   item.watchedEpisodes = item.watchedEpisodes || {};
   const allWatched = episodes.every(ep => Boolean(item.watchedEpisodes[`S${seasonNum}E${ep.ep_num}`]));
@@ -4075,12 +4223,14 @@ async function loadSeasonEpisodes(item, seasonNum) {
     ${episodes.map(ep => {
       const epKey = `S${seasonNum}E${ep.ep_num}`;
       const checked = Boolean(item.watchedEpisodes[epKey]);
+      const showEnSub = ep.en_name && ep.en_name.toLowerCase() !== ep.name.toLowerCase();
       return `
         <label class="episode-row ${checked ? "ep-watched" : ""}">
           <input type="checkbox" data-ep-key="${epKey}" data-ep-runtime="${ep.runtime}" ${checked ? "checked" : ""} />
           <div class="ep-info">
-            <div class="ep-title">E${ep.ep_num} — ${escapeHtml(ep.name)}</div>
-            <div class="ep-meta">${escapeHtml(ep.air_date)} • ${ep.runtime} ${t("mins")}</div>
+            <div class="ep-title" dir="auto"><span class="ep-num-tag">E${ep.ep_num}</span> ${escapeHtml(ep.name)}${showEnSub ? ` <span class="ep-en-sub" dir="ltr">(${escapeHtml(ep.en_name)})</span>` : ""}</div>
+            ${ep.overview ? `<div class="ep-overview" dir="auto">${escapeHtml(ep.overview)}</div>` : ""}
+            <div class="ep-meta">${escapeHtml(ep.air_date)}${ep.air_date ? " • " : ""}${ep.runtime} ${t("mins")}</div>
           </div>
         </label>
       `;
