@@ -2571,9 +2571,20 @@ async function enrichMediaItem(raw) {
       append_to_response: "videos,credits,watch/providers,external_ids,translations"
     });
 
+    const enTranslations = (detail.translations?.translations || []).filter(tr => tr.iso_639_1 === "en");
+    const bestEnTrans = enTranslations.find(tr => tr.iso_3166_1 === "US" && (tr.data?.title || tr.data?.name))
+      || enTranslations.find(tr => tr.data?.title || tr.data?.name)
+      || enTranslations[0]
+      || {};
+    const enTrans = bestEnTrans.data || {};
+    const initialEnTitle = (
+      (detail.original_language === "en" ? (detail.original_title || detail.original_name) : "") ||
+      enTrans.title || enTrans.name || ""
+    ).trim();
+
     let enFallback = null;
     const localizedTrailer = pickBestTrailer(detail.videos?.results || []);
-    if (!localizedTrailer || !detail.overview) {
+    if (!localizedTrailer || !detail.overview || !initialEnTitle) {
       enFallback = await tmdbFetch(`/${type}/${raw.id}`, {
         language: "en-US",
         append_to_response: "videos"
@@ -2620,11 +2631,12 @@ async function enrichMediaItem(raw) {
     const isJapaneseAnime = (detail.genres || []).some(g => g.id === 16) &&
       (detail.original_language === "ja" || (detail.origin_country || []).includes("JP"));
 
-    const enTrans = (detail.translations?.translations || []).find(tr => tr.iso_639_1 === "en")?.data || {};
     const rawOverview = detail.overview || enFallback?.overview || enTrans.overview || "";
-    const enTitle = enTrans.title || enTrans.name || enFallback?.title || enFallback?.name ||
-      (detail.original_language === "en" ? (detail.original_title || detail.original_name) : "") ||
-      raw.original_title || raw.original_name || detail.title || detail.name || "";
+    const enTitle = (
+      initialEnTitle ||
+      enFallback?.title || enFallback?.name ||
+      raw.original_title || raw.original_name || detail.title || detail.name || ""
+    ).trim();
 
     const [mdblist, omdb, tvMazeNext, malData, finalOverview] = await Promise.all([
       fetchMdbListRatings(type, detail.id, imdbId),
@@ -3558,7 +3570,7 @@ async function openDetailModal(rawItem) {
 
  const key = itemKey(rawItem.media_type, rawItem.id);
   let item = state.library[key] ? { ...rawItem, ...state.library[key] } : rawItem;
-  const needsEnrich = !item.enriched || (state.settings.tmdbKey && (!item.cast || item.cast.length === 0 || !item.imdb_id || !item.en_title));
+  const needsEnrich = !item.enriched || (state.settings.tmdbKey && (!item.cast || item.cast.length === 0 || !item.imdb_id || !item.en_title || /[\u0590-\u05FF]/.test(item.en_title)));
   if (needsEnrich) {
     item = await enrichMediaItem(item);
   } else if (needsTranslation(item.overview, state.settings.lang)) {
@@ -3706,6 +3718,12 @@ function renderDetailModal(item) {
     </div>`;
 
   const ratingsHtml = renderRatingsChipsHtml(item);
+  const officialEnTitle = getBestEnglishTitle(item);
+  const showOfficialEnTitle = Boolean(
+    officialEnTitle &&
+    /[A-Za-z]/.test(officialEnTitle) &&
+    officialEnTitle.toLowerCase() !== (item.title || "").trim().toLowerCase()
+  );
 
   const providersHtml = renderProvidersHtml(item, false);
 
@@ -3736,6 +3754,7 @@ function renderDetailModal(item) {
           ${isOngoing && item.next_episode_to_air?.air_date ? `<span class="badge badge-next-ep">🔔 ${t("nextEpisode")}: ${escapeHtml(item.next_episode_to_air.air_date)} (S${item.next_episode_to_air.season_number}E${item.next_episode_to_air.episode_number})</span>` : ""}
         </div>
         <h2 class="modal-title">${escapeHtml(item.title)}</h2>
+        ${showOfficialEnTitle ? `<div id="modalOfficialEnTitle" class="modal-en-title" title="לחץ להעתקת השם הרשמי באנגלית"><span dir="ltr">${escapeHtml(officialEnTitle)}</span></div>` : ""}
         <div class="card-ratings-row">${ratingsHtml}</div>
         <div class="card-meta-row">
           <span>${isTv
@@ -3851,6 +3870,13 @@ function renderDetailModal(item) {
       scheduleUiRefresh();
       showToast(`עודכן לקטגוריה: ${newCat.toUpperCase()}`, "success");
     });
+  });
+
+  document.getElementById("modalOfficialEnTitle")?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(officialEnTitle);
+      showToast(`📋 הועתק: ${officialEnTitle}`, "success");
+    } catch {}
   });
 
   document.getElementById("btnOpenShareFromModal")?.addEventListener("click", () => openShareModal(item));
