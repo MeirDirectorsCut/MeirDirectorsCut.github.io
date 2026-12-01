@@ -685,6 +685,7 @@ function compactItemForLocalCache(it) {
     notes: (it.notes || "").slice(0, 500),
     links: (it.links || []).slice(0, 10),
     watchedEpisodes: it.watchedEpisodes || {},
+    lastWatchedEp: it.lastWatchedEp || "",
     createdAt: it.createdAt || "",
     updatedAt: it.updatedAt || "",
     enriched: Boolean(it.enriched)
@@ -2560,6 +2561,7 @@ async function enrichMediaItem(raw) {
       notes: existing?.notes || "",
       links: existing?.links || [],
       watchedEpisodes: existing?.watchedEpisodes || {},
+      lastWatchedEp: existing?.lastWatchedEp || "",
       matchScore: raw.matchScore || cachedRich.matchScore || null,
       createdAt: existing?.createdAt || cachedRich.createdAt,
       updatedAt: existing?.updatedAt || cachedRich.updatedAt
@@ -2726,6 +2728,7 @@ async function enrichMediaItem(raw) {
       notes: existing?.notes || "",
       links: existing?.links || [],
       watchedEpisodes: existing?.watchedEpisodes || {},
+      lastWatchedEp: existing?.lastWatchedEp || "",
       matchScore: raw.matchScore || null,
       createdAt: existing?.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -2755,6 +2758,7 @@ async function enrichMediaItem(raw) {
       notes: existing?.notes || "",
       links: existing?.links || [],
       watchedEpisodes: existing?.watchedEpisodes || {},
+      lastWatchedEp: existing?.lastWatchedEp || "",
       enriched: true
     };
   }
@@ -3737,9 +3741,13 @@ function renderDetailModal(item) {
   const hasLegacyPrivate = Boolean((item.notes && item.notes.trim()) || (item.links && item.links.length > 0));
 
   const seasonsCount = item.number_of_seasons || (item.seasons_meta?.length || 0);
+  const lastWatched = isTv ? getLastWatchedEpisodeInfo(item) : null;
+  const initialSeason = lastWatched && seasonsCount > 0
+    ? Math.min(seasonsCount, Math.max(1, lastWatched.season))
+    : 1;
   const seasonPillsHtml = isTv && seasonsCount > 0
     ? Array.from({ length: seasonsCount }, (_, i) => i + 1).map(n =>
-        `<button class="season-pill ${n === 1 ? "active" : ""}" data-season-num="${n}">עונה ${n}</button>`
+        `<button class="season-pill ${n === initialSeason ? "active" : ""}" data-season-num="${n}">עונה ${n}</button>`
       ).join("")
     : "";
 
@@ -3769,6 +3777,9 @@ function renderDetailModal(item) {
         <div class="card-genres-row">${renderGenresHtml(item, 10)}</div>
         <p dir="auto" style="line-height:1.6;color:#e2e8f0;font-size:0.93rem;unicode-bidi:plaintext;">${escapeHtml(item.overview || "")}</p>
       </div>
+
+      <!-- פס "סמן וי" בפרונט — סימון מהיר של הפרק הבא מיד אחרי האחרון שסימנת -->
+      ${isTv && seasonsCount > 0 ? `<div id="modalQuickNextEpBar" class="quick-next-ep-bar"></div>` : ""}
 
       <!-- שינוי קטגוריה מהיר + שיתוף + AI -->
       <div class="modal-cat-bar">
@@ -4085,7 +4096,15 @@ function renderDetailModal(item) {
 
   if (isTv && seasonsCount > 0) {
     updateEpisodeProgressBadge(item);
-    loadSeasonEpisodes(item, 1);
+    renderModalQuickNextBar(item);
+
+    const activePill = content.querySelector(`.season-pill[data-season-num="${initialSeason}"]`);
+    if (activePill) {
+      requestAnimationFrame(() => activePill.scrollIntoView({ behavior: "instant", inline: "center", block: "nearest" }));
+    }
+
+    loadSeasonEpisodes(item, initialSeason, { focusEpKey: lastWatched?.key || "" });
+
     content.querySelectorAll("[data-season-num]").forEach(btn => {
       btn.addEventListener("click", () => {
         content.querySelectorAll("[data-season-num]").forEach(b => b.classList.remove("active"));
@@ -4101,6 +4120,112 @@ function updateEpisodeProgressBadge(item) {
   if (!el) return;
   const watchedCount = Object.keys(item.watchedEpisodes || {}).length;
   el.textContent = `${watchedCount} / ${item.number_of_episodes || "?"} נצפו`;
+}
+
+function renderModalQuickNextBar(item) {
+  const bar = document.getElementById("modalQuickNextEpBar");
+  if (!bar || !item || item.media_type !== "tv") return;
+
+  const lastInfo = getLastWatchedEpisodeInfo(item);
+  const nextInfo = getNextEpisodeAfter(item, lastInfo);
+
+  if (!lastInfo && !nextInfo) {
+    bar.classList.add("hidden");
+    return;
+  }
+
+  bar.classList.remove("hidden");
+  const statusHtml = lastInfo
+    ? `<span>פרק אחרון שסימנת: <strong>${escapeHtml(lastInfo.key)}</strong></span>`
+    : `<span>טרם סימנת פרקים בסדרה זו</span>`;
+
+  bar.innerHTML = `
+    <div class="quick-next-ep-info">${statusHtml}</div>
+    <div class="quick-next-ep-actions">
+      ${nextInfo ? `<button id="btnModalQuickCheckNext" type="button" class="btn btn-sm btn-primary">✓ סמן וי (${escapeHtml(nextInfo.key)})</button>` : `<span class="badge badge-ongoing">🏆 צפית בכל הפרקים!</span>`}
+      ${lastInfo ? `<button id="btnModalJumpLastEp" type="button" class="btn btn-sm btn-glass">↓ קפוץ ל-${escapeHtml(lastInfo.key)}</button>` : ""}
+    </div>
+  `;
+
+  document.getElementById("btnModalQuickCheckNext")?.addEventListener("click", () => {
+    markNextEpisodeFromModal(item);
+  });
+
+  document.getElementById("btnModalJumpLastEp")?.addEventListener("click", () => {
+    if (!lastInfo) return;
+    const activeSeasonNum = Number(document.querySelector("#seasonPillsWrap .season-pill.active")?.getAttribute("data-season-num") || 0);
+    if (activeSeasonNum === lastInfo.season) {
+      focusEpisodeRowInModal(lastInfo.key);
+    } else {
+      switchModalSeasonAndFocus(item, lastInfo.season, lastInfo.key);
+    }
+  });
+}
+
+function focusEpisodeRowInModal(epKey) {
+  if (!epKey) return;
+  const container = document.getElementById("episodesContainer");
+  if (!container) return;
+  container.querySelectorAll(".episode-row.ep-last-watched").forEach(r => r.classList.remove("ep-last-watched"));
+  const cb = container.querySelector(`input[data-ep-key="${epKey}"]`);
+  const row = cb?.closest(".episode-row");
+  if (!row) return;
+  row.classList.add("ep-last-watched");
+  setTimeout(() => {
+    if (document.body.contains(row)) {
+      row.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, 90);
+}
+
+function switchModalSeasonAndFocus(item, seasonNum, epKey) {
+  const pillsWrap = document.getElementById("seasonPillsWrap");
+  if (pillsWrap) {
+    pillsWrap.querySelectorAll(".season-pill").forEach(b => {
+      b.classList.toggle("active", Number(b.getAttribute("data-season-num")) === Number(seasonNum));
+    });
+    const pill = pillsWrap.querySelector(`.season-pill[data-season-num="${seasonNum}"]`);
+    pill?.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+  }
+  loadSeasonEpisodes(item, seasonNum, { focusEpKey: epKey });
+}
+
+async function markNextEpisodeFromModal(item) {
+  const lastInfo = getLastWatchedEpisodeInfo(item);
+  const nextInfo = getNextEpisodeAfter(item, lastInfo);
+  if (!nextInfo) return;
+
+  item.watchedEpisodes = item.watchedEpisodes || {};
+  const existingCb = document.querySelector(`#episodesContainer input[data-ep-key="${nextInfo.key}"]`);
+  const runtime = Number(existingCb?.getAttribute("data-ep-runtime")) || 45;
+
+  item.watchedEpisodes[nextInfo.key] = runtime;
+  item.lastWatchedEp = nextInfo.key;
+  if (!item.category) item.category = "watched";
+  item.updatedAt = new Date().toISOString();
+
+  await saveItemToCloud(item);
+  updateEpisodeProgressBadge(item);
+  renderModalQuickNextBar(item);
+  renderLibrary();
+  renderStats();
+
+  const activeSeasonNum = Number(document.querySelector("#seasonPillsWrap .season-pill.active")?.getAttribute("data-season-num") || 0);
+  if (activeSeasonNum === nextInfo.season && existingCb) {
+    existingCb.checked = true;
+    existingCb.closest(".episode-row")?.classList.add("ep-watched");
+    const seasonNextBtn = document.getElementById("btnSeasonQuickCheckNext");
+    const afterNext = getNextEpisodeAfter(item, nextInfo);
+    if (seasonNextBtn) {
+      if (afterNext) seasonNextBtn.textContent = `✓ סמן וי (${afterNext.key})`;
+      else seasonNextBtn.remove();
+    }
+    focusEpisodeRowInModal(nextInfo.key);
+  } else {
+    switchModalSeasonAndFocus(item, nextInfo.season, nextInfo.key);
+  }
+
+  showToast(`✓ סומן וי על ${nextInfo.key} בסדרה "${item.title}"`, "success");
 }
 
 function isGenericEpisodeTitle(name, epNum) {
@@ -4183,7 +4308,7 @@ async function translateEpisodeTitlesBatch(titles, targetLang) {
   return out;
 }
 
-async function loadSeasonEpisodes(item, seasonNum) {
+async function loadSeasonEpisodes(item, seasonNum, opts = {}) {
   const container = document.getElementById("episodesContainer");
   if (!container) return;
   const loadToken = `${item.key}_${seasonNum}_${Date.now()}`;
@@ -4281,22 +4406,37 @@ async function loadSeasonEpisodes(item, seasonNum) {
   // מוודא שהמשתמש לא עבר בינתיים לעונה אחרת בזמן הטעינה
   if (container.dataset.loadToken !== loadToken) return;
 
+  // עדכון מספר הפרקים המדויק של העונה הנוכחית בזיכרון לחישוב מדויק של הפרק הבא
+  if (episodes.length > 0) {
+    item.seasons_meta = Array.isArray(item.seasons_meta) ? item.seasons_meta.slice() : [];
+    const sIdx = item.seasons_meta.findIndex(s => Number(s.season_number) === Number(seasonNum));
+    if (sIdx !== -1) item.seasons_meta[sIdx] = { ...item.seasons_meta[sIdx], episode_count: episodes.length };
+    else item.seasons_meta.push({ season_number: Number(seasonNum), name: `עונה ${seasonNum}`, episode_count: episodes.length });
+    item.seasons_meta.sort((a, b) => Number(a.season_number) - Number(b.season_number));
+  }
+
   item.watchedEpisodes = item.watchedEpisodes || {};
   const allWatched = episodes.every(ep => Boolean(item.watchedEpisodes[`S${seasonNum}E${ep.ep_num}`]));
+  const lastInfo = getLastWatchedEpisodeInfo(item);
+  const nextInfo = getNextEpisodeAfter(item, lastInfo);
 
   container.innerHTML = `
     <div class="season-header-bar">
       <span class="muted-text">עונה ${seasonNum} (${episodes.length} ${t("episodes")})</span>
-      <button id="btnToggleWholeSeason" class="btn btn-sm ${allWatched ? "btn-danger" : "btn-accent"}">
-        ${allWatched ? `✕ ${t("unmarkWholeSeason")}` : `✓ ${t("markWholeSeason")}`}
-      </button>
+      <div class="season-header-actions">
+        ${nextInfo ? `<button id="btnSeasonQuickCheckNext" type="button" class="btn btn-sm btn-primary">✓ סמן וי (${escapeHtml(nextInfo.key)})</button>` : ""}
+        <button id="btnToggleWholeSeason" class="btn btn-sm ${allWatched ? "btn-danger" : "btn-accent"}">
+          ${allWatched ? `✕ ${t("unmarkWholeSeason")}` : `✓ ${t("markWholeSeason")}`}
+        </button>
+      </div>
     </div>
     ${episodes.map(ep => {
       const epKey = `S${seasonNum}E${ep.ep_num}`;
       const checked = Boolean(item.watchedEpisodes[epKey]);
+      const isLastMarked = lastInfo?.key === epKey;
       const showEnSub = ep.en_name && ep.en_name.toLowerCase() !== ep.name.toLowerCase();
       return `
-        <label class="episode-row ${checked ? "ep-watched" : ""}">
+        <label class="episode-row ${checked ? "ep-watched" : ""} ${isLastMarked ? "ep-last-watched" : ""}">
           <input type="checkbox" data-ep-key="${epKey}" data-ep-runtime="${ep.runtime}" ${checked ? "checked" : ""} />
           <div class="ep-info">
             <div class="ep-title" dir="auto"><span class="ep-num-tag">E${ep.ep_num}</span> ${escapeHtml(ep.name)}${showEnSub ? ` <span class="ep-en-sub" dir="ltr">(${escapeHtml(ep.en_name)})</span>` : ""}</div>
@@ -4308,16 +4448,28 @@ async function loadSeasonEpisodes(item, seasonNum) {
     }).join("")}
   `;
 
+  renderModalQuickNextBar(item);
+
+  document.getElementById("btnSeasonQuickCheckNext")?.addEventListener("click", () => {
+    markNextEpisodeFromModal(item);
+  });
+
   document.getElementById("btnToggleWholeSeason")?.addEventListener("click", async () => {
     episodes.forEach(ep => {
       const epKey = `S${seasonNum}E${ep.ep_num}`;
       if (allWatched) delete item.watchedEpisodes[epKey];
       else item.watchedEpisodes[epKey] = ep.runtime;
     });
+    if (!allWatched && episodes.length > 0) {
+      item.lastWatchedEp = `S${seasonNum}E${episodes[episodes.length - 1].ep_num}`;
+    } else {
+      item.lastWatchedEp = getLastWatchedEpisodeInfo(item)?.key || "";
+    }
     if (!item.category) item.category = "watched";
     item.updatedAt = new Date().toISOString();
     await saveItemToCloud(item);
     updateEpisodeProgressBadge(item);
+    renderModalQuickNextBar(item);
     loadSeasonEpisodes(item, seasonNum);
     renderLibrary();
     renderStats();
@@ -4327,17 +4479,36 @@ async function loadSeasonEpisodes(item, seasonNum) {
     cb.addEventListener("change", async () => {
       const epKey = cb.getAttribute("data-ep-key");
       const runtime = Number(cb.getAttribute("data-ep-runtime")) || 45;
-      if (cb.checked) item.watchedEpisodes[epKey] = runtime;
-      else delete item.watchedEpisodes[epKey];
+      if (cb.checked) {
+        item.watchedEpisodes[epKey] = runtime;
+        item.lastWatchedEp = epKey;
+      } else {
+        delete item.watchedEpisodes[epKey];
+        if (item.lastWatchedEp === epKey) {
+          item.lastWatchedEp = getLastWatchedEpisodeInfo(item)?.key || "";
+        }
+      }
       cb.closest(".episode-row").classList.toggle("ep-watched", cb.checked);
+      container.querySelectorAll(".episode-row.ep-last-watched").forEach(r => r.classList.remove("ep-last-watched"));
+      if (item.lastWatchedEp) {
+        container.querySelector(`input[data-ep-key="${item.lastWatchedEp}"]`)?.closest(".episode-row")?.classList.add("ep-last-watched");
+      }
       if (!item.category) item.category = "watched";
       item.updatedAt = new Date().toISOString();
       await saveItemToCloud(item);
       updateEpisodeProgressBadge(item);
+      renderModalQuickNextBar(item);
+      const seasonNextBtn = document.getElementById("btnSeasonQuickCheckNext");
+      const updatedNext = getNextEpisodeAfter(item, getLastWatchedEpisodeInfo(item));
+      if (seasonNextBtn && updatedNext) seasonNextBtn.textContent = `✓ סמן וי (${updatedNext.key})`;
       renderLibrary();
       renderStats();
     });
   });
+
+  if (opts.focusEpKey) {
+    focusEpisodeRowInModal(opts.focusEpKey);
+  }
 }
 
 // =========================================================================
@@ -4754,6 +4925,74 @@ function fuzzyMatchesQuery(haystack, rawQuery) {
   });
 }
 
+function parseEpKey(epKey) {
+  const m = String(epKey || "").match(/^S(\d+)E(\d+)$/i);
+  if (!m) return null;
+  return { key: `S${Number(m[1])}E${Number(m[2])}`, season: Number(m[1]), ep: Number(m[2]) };
+}
+
+function getLastWatchedEpisodeInfo(item) {
+  const watchedMap = item?.watchedEpisodes || {};
+  const keys = Object.keys(watchedMap);
+  if (keys.length === 0) return null;
+
+  if (item.lastWatchedEp && watchedMap[item.lastWatchedEp]) {
+    const parsed = parseEpKey(item.lastWatchedEp);
+    if (parsed) return parsed;
+  }
+
+  let best = null;
+  keys.forEach(k => {
+    const p = parseEpKey(k);
+    if (!p) return;
+    if (!best || p.season > best.season || (p.season === best.season && p.ep > best.ep)) {
+      best = p;
+    }
+  });
+  return best;
+}
+
+function getNextEpisodeAfter(item, lastInfo = null) {
+  if (!item || item.media_type !== "tv") return null;
+  const watchedMap = item.watchedEpisodes || {};
+  const seasonsCount = Math.max(1, Number(item.number_of_seasons || 0) || (item.seasons_meta?.length || 0));
+  const totalEps = Number(item.number_of_episodes || 0);
+  const avgPerSeason = Math.max(1, Math.ceil((totalEps || seasonsCount * 12) / seasonsCount));
+
+  const seasons = Array.isArray(item.seasons_meta) && item.seasons_meta.length > 0
+    ? item.seasons_meta
+        .filter(s => Number(s.season_number) > 0)
+        .map(s => ({ season_number: Number(s.season_number), episode_count: Math.max(1, Number(s.episode_count || avgPerSeason)) }))
+        .sort((a, b) => a.season_number - b.season_number)
+    : Array.from({ length: seasonsCount }, (_, i) => ({ season_number: i + 1, episode_count: avgPerSeason }));
+
+  // 1) מחפש קודם את הפרק הראשון שטרם סומן מיד אחרי הפרק האחרון שסומן
+  if (lastInfo) {
+    for (const s of seasons) {
+      if (s.season_number < lastInfo.season) continue;
+      const startEp = s.season_number === lastInfo.season ? lastInfo.ep + 1 : 1;
+      for (let e = startEp; e <= s.episode_count; e++) {
+        const key = `S${s.season_number}E${e}`;
+        if (!watchedMap[key]) return { key, season: s.season_number, ep: e };
+      }
+    }
+    // אם המשתמש הגיע לסוף עונה שטרם הוגדרה לה מטא-דאטה מדויקת, עובר לפרק 1 של העונה הבאה
+    if (lastInfo.season < seasonsCount) {
+      const nextKey = `S${lastInfo.season + 1}E1`;
+      if (!watchedMap[nextKey]) return { key: nextKey, season: lastInfo.season + 1, ep: 1 };
+    }
+  }
+
+  // 2) אם אין פרקים אחרי האחרון (או שטרם סומן אף פרק) — מחפש את הפרק הראשון שעדיין לא סומן
+  for (const s of seasons) {
+    for (let e = 1; e <= s.episode_count; e++) {
+      const key = `S${s.season_number}E${e}`;
+      if (!watchedMap[key]) return { key, season: s.season_number, ep: e };
+    }
+  }
+  return null;
+}
+
 function getTvWatchingProgress(item) {
   if (!item) return null;
   const watchedMap = item.watchedEpisodes || {};
@@ -4768,36 +5007,17 @@ function getTvWatchingProgress(item) {
   // נשאר ב-"בצפייה כעת" עד שסימנת את כל הפרקים הקיימים בסדרה
   if (totalEps > 0 && watchedCount >= totalEps) return null;
 
-  // איתור מדויק של הפרק הבא שטרם נצפה
-  let nextSeason = 1, nextEp = 1;
-  const seasons = Array.isArray(item.seasons_meta) && item.seasons_meta.length > 0
-    ? item.seasons_meta
-    : Array.from({ length: Math.max(1, item.number_of_seasons || 1) }, (_, i) => ({
-        season_number: i + 1,
-        episode_count: Math.max(1, Math.ceil((totalEps || 12) / Math.max(1, item.number_of_seasons || 1)))
-      }));
-
-  let foundNext = false;
-  for (const s of seasons) {
-    const epCnt = Number(s.episode_count || 12);
-    for (let e = 1; e <= epCnt; e++) {
-      if (!watchedMap[`S${s.season_number}E${e}`]) {
-        nextSeason = s.season_number;
-        nextEp = e;
-        foundNext = true;
-        break;
-      }
-    }
-    if (foundNext) break;
-  }
-
+  const lastInfo = getLastWatchedEpisodeInfo(item);
+  const nextInfo = getNextEpisodeAfter(item, lastInfo);
   const pct = totalEps > 0 ? Math.min(99, Math.round((watchedCount / totalEps) * 100)) : Math.min(95, watchedCount * 8);
+
   return {
     watchedCount,
     totalEps: totalEps || "?",
     pct,
-    nextKey: foundNext ? `S${nextSeason}E${nextEp}` : null,
-    nextLabel: foundNext ? `S${nextSeason}E${nextEp}` : (item.next_episode_to_air ? `ממתין ל-S${item.next_episode_to_air.season_number}E${item.next_episode_to_air.episode_number}` : "מעודכן עד לפרק האחרון")
+    lastKey: lastInfo?.key || null,
+    nextKey: nextInfo?.key || null,
+    nextLabel: nextInfo?.key || (item.next_episode_to_air ? `ממתין ל-S${item.next_episode_to_air.season_number}E${item.next_episode_to_air.episode_number}` : "מעודכן עד לפרק האחרון")
   };
 }
 
@@ -4832,7 +5052,7 @@ function renderContinueWatchingSection(allItems) {
         </div>
         <div class="cw-progress-track"><div class="cw-progress-fill" style="width:${prog.pct}%"></div></div>
         <div class="cw-actions">
-          ${prog.nextKey ? `<button type="button" class="btn btn-primary" data-cw-next="${escapeHtml(item.key)}" data-cw-ep="${escapeHtml(prog.nextKey)}">✓ סמן ${escapeHtml(prog.nextKey)}</button>` : ""}
+          ${prog.nextKey ? `<button type="button" class="btn btn-primary" data-cw-next="${escapeHtml(item.key)}" data-cw-ep="${escapeHtml(prog.nextKey)}">✓ סמן וי (${escapeHtml(prog.nextKey)})</button>` : ""}
           <button type="button" class="btn btn-glass" data-cw-open="${escapeHtml(item.key)}">📺 פרקים</button>
         </div>
       </div>
@@ -4854,16 +5074,16 @@ function renderContinueWatchingSection(allItems) {
       if (!it || !epKey) return;
       it.watchedEpisodes = it.watchedEpisodes || {};
       it.watchedEpisodes[epKey] = 45;
+      it.lastWatchedEp = epKey;
       if (!it.category) it.category = "watched";
       it.updatedAt = new Date().toISOString();
       await saveItemToCloud(it);
       renderLibrary();
       renderStats();
-      showToast(`✓ סומן ${epKey} בסדרה "${it.title}"`, "success");
+      showToast(`✓ סומן וי על ${epKey} בסדרה "${it.title}"`, "success");
     });
   });
 }
-
 // =========================================================================
 // 📚 דף 2: הספרייה שלי לפי קטגוריות + עריכה מלאה
 // =========================================================================
