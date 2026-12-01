@@ -847,69 +847,75 @@ function renderSkeletonCards(count = 6) {
   return Array.from({ length: count }, () => `<div class="skeleton-card"></div>`).join("");
 }
 
-// 👆 החלקה הצידה (ימינה או שמאלה) לסגירת בועות קופצות, התראות ומודלים
+// 👆 החלקה מיידית הצידה (ימינה או שמאלה — גם במשיכה קצרה וגם בהחלקה מהירה) לסגירת התראות קופצות
 function attachSwipeToDismiss(el, onDismiss, opts = {}) {
   if (!el || el.dataset.swipeDismissBound) return;
   el.dataset.swipeDismissBound = "1";
-  const threshold = opts.threshold || 75;
+  const threshold = opts.threshold || 42;
   const ignoreSelector = opts.ignoreSelector || "button, a, input, textarea, select";
-  const requireHorizontalRatio = opts.ratio || 1.25;
 
-  let startX = 0, startY = 0, dx = 0, dy = 0, active = false, locked = false;
+  let startX = 0, startY = 0, startTs = 0, dx = 0, active = false, captured = false;
 
   el.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
     if (ignoreSelector && e.target.closest(ignoreSelector)) return;
     startX = e.clientX;
     startY = e.clientY;
-    dx = 0; dy = 0; active = true; locked = false;
-  }, { passive: true });
+    startTs = Date.now();
+    dx = 0;
+    active = true;
+    captured = false;
+    el.style.transition = "none";
+  });
 
   el.addEventListener("pointermove", (e) => {
     if (!active) return;
     dx = e.clientX - startX;
-    dy = e.clientY - startY;
-    if (!locked) {
-      if (Math.abs(dy) > 14 && Math.abs(dy) * requireHorizontalRatio > Math.abs(dx)) {
-        active = false; // גלילה אנכית רגילה — לא מפריעים
+    const dy = e.clientY - startY;
+    if (!captured) {
+      if (Math.abs(dx) > 6 && Math.abs(dx) >= Math.abs(dy) * 0.85) {
+        captured = true;
+        try { el.setPointerCapture(e.pointerId); } catch {}
+      } else if (Math.abs(dy) > 18) {
+        active = false;
         return;
-      }
-      if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * requireHorizontalRatio) {
-        locked = true;
-        el.style.transition = "none";
       } else {
         return;
       }
     }
     el.style.transform = `translate3d(${dx}px, 0, 0)`;
-    el.style.opacity = String(Math.max(0.18, 1 - Math.abs(dx) / 260));
-  }, { passive: true });
+    el.style.opacity = String(Math.max(0.12, 1 - Math.abs(dx) / 180));
+  });
 
-  const finish = () => {
+  const finish = (e) => {
     if (!active) return;
     active = false;
-    if (!locked) return;
-    locked = false;
-    if (Math.abs(dx) >= threshold) {
+    try { if (captured && e?.pointerId !== undefined) el.releasePointerCapture(e.pointerId); } catch {}
+    if (!captured) { el.style.transition = ""; return; }
+    captured = false;
+
+    const elapsed = Math.max(1, Date.now() - startTs);
+    const velocity = Math.abs(dx) / elapsed;
+    if (Math.abs(dx) >= threshold || velocity >= 0.35) {
       const dir = dx >= 0 ? 1 : -1;
-      el.style.transition = "transform 0.24s ease, opacity 0.22s ease";
-      el.style.transform = `translate3d(${dir * 125}%, 0, 0)`;
+      el.style.transition = "transform 0.18s ease-out, opacity 0.16s ease-out";
+      el.style.transform = `translate3d(${dir * 135}%, 0, 0)`;
       el.style.opacity = "0";
       setTimeout(() => {
         el.style.transition = "";
         el.style.transform = "";
         el.style.opacity = "";
         onDismiss();
-      }, 230);
+      }, 175);
     } else {
-      el.style.transition = "transform 0.22s ease, opacity 0.22s ease";
+      el.style.transition = "transform 0.2s ease, opacity 0.2s ease";
       el.style.transform = "";
       el.style.opacity = "";
     }
   };
 
-  el.addEventListener("pointerup", finish, { passive: true });
-  el.addEventListener("pointercancel", finish, { passive: true });
+  el.addEventListener("pointerup", finish);
+  el.addEventListener("pointercancel", finish);
 }
 
 function showToast(message, type = "info", undoCb = null) {
@@ -926,7 +932,7 @@ function showToast(message, type = "info", undoCb = null) {
     btn.onclick = () => { undoCb(); dismiss(); };
     el.appendChild(btn);
   }
-  attachSwipeToDismiss(el, dismiss, { threshold: 65, ignoreSelector: "button, a", ratio: 1.15 });
+  attachSwipeToDismiss(el, dismiss, { threshold: 40, ignoreSelector: "button, a" });
   container.appendChild(el);
   setTimeout(dismiss, 4500);
 }
@@ -2218,19 +2224,29 @@ function getProviderWatchUrl(providerName, item) {
   const q = encodeURIComponent(enTitle);
   const qLocal = encodeURIComponent(heOrLocalTitle);
 
-  // פלטפורמות גלובליות ראשיות
+  // פלטפורמות ורשתות שידור גלובליות
   if (name.includes("netflix")) return `https://www.netflix.com/search?q=${q}`;
   if (name.includes("disney")) return `https://www.disneyplus.com/search?q=${q}`;
   if (name.includes("amazon") || name.includes("prime video") || name.includes("freevee")) return `https://www.primevideo.com/search/ref=atv_nb_sr?phrase=${q}`;
   if (name.includes("apple tv") || name.includes("apple itunes")) return `https://tv.apple.com/search?term=${q}`;
   if (name === "max" || name.includes("hbo")) return `https://play.max.com/search/result?q=${q}`;
+  if (name === "the cw" || name.includes("cw ") || name.includes(" the cw") || name === "cw") return `https://www.cwtv.com/search/?q=${q}`;
   if (name.includes("crunchyroll")) return `https://www.crunchyroll.com/search?q=${q}`;
   if (name.includes("hidive")) return `https://www.hidive.com/search?q=${q}`;
   if (name.includes("retrocrush")) return `https://www.retrocrush.tv/search?q=${q}`;
-  if (name.includes("paramount")) return `https://www.paramountplus.com/search/?q=${q}`;
+  if (name.includes("paramount") || name.includes("showtime")) return `https://www.paramountplus.com/search/?q=${q}`;
   if (name.includes("skyshowtime")) return `https://www.skyshowtime.com/watch/search?q=${q}`;
   if (name.includes("hulu")) return `https://www.hulu.com/search?q=${q}`;
-  if (name.includes("peacock")) return `https://www.peacocktv.com/search?q=${q}`;
+  if (name.includes("peacock") || name.includes("nbc")) return `https://www.peacocktv.com/search?q=${q}`;
+  if (name.includes("abc")) return `https://abc.com/search?q=${q}`;
+  if (name.includes("cbs")) return `https://www.cbs.com/search/?q=${q}`;
+  if (name.includes("fox") && !name.includes("fx")) return `https://www.fox.com/search/?q=${q}`;
+  if (name === "fx" || name.includes("fxnow")) return `https://www.fxnetworks.com/search?q=${q}`;
+  if (name.includes("syfy")) return `https://www.syfy.com/search?q=${q}`;
+  if (name.includes("usa network")) return `https://www.usanetwork.com/search?q=${q}`;
+  if (name.includes("adult swim")) return `https://www.adultswim.com/search?q=${q}`;
+  if (name.includes("tbs")) return `https://www.tbs.com/search?q=${q}`;
+  if (name.includes("tnt")) return `https://www.tntdrama.com/search?q=${q}`;
   if (name.includes("mgm")) return `https://www.mgmplus.com/search?q=${q}`;
   if (name.includes("starz")) return `https://www.starz.com/us/en/search?q=${q}`;
   if (name.includes("amc")) return `https://www.amcplus.com/search?q=${q}`;
@@ -2250,10 +2266,16 @@ function getProviderWatchUrl(providerName, item) {
   if (name.includes("britbox")) return `https://www.britbox.com/search?q=${q}`;
   if (name.includes("acorn")) return `https://acorn.tv/search?q=${q}`;
   if (name.includes("bbc iplayer")) return `https://www.bbc.co.uk/iplayer/search?q=${q}`;
+  if (name.includes("itvx") || name === "itv") return `https://www.itv.com/watch/search?q=${q}`;
+  if (name.includes("channel 4") || name.includes("all 4")) return `https://www.channel4.com/search?q=${q}`;
+  if (name.includes("kanopy")) return `https://www.kanopy.com/en/search?query=${q}`;
+  if (name.includes("hoopla")) return `https://www.hoopladigital.com/search?q=${q}`;
   if (name.includes("viaplay")) return `https://viaplay.com/search?query=${q}`;
   if (name.includes("crave")) return `https://www.crave.ca/en/search?q=${q}`;
   if (name.includes("stan")) return `https://play.stan.com.au/search?q=${q}`;
   if (name.includes("hotstar")) return `https://www.hotstar.com/explore?search_query=${q}`;
+  if (name.includes("shahid")) return `https://shahid.mbc.net/en/search?q=${q}`;
+  if (name.includes("osn")) return `https://osnplus.com/en-il/search?q=${q}`;
 
   // פלטפורמות ישראליות (שימוש בשם המקומי/אנגלי)
   if (name.includes("yes") || name.includes("sting")) return `https://www.yes.co.il/search?q=${qLocal}`;
@@ -2398,10 +2420,18 @@ function mountYoutubeIframe(container, item) {
   container.innerHTML = `<iframe src="${ytOrigin}/embed/${escapeHtml(item.trailer_key)}?autoplay=1&rel=0&modestbranding=1&iv_load_policy=3&playsinline=1" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>`;
 }
 
+async function findWorkingInvidiousHost() {
+  for (const host of INVIDIOUS_API_HOSTS) {
+    const ok = await fetchJsonWithTimeout(`${host}/api/v1/stats`, {}, 1400);
+    if (ok) return host;
+  }
+  return "";
+}
+
 async function mountSmartTrailerPlayer(container, item) {
   if (!container || !item) return;
 
-  // 1) אם קיים טריילר ב-Vimeo — מנגן מיד בלי פרסומות
+  // 1) טריילר Vimeo — נקי מפרסומות ב-100%
   if (item.vimeo_key) {
     container.innerHTML = `<iframe src="https://player.vimeo.com/video/${escapeHtml(item.vimeo_key)}?autoplay=1&dnt=1" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
     return;
@@ -2418,26 +2448,41 @@ async function mountSmartTrailerPlayer(container, item) {
   const directUrl = await resolveDirectAdFreeTrailerUrl(item.trailer_key);
   if (state.currentModalItem?.key !== item.key || !document.body.contains(container)) return;
 
-  if (!directUrl) {
-    mountYoutubeIframe(container, item);
+  // 2) זרם וידאו HTML5 ישיר — 0 פרסומות
+  if (directUrl) {
+    container.innerHTML = `
+      <video id="adFreeTrailerVideo" controls autoplay playsinline poster="${bgUrl}">
+        <source src="${escapeHtml(directUrl)}" type="video/mp4" />
+      </video>
+    `;
+    const videoEl = container.querySelector("#adFreeTrailerVideo");
+    const fallbackNext = async () => {
+      if (state.currentModalItem?.key !== item.key) return;
+      ADFREE_STREAM_CACHE.delete(item.trailer_key);
+      const invHost = await findWorkingInvidiousHost();
+      if (state.currentModalItem?.key !== item.key || !document.body.contains(container)) return;
+      if (invHost) {
+        container.innerHTML = `<iframe src="${invHost}/embed/${escapeHtml(item.trailer_key)}?autoplay=1&local=true&quality=medium" referrerpolicy="no-referrer" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
+      } else {
+        mountYoutubeIframe(container, item);
+      }
+    };
+    videoEl?.addEventListener("error", fallbackNext, { once: true });
+    videoEl?.querySelector("source")?.addEventListener("error", fallbackNext, { once: true });
+    videoEl?.play?.().catch(() => {});
     return;
   }
 
-  container.innerHTML = `
-    <video id="adFreeTrailerVideo" controls autoplay playsinline poster="${bgUrl}">
-      <source src="${escapeHtml(directUrl)}" type="video/mp4" />
-    </video>
-  `;
+  // 3) נגן Invidious Embed (ללא פרסומות יוטיוב) לפני נפילה ל-YouTube
+  const invHost = await findWorkingInvidiousHost();
+  if (state.currentModalItem?.key !== item.key || !document.body.contains(container)) return;
+  if (invHost) {
+    container.innerHTML = `<iframe src="${invHost}/embed/${escapeHtml(item.trailer_key)}?autoplay=1&local=true&quality=medium" referrerpolicy="no-referrer" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
+    return;
+  }
 
-  const videoEl = container.querySelector("#adFreeTrailerVideo");
-  const fallbackToYt = () => {
-    if (state.currentModalItem?.key !== item.key) return;
-    ADFREE_STREAM_CACHE.delete(item.trailer_key);
-    mountYoutubeIframe(container, item);
-  };
-  videoEl?.addEventListener("error", fallbackToYt, { once: true });
-  videoEl?.querySelector("source")?.addEventListener("error", fallbackToYt, { once: true });
-  videoEl?.play?.().catch(() => {});
+  // 4) גיבוי סופי שקט ונקי (ללא שום כפתורים/כיתובים מעל הווידאו)
+  mountYoutubeIframe(container, item);
 }
 
 async function enrichMediaItem(raw) {
@@ -3665,7 +3710,7 @@ function renderDetailModal(item) {
         <button class="modal-cat-btn ${currentCat === "watched" ? "active-watched" : ""}" data-modal-cat="watched">👁️ WATCHED</button>
         <button class="modal-cat-btn ${currentCat === "nope" ? "active-nope" : ""}" data-modal-cat="nope">❌ NOPE</button>
         <button class="modal-cat-btn ${currentCat === "hide" ? "active-hide" : ""}" data-modal-cat="hide">🚫 HIDE</button>
-        <button id="btnOpenShareFromModal" class="btn btn-sm btn-accent">📤 ${t("shareBtn")}</button>
+        <button id="btnOpenShareFromModal" class="btn btn-sm btn-share">📤 ${t("shareBtn")}</button>
         <button id="btnToggleTrack" type="button" class="btn btn-sm modal-track-btn ${item.tracked ? "tracked-active" : ""}">${item.tracked ? "🔔 במעקב פעיל" : "🔕 עקוב לעדכונים"}</button>
         <button id="btnAiRecap" class="btn btn-sm btn-primary">🧠 ${isTv ? "רענון זיכרון AI (ללא ספוילרים)" : "ניתוח במאי AI (ללא ספוילרים)"}</button>
       </div>
@@ -4489,16 +4534,18 @@ function fuzzyMatchesQuery(haystack, rawQuery) {
 }
 
 function getTvWatchingProgress(item) {
-  if (!item || item.media_type !== "tv") return null;
+  if (!item) return null;
   const watchedMap = item.watchedEpisodes || {};
   const watchedKeys = Object.keys(watchedMap);
   const watchedCount = watchedKeys.length;
   if (watchedCount === 0) return null;
 
-  const totalEps = Number(item.number_of_episodes || 0);
-  const isOngoing = ["Returning Series", "In Production", "Planned"].includes(item.status);
-  const isComplete = totalEps > 0 && watchedCount >= totalEps && !isOngoing;
-  if (isComplete) return null;
+  const seasonsSum = Array.isArray(item.seasons_meta)
+    ? item.seasons_meta.reduce((sum, s) => sum + Number(s.episode_count || 0), 0)
+    : 0;
+  const totalEps = Number(item.number_of_episodes || 0) || seasonsSum;
+  // נשאר ב-"בצפייה כעת" עד שסימנת את כל הפרקים הקיימים בסדרה
+  if (totalEps > 0 && watchedCount >= totalEps) return null;
 
   // איתור מדויק של הפרק הבא שטרם נצפה
   let nextSeason = 1, nextEp = 1;
@@ -4731,6 +4778,7 @@ function renderLibrary() {
       });
     });
   });
+  updateNotifBellBadge();
   tryApplyPendingScroll();
 }
 
@@ -5824,6 +5872,131 @@ async function checkNewEpisodeNotifications(isManualTest = false) {
   }
 }
 // =========================================================================
+// 🔔 מרכז התראות ועדכונים (נפתח מהפעמון העליון: פרקים חדשים + התקנת אפליקציה)
+// =========================================================================
+function collectNotificationCenterItems() {
+  const today = new Date().toISOString().slice(0, 10);
+  const twoWeeksAgo = new Date(Date.now() - 14 * 86400000).toISOString().slice(0, 10);
+  const newOrUpcoming = [];
+
+  Object.values(state.library).forEach(item => {
+    const isWatching = Boolean(getTvWatchingProgress(item));
+    const isRelevant = item.tracked || isWatching || item.category === "like" || item.category === "watched";
+    if (!isRelevant) return;
+
+    if (item.media_type === "tv" && item.next_episode_to_air?.air_date) {
+      const airDate = String(item.next_episode_to_air.air_date).slice(0, 10);
+      const isNew = airDate <= today && airDate >= twoWeeksAgo;
+      const isUpcoming = airDate > today;
+      if (isNew || isUpcoming) {
+        newOrUpcoming.push({
+          item,
+          airDate,
+          airDisplay: item.next_episode_to_air.air_date,
+          season: item.next_episode_to_air.season_number || 1,
+          ep: item.next_episode_to_air.episode_number || 1,
+          epName: item.next_episode_to_air.name || "",
+          isNew,
+          isWatching
+        });
+      }
+    }
+  });
+
+  newOrUpcoming.sort((a, b) => {
+    if (a.isNew !== b.isNew) return a.isNew ? -1 : 1;
+    return a.airDate.localeCompare(b.airDate);
+  });
+  return newOrUpcoming;
+}
+
+function updateNotifBellBadge() {
+  const badge = document.getElementById("notifBellBadge");
+  if (!badge) return;
+  const items = collectNotificationCenterItems();
+  const newCount = items.filter(x => x.isNew).length;
+  const totalCount = newCount > 0 ? newCount : items.length;
+  if (totalCount > 0) {
+    badge.textContent = totalCount > 99 ? "99+" : String(totalCount);
+    badge.classList.remove("hidden");
+  } else {
+    badge.classList.add("hidden");
+  }
+}
+
+function renderNotifCenter() {
+  const installSlot = document.getElementById("notifInstallSlot");
+  const listEl = document.getElementById("notifCenterList");
+  if (!installSlot || !listEl) return;
+
+  // הצגת כפתור התקנת האפליקציה בתוך הפעמון רק אם האפליקציה טרם הותקנה
+  if (!isRunningAsInstalledPwa()) {
+    installSlot.innerHTML = `
+      <div class="notif-install-card">
+        <div>
+          <strong>📲 התקן את Meir Director's Cut כאפליקציה</strong>
+          <div class="notif-ep-sub">מסך מלא, גישה מהירה ממסך הבית, אופליין והתראות</div>
+        </div>
+        <button id="btnNotifInstallPwa" type="button" class="btn btn-sm btn-accent">📲 התקן עכשיו</button>
+      </div>
+    `;
+    document.getElementById("btnNotifInstallPwa")?.addEventListener("click", () => {
+      closeNotifModal();
+      document.getElementById("btnBannerInstallPwa")?.click();
+    });
+  } else {
+    installSlot.innerHTML = "";
+  }
+
+  const epItems = collectNotificationCenterItems();
+  const trackedCount = Object.values(state.library).filter(i => i.tracked).length;
+
+  if (epItems.length === 0) {
+    listEl.innerHTML = `
+      <div class="empty-state" style="padding:26px 16px;">
+        🔔 אין כרגע פרקים חדשים או מתוזמנים בסדרות שאתה צופה בהן או עוקב אחריהן.<br/>
+        <span style="font-size:0.78rem;opacity:0.85;">(${trackedCount} תכנים במעקב פעיל • לחץ "🔄 בדוק עכשיו" לבדיקה חיה)</span>
+      </div>
+    `;
+  } else {
+    listEl.innerHTML = epItems.map(x => `
+      <div class="notif-ep-item" data-notif-open="${escapeHtml(x.item.key)}">
+        <img src="${posterUrl(x.item.poster_path, "w185")}" alt="${escapeHtml(x.item.title)}" loading="lazy" />
+        <div class="notif-ep-body">
+          <div class="notif-ep-title">${escapeHtml(x.item.title)}</div>
+          <div class="notif-ep-sub">S${x.season}E${x.ep}${x.epName ? ` — ${escapeHtml(x.epName)}` : ""}</div>
+          <div class="badge-cluster" style="margin-top:2px;">
+            <span class="badge ${x.isNew ? "badge-ongoing" : "badge-next-ep"}">${x.isNew ? "🆕 יצא חדש!" : `📅 ${escapeHtml(x.airDisplay)}`}</span>
+            ${x.item.tracked ? `<span class="badge">🔔 במעקב</span>` : ""}
+            ${x.isWatching ? `<span class="badge">▶️ בצפייה</span>` : ""}
+          </div>
+        </div>
+      </div>
+    `).join("");
+
+    listEl.querySelectorAll("[data-notif-open]").forEach(row => {
+      row.addEventListener("click", () => {
+        const it = state.library[row.getAttribute("data-notif-open")];
+        if (it) {
+          closeNotifModal();
+          openDetailModal(it);
+        }
+      });
+    });
+  }
+  updateNotifBellBadge();
+}
+
+function openNotifModal() {
+  renderNotifCenter();
+  document.getElementById("notifModalOverlay")?.classList.remove("hidden");
+}
+
+function closeNotifModal() {
+  document.getElementById("notifModalOverlay")?.classList.add("hidden");
+}
+
+// =========================================================================
 // ⚙️ חשבון, הגדרות, בדיקת מפתחות וייצוא/ייבוא JSON
 // =========================================================================
 function updateHeaderAvatar() {
@@ -6251,6 +6424,13 @@ function initAppBackNavigation() {
 
   window.addEventListener("popstate", () => {
     // 1) אם יש בועה פתוחה — סוגר אותה בלבד ולא יוצא מהאפליקציה
+    const notifEl = document.getElementById("notifModalOverlay");
+    if (notifEl && !notifEl.classList.contains("hidden")) {
+      closeNotifModal();
+      try { history.pushState({ mdcTrap: true }, "", location.href); } catch {}
+      return;
+    }
+
     const tonightEl = document.getElementById("tonightModalOverlay");
     if (tonightEl && !tonightEl.classList.contains("hidden")) {
       closeTonightModal();
@@ -6347,6 +6527,7 @@ function bindEvents() {
   const goHome = () => {
     closeDetailModal();
     closeTonightModal();
+    closeNotifModal();
     document.getElementById("shareModalOverlay")?.classList.add("hidden");
     switchView("discover");
   };
@@ -6387,7 +6568,9 @@ function bindEvents() {
   // קיצורי מקלדת לדסקטופ
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
-      if (!document.getElementById("tonightModalOverlay")?.classList.contains("hidden")) {
+      if (!document.getElementById("notifModalOverlay")?.classList.contains("hidden")) {
+        closeNotifModal();
+      } else if (!document.getElementById("tonightModalOverlay")?.classList.contains("hidden")) {
         closeTonightModal();
       } else if (!document.getElementById("shareModalOverlay").classList.contains("hidden")) {
         document.getElementById("shareModalOverlay").classList.add("hidden");
@@ -6572,7 +6755,21 @@ function bindEvents() {
   document.getElementById("btnTestApis").addEventListener("click", testApiKeys);
   document.getElementById("btnEnableNotifs").addEventListener("click", requestNotificationPermission);
   document.getElementById("btnTestNotif").addEventListener("click", () => checkNewEpisodeNotifications(true));
-  document.getElementById("btnQuickNotif").addEventListener("click", () => checkNewEpisodeNotifications(true));
+  document.getElementById("btnQuickNotif")?.addEventListener("click", openNotifModal);
+  document.getElementById("btnCloseNotifModal")?.addEventListener("click", closeNotifModal);
+  const notifOverlay = document.getElementById("notifModalOverlay");
+  notifOverlay?.addEventListener("click", (e) => {
+    if (e.target === notifOverlay) closeNotifModal();
+  });
+  document.getElementById("btnRefreshNotifCenter")?.addEventListener("click", async () => {
+    setBtnBusy("btnRefreshNotifCenter", true, "בודק...");
+    try {
+      await checkNewEpisodeNotifications(true);
+      renderNotifCenter();
+    } finally {
+      setBtnBusy("btnRefreshNotifCenter", false);
+    }
+  });
 
   // התחברות גוגל + מסך כניסה
   document.getElementById("btnGoogleSignIn").addEventListener("click", signInWithGoogle);
@@ -6667,24 +6864,10 @@ function bindEvents() {
     showToast("מונה החסימות אופס", "info");
   });
 
-  // 👆 הפעלת החלקה הצידה לסגירת באנר ההתקנה ובועות המודלים
+  // 👆 החלקה מיידית הצידה לסגירת באנר ההתקנה (בנוסף לכל ההתראות הקופצות showToast)
   attachSwipeToDismiss(document.getElementById("pwaInstallBanner"), dismissPwaInstallBanner, {
-    threshold: 70,
-    ignoreSelector: "button, a",
-    ratio: 1.15
-  });
-  attachSwipeToDismiss(document.getElementById("detailModalBox"), closeDetailModal, {
-    threshold: 120,
-    ignoreSelector: ".cast-strip, .season-pills, .episodes-list, input, textarea, select, iframe, video, button, a",
-    ratio: 1.55
-  });
-  attachSwipeToDismiss(document.querySelector("#shareModalOverlay .modal-bubble"), () => {
-    document.getElementById("shareModalOverlay")?.classList.add("hidden");
-  }, { threshold: 105, ignoreSelector: "button, a, canvas", ratio: 1.4 });
-  attachSwipeToDismiss(document.querySelector("#tonightModalOverlay .modal-bubble"), closeTonightModal, {
-    threshold: 105,
-    ignoreSelector: "button, a, select, input",
-    ratio: 1.4
+    threshold: 45,
+    ignoreSelector: "button, a"
   });
 
   document.getElementById("btnForceCloudSync").addEventListener("click", async () => {
@@ -6805,7 +6988,7 @@ function dismissPwaInstallBanner() {
   clearTimeout(pwaBannerTimer);
   const banner = document.getElementById("pwaInstallBanner");
   if (!banner || banner.classList.contains("hidden")) return;
-  sessionStorage.setItem("mdc_pwa_banner_seen", "1");
+  safeStorageSet("mdc_pwa_banner_seen_v1", "1");
   banner.classList.add("slide-out");
   setTimeout(() => {
     banner.classList.add("hidden");
@@ -6829,15 +7012,15 @@ function startPwaBannerCountdown(ms) {
   pwaBannerTimer = setTimeout(dismissPwaInstallBanner, ms);
 }
 
-function showPwaInstallBanner(forceWhenNativeReady = false) {
+function showPwaInstallBanner() {
   if (isRunningAsInstalledPwa()) return;
-  if (!forceWhenNativeReady && sessionStorage.getItem("mdc_pwa_banner_seen")) return;
+  if (localStorage.getItem("mdc_pwa_banner_seen_v1")) return;
   const banner = document.getElementById("pwaInstallBanner");
   if (!banner || !banner.classList.contains("hidden")) return;
 
-  sessionStorage.setItem("mdc_pwa_banner_seen", "1");
+  safeStorageSet("mdc_pwa_banner_seen_v1", "1");
   banner.classList.remove("hidden", "slide-out");
-  startPwaBannerCountdown(9000);
+  startPwaBannerCountdown(7500);
 
   if (!banner.dataset.bound) {
     banner.dataset.bound = "1";
