@@ -2350,7 +2350,9 @@ function pickBestTrailer(videos = []) {
   return (
     yt.find(v => v.type === "Trailer" && v.official) ||
     yt.find(v => v.type === "Trailer") ||
+    yt.find(v => v.type === "Teaser" && v.official) ||
     yt.find(v => v.type === "Teaser") ||
+    yt.find(v => v.type === "Clip" || v.type === "Opening Credits" || v.type === "Featurette") ||
     yt[0] ||
     null
   );
@@ -2358,133 +2360,183 @@ function pickBestTrailer(videos = []) {
 
 function pickBestVimeoTrailer(videos = []) {
   const vm = videos.filter(v => v.site === "Vimeo");
-  return vm.find(v => v.type === "Trailer") || vm[0] || null;
+  return (
+    vm.find(v => v.type === "Trailer") ||
+    vm.find(v => v.type === "Teaser" || v.type === "Clip") ||
+    vm[0] ||
+    null
+  );
 }
 
-// 🛡️ מנוע טריילר ישיר ללא פרסומות (שולף זרם MP4 ישיר מ-Piped/Invidious לנגן HTML5 נקי, עם גיבוי אוטומטי ל-YouTube)
-const ADFREE_STREAM_CACHE = new Map();
-const PIPED_API_HOSTS = [
-  "https://pipedapi.kavin.rocks",
-  "https://pipedapi.adminforge.de",
-  "https://api.piped.private.coffee"
-];
-const INVIDIOUS_API_HOSTS = [
-  "https://inv.nadeko.net",
-  "https://invidious.nerdvpn.de",
-  "https://yewtu.be"
-];
-
-async function resolveDirectAdFreeTrailerUrl(videoId) {
-  if (!videoId || !navigator.onLine) return "";
-  const cached = cacheGet(ADFREE_STREAM_CACHE, videoId, 20 * 60 * 1000);
-  if (cached) return cached;
-
-  const tryPiped = async (host) => {
-    const data = await fetchJsonWithTimeout(`${host}/streams/${encodeURIComponent(videoId)}`, {}, 2200);
-    const streams = Array.isArray(data?.videoStreams) ? data.videoStreams : [];
-    const muxed = streams
-      .filter(s => !s.videoOnly && s.url && /mp4|webm/i.test(s.mimeType || ""))
-      .sort((a, b) => (parseInt(b.quality, 10) || 0) - (parseInt(a.quality, 10) || 0));
-    const pick = muxed.find(s => (parseInt(s.quality, 10) || 0) <= 720) || muxed[0];
-    if (pick?.url) return pick.url;
-    throw new Error("no-piped-stream");
-  };
-
-  const tryInvidious = async (host) => {
-    const data = await fetchJsonWithTimeout(`${host}/api/v1/videos/${encodeURIComponent(videoId)}?fields=formatStreams`, {}, 2200);
-    const streams = Array.isArray(data?.formatStreams) ? data.formatStreams : [];
-    const mp4 = streams
-      .filter(s => s.url && /mp4/i.test(s.type || ""))
-      .sort((a, b) => (parseInt(b.qualityLabel, 10) || 0) - (parseInt(a.qualityLabel, 10) || 0));
-    const pick = mp4.find(s => (parseInt(s.qualityLabel, 10) || 0) <= 720) || mp4[0];
-    if (pick?.url) return pick.url;
-    throw new Error("no-invidious-stream");
-  };
-
-  try {
-    const firstUrl = await Promise.any([
-      ...PIPED_API_HOSTS.map(tryPiped),
-      ...INVIDIOUS_API_HOSTS.map(tryInvidious)
-    ]);
-    if (firstUrl) {
-      cacheSet(ADFREE_STREAM_CACHE, videoId, firstUrl, 80);
-      return firstUrl;
-    }
-  } catch {}
-  return "";
-}
-
-function mountYoutubeIframe(container, item) {
-  if (!container || !item?.trailer_key) return;
+function mountYoutubeIframe(container, videoKey) {
+  if (!container || !videoKey) return;
   const ytOrigin = state.settings.adBlockEnabled !== false ? "https://www.youtube-nocookie.com" : "https://www.youtube.com";
-  container.innerHTML = `<iframe src="${ytOrigin}/embed/${escapeHtml(item.trailer_key)}?autoplay=1&rel=0&modestbranding=1&iv_load_policy=3&playsinline=1" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>`;
+  container.innerHTML = `<iframe src="${ytOrigin}/embed/${escapeHtml(videoKey)}?autoplay=1&rel=0&modestbranding=1&iv_load_policy=3&playsinline=1" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>`;
 }
 
-async function findWorkingInvidiousHost() {
-  for (const host of INVIDIOUS_API_HOSTS) {
-    const ok = await fetchJsonWithTimeout(`${host}/api/v1/stats`, {}, 1400);
-    if (ok) return host;
+async function fetchDailymotionTrailerId(item) {
+  const title = getBestEnglishTitle(item) || item.title || "";
+  if (!title) return "";
+  const q = item.release_year ? `${title} ${item.release_year} trailer` : `${title} official trailer`;
+  const data = await fetchJsonWithTimeout(
+    `https://api.dailymotion.com/videos?search=${encodeURIComponent(q)}&fields=id,title,duration&limit=6`,
+    {},
+    2800
+  );
+  const list = Array.isArray(data?.list) ? data.list : [];
+  const keyWords = title.toLowerCase().split(/\s+/).filter(w => w.length >= 3);
+  const pick = list.find(v => {
+    const dur = Number(v.duration || 0);
+    const tLow = (v.title || "").toLowerCase();
+    const matchesTitle = keyWords.length === 0 || keyWords.some(w => tLow.includes(w));
+    return v.id && dur >= 20 && dur <= 360 && matchesTitle;
+  });
+  return pick?.id || "";
+}
+
+async function fetchJikanTrailerYoutubeId(item) {
+  const title = getBestEnglishTitle(item) || item.original_title || item.title || "";
+  if (!title) return "";
+  const data = await fetchJsonWithTimeout(
+    `https://api.jikan.moe/v4/anime?q=${encodeURIComponent(title)}&limit=1`,
+    {},
+    2600
+  );
+  return data?.data?.[0]?.trailer?.youtube_id || "";
+}
+
+async function mountScenePreviewFallback(container, item) {
+  const type = item.media_type === "tv" ? "tv" : "movie";
+  const tmdbKey = (state.settings.tmdbKey || "").trim();
+  const images = [];
+  if (item.backdrop_path) images.push(posterUrl(item.backdrop_path, "w780"));
+
+  if (tmdbKey && navigator.onLine) {
+    const imgData = await fetchJsonWithTimeout(
+      `https://api.themoviedb.org/3/${type}/${item.id}/images?api_key=${encodeURIComponent(tmdbKey)}`,
+      {},
+      2600
+    );
+    (imgData?.backdrops || []).slice(0, 7).forEach(b => {
+      if (!b.file_path) return;
+      const u = posterUrl(b.file_path, "w780");
+      if (!images.includes(u)) images.push(u);
+    });
   }
-  return "";
+  if (images.length === 0) images.push(posterUrl(item.poster_path, "w500"));
+
+  if (state.currentModalItem?.key !== item.key || !document.body.contains(container)) return;
+
+  const ytSearchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(`${getBestEnglishTitle(item)} ${item.release_year || ""} official trailer`.trim())}`;
+
+  if (images.length === 1) {
+    container.innerHTML = `
+      <div class="trailer-fallback" style="background-image:linear-gradient(to top,#090d16,rgba(9,13,22,0.28)),url('${images[0]}')">
+        <a class="btn btn-sm btn-glass trailer-yt-search-link" href="${escapeHtml(ytSearchUrl)}" target="_blank" rel="noopener noreferrer">🔍 חפש טריילר ב-YouTube ↗</a>
+      </div>
+    `;
+    return;
+  }
+
+  let idx = 0;
+  container.innerHTML = `
+    <div class="trailer-slideshow">
+      <img id="sceneSlideImg" class="trailer-slide-img" src="${images[0]}" alt="${escapeHtml(item.title)}" />
+      <div class="trailer-slide-gradient"></div>
+      <div class="trailer-slide-controls">
+        <button type="button" class="slide-nav-btn" id="btnSlidePrev" aria-label="תמונה קודמת">‹</button>
+        <span id="sceneSlideCounter" class="badge">🎞️ הצצה מתוך הכותר (1/${images.length})</span>
+        <button type="button" class="slide-nav-btn" id="btnSlideNext" aria-label="תמונה הבאה">›</button>
+        <a class="btn btn-sm btn-glass" href="${escapeHtml(ytSearchUrl)}" target="_blank" rel="noopener noreferrer">🔍 חפש ב-YouTube ↗</a>
+      </div>
+    </div>
+  `;
+
+  const imgEl = container.querySelector("#sceneSlideImg");
+  const cntEl = container.querySelector("#sceneSlideCounter");
+  const showSlide = (nextIdx) => {
+    idx = (nextIdx + images.length) % images.length;
+    if (imgEl) imgEl.src = images[idx];
+    if (cntEl) cntEl.textContent = `🎞️ הצצה מתוך הכותר (${idx + 1}/${images.length})`;
+  };
+
+  container.querySelector("#btnSlidePrev")?.addEventListener("click", () => showSlide(idx - 1));
+  container.querySelector("#btnSlideNext")?.addEventListener("click", () => showSlide(idx + 1));
+
+  const timer = setInterval(() => {
+    if (!document.body.contains(container) || state.currentModalItem?.key !== item.key) {
+      clearInterval(timer);
+      return;
+    }
+    showSlide(idx + 1);
+  }, 3600);
 }
 
+// 🎬 נגן טריילר חכם: YouTube תמיד ראשון -> אם חסר ביוטיוב בודק את כל השפות -> Vimeo -> MAL -> Dailymotion -> הצצת סצנות
 async function mountSmartTrailerPlayer(container, item) {
   if (!container || !item) return;
 
-  // 1) טריילר Vimeo — נקי מפרסומות ב-100%
-  if (item.vimeo_key) {
-    container.innerHTML = `<iframe src="https://player.vimeo.com/video/${escapeHtml(item.vimeo_key)}?autoplay=1&dnt=1" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
+  // 1) YouTube תמיד בעדיפות ראשונה ומידית (בלי Piped / Invidious)
+  if (item.trailer_key) {
+    mountYoutubeIframe(container, item.trailer_key);
     return;
   }
 
-  if (!item.trailer_key) return;
+  const isStillCurrent = () => state.currentModalItem?.key === item.key && document.body.contains(container);
+  const type = item.media_type === "tv" ? "tv" : "movie";
+  const tmdbKey = (state.settings.tmdbKey || "").trim();
 
-  if (state.settings.adBlockEnabled === false) {
-    mountYoutubeIframe(container, item);
+  // 2) חיפוש עמוק יותר ב-TMDB בכל השפות (טריילרים, טיזרים, קליפים) — קודם YouTube ואז Vimeo
+  let vimeoKey = item.vimeo_key || "";
+  if (tmdbKey && navigator.onLine) {
+    const allVids = await fetchJsonWithTimeout(
+      `https://api.themoviedb.org/3/${type}/${item.id}/videos?api_key=${encodeURIComponent(tmdbKey)}`,
+      {},
+      2600
+    );
+    if (!isStillCurrent()) return;
+    const results = allVids?.results || [];
+    const ytDeep = pickBestTrailer(results);
+    if (ytDeep?.key) {
+      item.trailer_key = ytDeep.key;
+      mountYoutubeIframe(container, ytDeep.key);
+      return;
+    }
+    if (!vimeoKey) {
+      vimeoKey = pickBestVimeoTrailer(results)?.key || "";
+    }
+  }
+
+  // 3) לא נמצא ביוטיוב -> מעבר ל-Vimeo
+  if (vimeoKey) {
+    item.vimeo_key = vimeoKey;
+    container.innerHTML = `<iframe src="https://player.vimeo.com/video/${escapeHtml(vimeoKey)}?autoplay=1&dnt=1" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
     return;
   }
 
-  const bgUrl = posterUrl(item.backdrop_path || item.poster_path, "w780");
-  const directUrl = await resolveDirectAdFreeTrailerUrl(item.trailer_key);
-  if (state.currentModalItem?.key !== item.key || !document.body.contains(container)) return;
+  // 4) לא נמצא גם ב-Vimeo -> בדיקת MyAnimeList (לאנימציה/אנימה) + Dailymotion במקביל
+  if (navigator.onLine) {
+    const isAnim = (item.genres || []).some(g => g.id === 16);
+    const [jikanYtId, dmId] = await Promise.all([
+      isAnim ? fetchJikanTrailerYoutubeId(item) : Promise.resolve(""),
+      fetchDailymotionTrailerId(item)
+    ]);
+    if (!isStillCurrent()) return;
 
-  // 2) זרם וידאו HTML5 ישיר — 0 פרסומות
-  if (directUrl) {
-    container.innerHTML = `
-      <video id="adFreeTrailerVideo" controls autoplay playsinline poster="${bgUrl}">
-        <source src="${escapeHtml(directUrl)}" type="video/mp4" />
-      </video>
-    `;
-    const videoEl = container.querySelector("#adFreeTrailerVideo");
-    const fallbackNext = async () => {
-      if (state.currentModalItem?.key !== item.key) return;
-      ADFREE_STREAM_CACHE.delete(item.trailer_key);
-      const invHost = await findWorkingInvidiousHost();
-      if (state.currentModalItem?.key !== item.key || !document.body.contains(container)) return;
-      if (invHost) {
-        container.innerHTML = `<iframe src="${invHost}/embed/${escapeHtml(item.trailer_key)}?autoplay=1&local=true&quality=medium" referrerpolicy="no-referrer" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
-      } else {
-        mountYoutubeIframe(container, item);
-      }
-    };
-    videoEl?.addEventListener("error", fallbackNext, { once: true });
-    videoEl?.querySelector("source")?.addEventListener("error", fallbackNext, { once: true });
-    videoEl?.play?.().catch(() => {});
-    return;
+    if (jikanYtId) {
+      item.trailer_key = jikanYtId;
+      mountYoutubeIframe(container, jikanYtId);
+      return;
+    }
+    if (dmId) {
+      container.innerHTML = `<iframe src="https://www.dailymotion.com/embed/video/${escapeHtml(dmId)}?autoplay=1" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
+      return;
+    }
   }
 
-  // 3) נגן Invidious Embed (ללא פרסומות יוטיוב) לפני נפילה ל-YouTube
-  const invHost = await findWorkingInvidiousHost();
-  if (state.currentModalItem?.key !== item.key || !document.body.contains(container)) return;
-  if (invHost) {
-    container.innerHTML = `<iframe src="${invHost}/embed/${escapeHtml(item.trailer_key)}?autoplay=1&local=true&quality=medium" referrerpolicy="no-referrer" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
-    return;
-  }
-
-  // 4) גיבוי סופי שקט ונקי (ללא שום כפתורים/כיתובים מעל הווידאו)
-  mountYoutubeIframe(container, item);
+  // 5) אם אין וידאו באף אתר -> מצגת תמונות סצנות אמיתיות מתוך הסרט/סדרה + קישור חיפוש ביוטיוב
+  await mountScenePreviewFallback(container, item);
 }
-
 async function enrichMediaItem(raw) {
   if (!state.settings.tmdbKey.trim()) {
     const translatedOverview = needsTranslation(raw.overview, state.settings.lang)
@@ -3649,14 +3701,9 @@ function renderDetailModal(item) {
   const isOngoing = isTv && ["Returning Series", "In Production", "Planned"].includes(item.status);
   const currentCat = state.library[item.key]?.category || item.category || "";
 
-  const hasTrailer = Boolean(item.trailer_key || item.vimeo_key);
-  const trailerHtml = hasTrailer
-    ? `<div class="trailer-fallback" style="background-image:linear-gradient(to top,#090d16,rgba(9,13,22,0.55)),url('${posterUrl(item.backdrop_path || item.poster_path, "w780")}')">
-         ${renderInlineLoader("טוען טריילר...")}
-       </div>`
-    : `<div class="trailer-fallback" style="background-image:linear-gradient(to top,#090d16,transparent),url('${posterUrl(item.backdrop_path || item.poster_path, "w780")}')">
-         <span class="badge">🎬 אין טריילר רשמי זמין</span>
-       </div>`;
+  const trailerHtml = `<div class="trailer-fallback" style="background-image:linear-gradient(to top,#090d16,rgba(9,13,22,0.55)),url('${posterUrl(item.backdrop_path || item.poster_path, "w780")}')">
+      ${renderInlineLoader(item.trailer_key ? "טוען טריילר..." : "מחפש טריילר והצצה...")}
+    </div>`;
 
   const ratingsHtml = renderRatingsChipsHtml(item);
 
@@ -3775,9 +3822,7 @@ function renderDetailModal(item) {
     </div>
   `;
 
-  if (hasTrailer) {
-    mountSmartTrailerPlayer(document.getElementById("modalTrailerContainer"), item);
-  }
+  mountSmartTrailerPlayer(document.getElementById("modalTrailerContainer"), item);
 
   // חיבור אירועים במודל — עדכון במקום ללא רינדור מחדש כדי שהטריילר ימשיך להתנגן רצוף!
   const updateModalCatButtonsInPlace = (activeCat) => {
