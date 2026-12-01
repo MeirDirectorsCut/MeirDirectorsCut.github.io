@@ -1,5 +1,5 @@
 // גרסה  — Meir Director's Cut (Self-Healing, Auth-Safe & Live AdGuard + uBlock Origin Filter Engine)
-const CACHE_NAME = 'MeirDirectorsCut-v3.7';
+const CACHE_NAME = 'MeirDirectorsCut-v3.9';
 const ADLIST_CACHE_NAME = 'MeirDirectorsCut-AdLists-v1';
 let adBlockEnabled = true;
 let uboStrictMode = true;
@@ -178,13 +178,12 @@ function shouldUboBlock(url) {
 }
 
 const urlsToCache = [
-  './',
-  './index.html',
-  './styles.css',
-  './app.js',
-  './manifest.json',
-  './icon.png',
-  './icon.svg'
+  '/',
+  '/index.html',
+  '/styles.css',
+  '/app.js',
+  '/manifest.json',
+  '/icon.png'
 ];
 
 self.addEventListener('message', event => {
@@ -261,7 +260,7 @@ self.addEventListener('fetch', event => {
           }
           return response;
         })
-        .catch(() => caches.match(event.request).then(cached => cached || (event.request.mode === 'navigate' ? caches.match('./index.html') : undefined)))
+        .catch(() => caches.match(event.request).then(cached => cached || (event.request.mode === 'navigate' ? (caches.match('/index.html') || caches.match('/')) : undefined)))
     );
     return;
   }
