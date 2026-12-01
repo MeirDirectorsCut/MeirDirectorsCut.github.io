@@ -39,7 +39,8 @@ const STORAGE_KEYS = {
   AD_STATS: "mdc_ad_stats_v1",
   LAST_TRACK_CHECK: "mdc_last_track_check_v1",
   TRANS_CACHE: "mdc_trans_cache_v1",
-  SESSION_STATE: "mdc_session_state_v1"
+  SESSION_STATE: "mdc_session_state_v1",
+  KEYS_VAULT: "mdc_keys_vault_v1"
 };
 
 // =========================================================================
@@ -79,6 +80,7 @@ const I18N = {
     sortTitle: "לפי שם",
     sortYear: "שנת יציאה",
     catLike: "LIKE",
+    catWatching: "בצפייה כעת",
     catWatched: "WATCHED",
     catNope: "NOPE",
     catHide: "HIDE",
@@ -187,6 +189,7 @@ const I18N = {
     sortTitle: "Title (A-Z)",
     sortYear: "Release Year",
     catLike: "LIKE",
+    catWatching: "Watching",
     catWatched: "WATCHED",
     catNope: "NOPE",
     catHide: "HIDE",
@@ -406,6 +409,7 @@ const state = {
   profileSyncTimer: null,
   syncQueue: loadSyncQueue(),
   cloudInitialLoaded: false,
+  profileLoadedFromCloud: false,
   isCloudSyncingMedia: false,
   isFlushingSync: false,
   uiRefreshScheduled: false,
@@ -428,16 +432,62 @@ function sanitizeForFirestore(obj) {
   return JSON.parse(JSON.stringify(obj));
 }
 
+function loadKeysVault() {
+  try { return JSON.parse(localStorage.getItem(STORAGE_KEYS.KEYS_VAULT) || "{}"); }
+  catch { return {}; }
+}
+
+function saveKeysVault(settingsObj, allowExplicitEmpty = false) {
+  const prev = allowExplicitEmpty ? {} : loadKeysVault();
+  const next = {
+    tmdbKey: settingsObj.tmdbKey || prev.tmdbKey || "",
+    mdblistKey: settingsObj.mdblistKey || prev.mdblistKey || "",
+    omdbKey: settingsObj.omdbKey || prev.omdbKey || "",
+    geminiKey: settingsObj.geminiKey || prev.geminiKey || ""
+  };
+  try { localStorage.setItem(STORAGE_KEYS.KEYS_VAULT, JSON.stringify(next)); } catch {}
+}
+
+function mergeSettingsPreserveKeys(localSet, cloudSet) {
+  const localTs = localSet.updatedAt || "";
+  const cloudTs = cloudSet.updatedAt || "";
+  const preferCloud = Boolean(cloudTs && (!localTs || cloudTs >= localTs));
+  const pickKey = (k) => {
+    const cVal = (cloudSet[k] || "").trim();
+    const lVal = (localSet[k] || "").trim();
+    if (preferCloud) return cVal || lVal;
+    return lVal || cVal;
+  };
+  return {
+    lang: (preferCloud ? cloudSet.lang : localSet.lang) || localSet.lang || cloudSet.lang || "he",
+    region: (preferCloud ? cloudSet.region : localSet.region) || localSet.region || cloudSet.region || "IL",
+    tmdbKey: pickKey("tmdbKey"),
+    mdblistKey: pickKey("mdblistKey"),
+    omdbKey: pickKey("omdbKey"),
+    geminiKey: pickKey("geminiKey"),
+    adBlockEnabled: preferCloud
+      ? (cloudSet.adBlockEnabled !== undefined ? cloudSet.adBlockEnabled : localSet.adBlockEnabled !== false)
+      : (localSet.adBlockEnabled !== false),
+    uboStrictMode: preferCloud
+      ? (cloudSet.uboStrictMode !== undefined ? cloudSet.uboStrictMode : localSet.uboStrictMode !== false)
+      : (localSet.uboStrictMode !== false),
+    customAdFilters: (preferCloud ? cloudSet.customAdFilters : localSet.customAdFilters) || localSet.customAdFilters || cloudSet.customAdFilters || "",
+    firebaseConfig: localSet.firebaseConfig || cloudSet.firebaseConfig || null,
+    updatedAt: preferCloud ? cloudTs : (localTs || cloudTs || new Date().toISOString())
+  };
+}
+
 function loadSettings() {
+  const vault = loadKeysVault();
   try {
     const raw = JSON.parse(localStorage.getItem(STORAGE_KEYS.SETTINGS) || "{}");
     return {
       lang: raw.lang || "he",
       region: raw.region || "IL",
-      tmdbKey: raw.tmdbKey || "",
-      mdblistKey: raw.mdblistKey || "",
-      omdbKey: raw.omdbKey || "",
-      geminiKey: raw.geminiKey || "",
+      tmdbKey: raw.tmdbKey || vault.tmdbKey || "",
+      mdblistKey: raw.mdblistKey || vault.mdblistKey || "",
+      omdbKey: raw.omdbKey || vault.omdbKey || "",
+      geminiKey: raw.geminiKey || vault.geminiKey || "",
       adBlockEnabled: raw.adBlockEnabled !== false,
       uboStrictMode: raw.uboStrictMode !== false,
       customAdFilters: raw.customAdFilters || "",
@@ -445,7 +495,7 @@ function loadSettings() {
       updatedAt: raw.updatedAt || ""
     };
   } catch {
-    return { lang: "he", region: "IL", tmdbKey: "", mdblistKey: "", omdbKey: "", geminiKey: "", adBlockEnabled: true, uboStrictMode: true, customAdFilters: "", firebaseConfig: null, updatedAt: "" };
+    return { lang: "he", region: "IL", tmdbKey: vault.tmdbKey || "", mdblistKey: vault.mdblistKey || "", omdbKey: vault.omdbKey || "", geminiKey: vault.geminiKey || "", adBlockEnabled: true, uboStrictMode: true, customAdFilters: "", firebaseConfig: null, updatedAt: "" };
   }
 }
 
@@ -541,6 +591,7 @@ function syncAdBlockStateToSW() {
     navigator.serviceWorker.ready.then(reg => {
       const target = navigator.serviceWorker.controller || reg.active;
       target?.postMessage({ type: "SET_ADBLOCK", enabled, strict, customFilters });
+      if (enabled) target?.postMessage({ type: "SYNC_ADLISTS", force: false });
     }).catch(() => {});
   }
 }
@@ -553,6 +604,10 @@ function initAdShield() {
   if ("serviceWorker" in navigator && !adObserverStarted) {
     navigator.serviceWorker.addEventListener("message", (event) => {
       if (event.data?.type === "AD_BLOCKED") recordAdBlocked(1);
+      else if (event.data?.type === "ADLISTS_READY") {
+        const el = document.getElementById("adListsStatus");
+        if (el) el.textContent = `✅ פעילים ${Number(event.data.count || 0).toLocaleString()} חוקי חסימה רשמיים מ-AdGuard DNS + uBlock Origin`;
+      }
     });
   }
 
@@ -634,7 +689,8 @@ function compactItemForLocalCache(it) {
   };
 }
 
-function saveSettingsToLocal() {
+function saveSettingsToLocal(allowExplicitEmpty = false) {
+  saveKeysVault(state.settings, allowExplicitEmpty);
   safeStorageSet(STORAGE_KEYS.SETTINGS, JSON.stringify(state.settings));
 }
 
@@ -669,7 +725,7 @@ function loadSessionState() {
     return {
       view: ["discover", "library", "recs", "search", "stats", "account"].includes(raw.view) ? raw.view : "discover",
       deckType: ["all", "movie", "tv"].includes(raw.deckType) ? raw.deckType : "all",
-      libraryCat: ["like", "watched", "nope", "hide", "tracked", "all"].includes(raw.libraryCat) ? raw.libraryCat : "like",
+      libraryCat: ["like", "watching", "watched", "nope", "hide", "tracked", "all"].includes(raw.libraryCat) ? raw.libraryCat : "like",
       librarySort: raw.librarySort || "updated",
       librarySearch: raw.librarySearch || "",
       adminFilter: ["pending", "approved", "rejected", "all"].includes(raw.adminFilter) ? raw.adminFilter : "pending",
@@ -789,20 +845,88 @@ function renderSkeletonCards(count = 6) {
   return Array.from({ length: count }, () => `<div class="skeleton-card"></div>`).join("");
 }
 
+// 👆 החלקה הצידה (ימינה או שמאלה) לסגירת בועות קופצות, התראות ומודלים
+function attachSwipeToDismiss(el, onDismiss, opts = {}) {
+  if (!el || el.dataset.swipeDismissBound) return;
+  el.dataset.swipeDismissBound = "1";
+  const threshold = opts.threshold || 75;
+  const ignoreSelector = opts.ignoreSelector || "button, a, input, textarea, select";
+  const requireHorizontalRatio = opts.ratio || 1.25;
+
+  let startX = 0, startY = 0, dx = 0, dy = 0, active = false, locked = false;
+
+  el.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    if (ignoreSelector && e.target.closest(ignoreSelector)) return;
+    startX = e.clientX;
+    startY = e.clientY;
+    dx = 0; dy = 0; active = true; locked = false;
+  }, { passive: true });
+
+  el.addEventListener("pointermove", (e) => {
+    if (!active) return;
+    dx = e.clientX - startX;
+    dy = e.clientY - startY;
+    if (!locked) {
+      if (Math.abs(dy) > 14 && Math.abs(dy) * requireHorizontalRatio > Math.abs(dx)) {
+        active = false; // גלילה אנכית רגילה — לא מפריעים
+        return;
+      }
+      if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * requireHorizontalRatio) {
+        locked = true;
+        el.style.transition = "none";
+      } else {
+        return;
+      }
+    }
+    el.style.transform = `translate3d(${dx}px, 0, 0)`;
+    el.style.opacity = String(Math.max(0.18, 1 - Math.abs(dx) / 260));
+  }, { passive: true });
+
+  const finish = () => {
+    if (!active) return;
+    active = false;
+    if (!locked) return;
+    locked = false;
+    if (Math.abs(dx) >= threshold) {
+      const dir = dx >= 0 ? 1 : -1;
+      el.style.transition = "transform 0.24s ease, opacity 0.22s ease";
+      el.style.transform = `translate3d(${dir * 125}%, 0, 0)`;
+      el.style.opacity = "0";
+      setTimeout(() => {
+        el.style.transition = "";
+        el.style.transform = "";
+        el.style.opacity = "";
+        onDismiss();
+      }, 230);
+    } else {
+      el.style.transition = "transform 0.22s ease, opacity 0.22s ease";
+      el.style.transform = "";
+      el.style.opacity = "";
+    }
+  };
+
+  el.addEventListener("pointerup", finish, { passive: true });
+  el.addEventListener("pointercancel", finish, { passive: true });
+}
+
 function showToast(message, type = "info", undoCb = null) {
   const container = document.getElementById("toastContainer");
   const el = document.createElement("div");
   el.className = `toast toast-${type}`;
   el.innerHTML = `<span>${escapeHtml(message)}</span>`;
+  let removed = false;
+  const dismiss = () => { if (!removed) { removed = true; el.remove(); } };
   if (undoCb) {
     const btn = document.createElement("button");
     btn.className = "btn btn-sm btn-accent";
     btn.textContent = t("undo");
-    btn.onclick = () => { undoCb(); el.remove(); };
+    btn.onclick = () => { undoCb(); dismiss(); };
     el.appendChild(btn);
   }
+  attachSwipeToDismiss(el, dismiss, { threshold: 65, ignoreSelector: "button, a", ratio: 1.15 });
   container.appendChild(el);
-  setTimeout(() => el.remove(), 4200);
+  setTimeout(dismiss, 4500);
 }
 
 function applyLanguage() {
@@ -956,11 +1080,11 @@ async function handleSignedInUser(user) {
       renderAccountCard();
       updateSyncBadge("synced");
 
-      // מפעילים סנכרון חי + משיכה ישירה מהשרת במקביל (פותר לגמרי רשימות ריקות במובייל)
       state.cloudInitialLoaded = false;
-      startRealtimeSync(user.uid);
+      state.profileLoadedFromCloud = false;
       startAdminUsersListener();
 
+      // 1) מושכים קודם פרופיל+מפתחות ורשימות במקביל (לפני כל כתיבה לענן — כך מפתחות לעולם לא נדרסים!)
       await Promise.all([
         setDoc(accessRef, {
           email,
@@ -970,10 +1094,12 @@ async function handleSignedInUser(user) {
           status: "approved",
           updatedAt: new Date().toISOString()
         }, { merge: true }).catch(() => {}),
-        pullAllMediaFromServer(user.uid, false),
         syncUserProfileWithCloud(user.uid),
-        flushPendingSync(user.uid)
+        pullAllMediaFromServer(user.uid, false)
       ]);
+      // 2) רק לאחר שהמפתחות והספרייה נמשכו מהענן — מפעילים סנכרון חי ודוחפים שינויים מקומיים
+      startRealtimeSync(user.uid);
+      await flushPendingSync(user.uid);
       return;
     }
 
@@ -995,7 +1121,7 @@ async function handleSignedInUser(user) {
       updateSyncBadge("synced");
 
       state.cloudInitialLoaded = false;
-      startRealtimeSync(user.uid);
+      state.profileLoadedFromCloud = false;
       watchOwnAccessStatus(user);
 
       await Promise.all([
@@ -1006,10 +1132,11 @@ async function handleSignedInUser(user) {
           status: "approved",
           updatedAt: new Date().toISOString()
         }, { merge: true }).catch(() => {}),
-        pullAllMediaFromServer(user.uid, false),
         syncUserProfileWithCloud(user.uid),
-        flushPendingSync(user.uid)
+        pullAllMediaFromServer(user.uid, false)
       ]);
+      startRealtimeSync(user.uid);
+      await flushPendingSync(user.uid);
     } else {
       if (!accessSnap.exists()) {
         await setDoc(accessRef, {
@@ -1075,8 +1202,35 @@ function buildUserProfilePayload() {
   });
 }
 
-async function saveUserProfileToCloud(showErrorToast = false) {
+async function fetchUserProfileViaRestApi(uid) {
+  if (!state.user || !navigator.onLine) return null;
+  const cfg = getActiveFirebaseConfig();
+  if (!cfg?.projectId) return null;
+  try {
+    const token = await state.user.getIdToken();
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/(default)/documents/users/${encodeURIComponent(uid)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    let res;
+    try {
+      res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (res.status === 404) return { exists: false, data: {} };
+    if (!res.ok) return null;
+    const json = await res.json();
+    const data = firestoreValueToJs({ mapValue: { fields: json.fields || {} } }) || {};
+    return { exists: true, data };
+  } catch {
+    return null;
+  }
+}
+
+async function saveUserProfileToCloud(showErrorToast = false, forceExplicit = false) {
   if (!state.user || !state.isApproved || !state.db || !navigator.onLine) return false;
+  // הגנת ברזל: לעולם לא כותבים הגדרות לענן לפני שהפרופיל הקיים נמשך ממנו (מונע מחיקת מפתחות!)
+  if (!state.profileLoadedFromCloud && !forceExplicit) return false;
   try {
     const userRef = doc(state.db, "users", state.user.uid);
     await setDoc(userRef, buildUserProfilePayload(), { merge: true });
@@ -1093,7 +1247,7 @@ async function saveUserProfileToCloud(showErrorToast = false) {
 }
 
 function scheduleUserProfileCloudSave() {
-  if (!state.user || !state.isApproved || !state.db || !navigator.onLine) return;
+  if (!state.user || !state.isApproved || !state.db || !navigator.onLine || !state.profileLoadedFromCloud) return;
   clearTimeout(state.profileSyncTimer);
   state.profileSyncTimer = setTimeout(() => {
     saveUserProfileToCloud(false);
@@ -1101,41 +1255,39 @@ function scheduleUserProfileCloudSave() {
 }
 
 async function syncUserProfileWithCloud(uid) {
-  const userRef = doc(state.db, "users", uid);
-  let snap;
-  try {
-    snap = navigator.onLine ? await getDocFromServer(userRef) : await getDoc(userRef);
-  } catch {
-    snap = await getDoc(userRef);
+  let cloudExists = false;
+  let cloudData = {};
+
+  // 1) משיכת בזק דרך REST API ישיר (מונע איבוד מפתחות במובייל)
+  const restRes = await fetchUserProfileViaRestApi(uid);
+  if (restRes) {
+    cloudExists = restRes.exists;
+    cloudData = restRes.data || {};
+  } else {
+    const userRef = doc(state.db, "users", uid);
+    let snap;
+    try {
+      snap = navigator.onLine ? await getDocFromServer(userRef) : await getDoc(userRef);
+    } catch {
+      snap = await getDoc(userRef);
+    }
+    cloudExists = snap.exists();
+    cloudData = cloudExists ? snap.data() : {};
   }
-  const cloudData = snap.exists() ? snap.data() : {};
 
   const prevTmdb = state.settings.tmdbKey || "";
   const prevLang = state.settings.lang || "he";
   const cloudSettings = cloudData.settings || {};
-  const localTs = state.settings.updatedAt || "";
-  const cloudTs = cloudSettings.updatedAt || "";
 
-  let needPushBack = false;
-  if (cloudTs && (!localTs || cloudTs > localTs)) {
-    state.settings = {
-      lang: cloudSettings.lang || state.settings.lang || "he",
-      region: cloudSettings.region || state.settings.region || "IL",
-      tmdbKey: cloudSettings.tmdbKey !== undefined ? cloudSettings.tmdbKey : (state.settings.tmdbKey || ""),
-      mdblistKey: cloudSettings.mdblistKey !== undefined ? cloudSettings.mdblistKey : (state.settings.mdblistKey || ""),
-      omdbKey: cloudSettings.omdbKey !== undefined ? cloudSettings.omdbKey : (state.settings.omdbKey || ""),
-      geminiKey: cloudSettings.geminiKey !== undefined ? cloudSettings.geminiKey : (state.settings.geminiKey || ""),
-      adBlockEnabled: cloudSettings.adBlockEnabled !== undefined ? cloudSettings.adBlockEnabled : (state.settings.adBlockEnabled !== false),
-      uboStrictMode: cloudSettings.uboStrictMode !== undefined ? cloudSettings.uboStrictMode : (state.settings.uboStrictMode !== false),
-      customAdFilters: cloudSettings.customAdFilters !== undefined ? cloudSettings.customAdFilters : (state.settings.customAdFilters || ""),
-      firebaseConfig: state.settings.firebaseConfig || cloudSettings.firebaseConfig || null,
-      updatedAt: cloudTs
-    };
-  } else {
-    if (!state.settings.updatedAt) state.settings.updatedAt = new Date().toISOString();
-    needPushBack = true;
-  }
-  saveSettingsToLocal();
+  // מיזוג בטוח שמשמר מפתחות לא-ריקים משני הצדדים ולעולם לא דורס מפתח במחרוזת ריקה!
+  const mergedSettings = mergeSettingsPreserveKeys(state.settings, cloudSettings);
+  const localHadNewerKeys = ["tmdbKey", "mdblistKey", "omdbKey", "geminiKey"].some(
+    k => (mergedSettings[k] || "") !== (cloudSettings[k] || "")
+  );
+
+  state.settings = mergedSettings;
+  state.profileLoadedFromCloud = true;
+  saveSettingsToLocal(false);
 
   const cloudFeed = cloudData.feedMemory || {};
   state.discoverPage = Math.max(state.discoverPage || 1, Number(cloudFeed.discoverPage) || 1);
@@ -1148,7 +1300,8 @@ async function syncUserProfileWithCloud(uid) {
   const mergedNotif = { ...(cloudData.notifiedEps || {}), ...localNotif };
   localStorage.setItem(STORAGE_KEYS.NOTIFIED_EPS, JSON.stringify(mergedNotif));
 
-  if (needPushBack || !snap.exists()) {
+  // כותב חזרה לענן רק אם באמת יש מידע חדש/חסר בענן
+  if (!cloudExists || localHadNewerKeys || (state.settings.updatedAt > (cloudSettings.updatedAt || ""))) {
     saveUserProfileToCloud(false);
   }
 
@@ -1351,12 +1504,8 @@ function startRealtimeSync(uid) {
     if (cloudSettings.updatedAt && cloudSettings.updatedAt > (state.settings.updatedAt || "")) {
       const prevTmdb = state.settings.tmdbKey || "";
       const prevLang = state.settings.lang || "he";
-      state.settings = {
-        ...state.settings,
-        ...cloudSettings,
-        firebaseConfig: state.settings.firebaseConfig || cloudSettings.firebaseConfig || null
-      };
-      saveSettingsToLocal();
+      state.settings = mergeSettingsPreserveKeys(state.settings, cloudSettings);
+      saveSettingsToLocal(false);
       populateSettingsInputs();
       updateAdShieldUI();
       syncAdBlockStateToSW();
@@ -1835,17 +1984,42 @@ async function fetchMdbListRatings(type, tmdbId, imdbId) {
   }
   if (!data || !Array.isArray(data.ratings)) return null;
 
+  const normalizeMdbUrl = (base, rawUrl) => {
+    if (!rawUrl || typeof rawUrl !== "string") return "";
+    const u = rawUrl.trim();
+    if (!u || u === "/" || u === "null") return "";
+    if (/^https?:\/\//i.test(u)) return u;
+    return `${base}${u.startsWith("/") ? u : "/" + u}`;
+  };
+
   const out = {};
+  if (data.ids?.imdb) out.imdbId = String(data.ids.imdb);
+  if (data.ids?.trakt) out.traktId = String(data.ids.trakt);
+  if (data.ids?.mal) out.malId = String(data.ids.mal);
+
   data.ratings.forEach(r => {
     const src = (r.source || "").toLowerCase();
     const val = r.value ?? r.score;
     if (val === null || val === undefined || val === "" || val === 0) return;
-    if (src === "imdb") out.imdb = String(val);
-    else if (src === "tomatoes") out.rt = String(val).endsWith("%") ? String(val) : `${val}%`;
-    else if (src === "tomatoesaudience" || src === "popcorn") out.rta = String(val).endsWith("%") ? String(val) : `${val}%`;
-    else if (src === "metacritic") out.mc = String(val);
-    else if (src === "letterboxd") out.lb = String(val);
-    else if (src === "trakt") out.trakt = String(val).endsWith("%") ? String(val) : `${val}%`;
+    if (src === "imdb") {
+      out.imdb = String(val);
+      if (r.url) out.imdbUrl = normalizeMdbUrl("https://www.imdb.com", r.url);
+    } else if (src === "tomatoes") {
+      out.rt = String(val).endsWith("%") ? String(val) : `${val}%`;
+      if (r.url) out.rtUrl = normalizeMdbUrl("https://www.rottentomatoes.com", r.url);
+    } else if (src === "tomatoesaudience" || src === "popcorn") {
+      out.rta = String(val).endsWith("%") ? String(val) : `${val}%`;
+      if (r.url && !out.rtUrl) out.rtUrl = normalizeMdbUrl("https://www.rottentomatoes.com", r.url);
+    } else if (src === "metacritic") {
+      out.mc = String(val);
+      if (r.url) out.mcUrl = normalizeMdbUrl("https://www.metacritic.com", r.url);
+    } else if (src === "letterboxd") {
+      out.lb = String(val);
+      if (r.url) out.lbUrl = normalizeMdbUrl("https://letterboxd.com", r.url);
+    } else if (src === "trakt") {
+      out.trakt = String(val).endsWith("%") ? String(val) : `${val}%`;
+      if (r.url) out.traktUrl = normalizeMdbUrl("https://trakt.tv", r.url);
+    }
   });
   return out;
 }
@@ -1968,79 +2142,138 @@ async function translateTextSmart(text, targetLang, contextTitle = "") {
 }
 
 function getBestEnglishTitle(item) {
-  if (item.en_title) return item.en_title;
-  if (item.original_title && /^[A-Za-z0-9\s:.'",\-!?&()]+$/.test(item.original_title)) return item.original_title;
-  return item.title || item.original_title || "";
+  const isLatin = (s) => Boolean(s && /[A-Za-z]/.test(s) && !/[\u0590-\u05FF]/.test(s));
+  if (isLatin(item.en_title)) return item.en_title.trim();
+  if (isLatin(item.original_title)) return item.original_title.trim();
+  if (isLatin(item.title)) return item.title.trim();
+  // מסיר סוגריים בעברית אם מופיעים לצד שם אנגלי כמו "Attack on Titan (מתקפת הטיטאנים)"
+  const stripped = (item.title || "").replace(/\([^)]*[\u0590-\u05FF][^)]*\)/g, "").trim();
+  if (isLatin(stripped)) return stripped;
+  return (item.en_title || item.original_title || item.title || "").trim();
+}
+
+function sanitizePathQuery(str) {
+  return String(str || "")
+    .replace(/[\/?#%\\]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function getJustWatchRegionUrl(item) {
+  const regionMap = { IL: "il", US: "us", GB: "uk" };
+  const reg = regionMap[(state.settings.region || "IL").toUpperCase()] || "il";
+  const q = encodeURIComponent(getBestEnglishTitle(item) || item.title || "");
+  return `https://www.justwatch.com/${reg}/search?q=${q}`;
 }
 
 function getRatingSourceUrl(source, item) {
   const type = item.media_type === "tv" ? "tv" : "movie";
+  const r = item.ratings || {};
   const enTitle = getBestEnglishTitle(item);
-  const q = encodeURIComponent(enTitle);
-  const qYear = encodeURIComponent(item.release_year ? `${enTitle} ${item.release_year}` : enTitle);
+  const cleanTitle = sanitizePathQuery(enTitle);
+  const q = encodeURIComponent(cleanTitle || item.title || "");
+  const imdbId = item.imdb_id || r.imdbId || "";
 
   switch (source) {
     case "tmdb":
       return `https://www.themoviedb.org/${type}/${item.id}`;
     case "imdb":
-      return item.imdb_id ? `https://www.imdb.com/title/${encodeURIComponent(item.imdb_id)}/` : `https://www.imdb.com/find/?q=${q}`;
+      if (imdbId) return `https://www.imdb.com/title/${encodeURIComponent(imdbId)}/`;
+      if (r.imdbUrl) return r.imdbUrl;
+      return `https://www.imdb.com/find/?q=${q}`;
     case "rt":
     case "rta":
+      if (r.rtUrl) return r.rtUrl;
       return `https://www.rottentomatoes.com/search?search=${q}`;
     case "mc":
-      return `https://www.metacritic.com/search/${q}/`;
+      if (r.mcUrl) return r.mcUrl;
+      // ניקוי תווים ששוברים URL ב-Metacritic וגורמים ל-404
+      return `https://www.metacritic.com/search/${encodeURIComponent(cleanTitle.replace(/[:'".,!?&]+/g, " ").replace(/\s+/g, " ").trim())}/`;
     case "lb":
-      return type === "movie" && item.id
-        ? `https://letterboxd.com/tmdb/${item.id}/`
-        : `https://letterboxd.com/search/${q}/`;
+      if (r.lbUrl) return r.lbUrl;
+      return `https://letterboxd.com/search/films/${q}/`;
     case "trakt":
-      return item.id
-        ? `https://trakt.tv/search/tmdb/${item.id}?id_type=${type === "tv" ? "show" : "movie"}`
-        : `https://trakt.tv/search?query=${q}`;
+      if (r.traktUrl) return r.traktUrl;
+      if (r.traktId) return `https://trakt.tv/${type === "tv" ? "shows" : "movies"}/${encodeURIComponent(r.traktId)}`;
+      return `https://trakt.tv/search/tmdb/${item.id}?id_type=${type === "tv" ? "show" : "movie"}`;
     case "mal":
-      return item.mal_url || item.ratings?.malUrl || `https://myanimelist.net/anime.php?q=${q}`;
+      if (item.mal_url || r.malUrl) return item.mal_url || r.malUrl;
+      if (r.malId) return `https://myanimelist.net/anime/${encodeURIComponent(r.malId)}`;
+      return `https://myanimelist.net/anime.php?q=${q}&cat=anime`;
     case "unified":
     default:
-      return item.imdb_id
-        ? `https://www.imdb.com/title/${encodeURIComponent(item.imdb_id)}/`
+      return imdbId
+        ? `https://www.imdb.com/title/${encodeURIComponent(imdbId)}/`
         : `https://www.themoviedb.org/${type}/${item.id}`;
   }
 }
 
 function getProviderWatchUrl(providerName, item) {
   const name = (providerName || "").toLowerCase();
-  const type = item.media_type === "tv" ? "tv" : "movie";
-  const searchTitle = getBestEnglishTitle(item);
-  const q = encodeURIComponent(searchTitle);
-  const tmdbWatchPage = item.watch_link || `https://www.themoviedb.org/${type}/${item.id}/watch`;
+  const enTitle = getBestEnglishTitle(item);
+  const heOrLocalTitle = item.title || enTitle;
+  const q = encodeURIComponent(enTitle);
+  const qLocal = encodeURIComponent(heOrLocalTitle);
 
+  // פלטפורמות גלובליות ראשיות
   if (name.includes("netflix")) return `https://www.netflix.com/search?q=${q}`;
   if (name.includes("disney")) return `https://www.disneyplus.com/search?q=${q}`;
-  if (name.includes("amazon") || name.includes("prime video")) return `https://www.primevideo.com/search/ref=atv_nb_sr?phrase=${q}`;
+  if (name.includes("amazon") || name.includes("prime video") || name.includes("freevee")) return `https://www.primevideo.com/search/ref=atv_nb_sr?phrase=${q}`;
   if (name.includes("apple tv") || name.includes("apple itunes")) return `https://tv.apple.com/search?term=${q}`;
   if (name === "max" || name.includes("hbo")) return `https://play.max.com/search/result?q=${q}`;
   if (name.includes("crunchyroll")) return `https://www.crunchyroll.com/search?q=${q}`;
+  if (name.includes("hidive")) return `https://www.hidive.com/search?q=${q}`;
+  if (name.includes("retrocrush")) return `https://www.retrocrush.tv/search?q=${q}`;
   if (name.includes("paramount")) return `https://www.paramountplus.com/search/?q=${q}`;
+  if (name.includes("skyshowtime")) return `https://www.skyshowtime.com/watch/search?q=${q}`;
   if (name.includes("hulu")) return `https://www.hulu.com/search?q=${q}`;
   if (name.includes("peacock")) return `https://www.peacocktv.com/search?q=${q}`;
+  if (name.includes("mgm")) return `https://www.mgmplus.com/search?q=${q}`;
+  if (name.includes("starz")) return `https://www.starz.com/us/en/search?q=${q}`;
+  if (name.includes("amc")) return `https://www.amcplus.com/search?q=${q}`;
+  if (name.includes("shudder")) return `https://www.shudder.com/search?q=${q}`;
+  if (name.includes("discovery")) return `https://www.discoveryplus.com/search?q=${q}`;
   if (name.includes("youtube")) return `https://www.youtube.com/results?search_query=${q}`;
-  if (name.includes("google play")) return `https://play.google.com/store/search?q=${q}&c=movies`;
+  if (name.includes("google play") || name.includes("google tv")) return `https://play.google.com/store/search?q=${q}&c=movies`;
+  if (name.includes("rakuten")) return `https://www.rakuten.tv/search?q=${q}`;
   if (name.includes("mubi")) return `https://mubi.com/en/search/films?query=${q}`;
+  if (name.includes("criterion")) return `https://www.criterionchannel.com/search?q=${q}`;
   if (name.includes("viki")) return `https://www.viki.com/search?q=${q}`;
   if (name.includes("tubi")) return `https://tubitv.com/search/${q}`;
+  if (name.includes("pluto")) return `https://pluto.tv/search/details/movies/${q}`;
   if (name.includes("plex")) return `https://watch.plex.tv/search?q=${q}`;
-  return tmdbWatchPage;
+  if (name.includes("roku")) return `https://therokuchannel.roku.com/search/${q}`;
+  if (name.includes("vudu") || name.includes("fandango")) return `https://www.vudu.com/content/movies/search?searchString=${q}`;
+  if (name.includes("britbox")) return `https://www.britbox.com/search?q=${q}`;
+  if (name.includes("acorn")) return `https://acorn.tv/search?q=${q}`;
+  if (name.includes("bbc iplayer")) return `https://www.bbc.co.uk/iplayer/search?q=${q}`;
+  if (name.includes("viaplay")) return `https://viaplay.com/search?query=${q}`;
+  if (name.includes("crave")) return `https://www.crave.ca/en/search?q=${q}`;
+  if (name.includes("stan")) return `https://play.stan.com.au/search?q=${q}`;
+  if (name.includes("hotstar")) return `https://www.hotstar.com/explore?search_query=${q}`;
+
+  // פלטפורמות ישראליות (שימוש בשם המקומי/אנגלי)
+  if (name.includes("yes") || name.includes("sting")) return `https://www.yes.co.il/search?q=${qLocal}`;
+  if (name.includes("hot") || name.includes("next tv")) return `https://www.hot.net.il/heb/TV/VOD/?q=${qLocal}`;
+  if (name.includes("cellcom")) return `https://cellcomtv.cellcom.co.il/search?q=${qLocal}`;
+  if (name.includes("partner")) return `https://www.partner.co.il/tv/search?q=${qLocal}`;
+  if (name.includes("freetv") || name.includes("free tv")) return `https://freetv.tv/search?q=${qLocal}`;
+  if (name.includes("kan") || name.includes("כאן")) return `https://www.kan.org.il/search/?q=${qLocal}`;
+  if (name.includes("12+") || name.includes("mako") || name.includes("keshet")) return `https://www.12plus.co.il/search?q=${qLocal}`;
+  if (name.includes("13tv") || name.includes("reshet")) return `https://13tv.co.il/?s=${qLocal}`;
+
+  // כל פלטפורמה אחרת — מוביל ישר ל-JustWatch לפי האזור שלך (ולעולם לא לעמוד סתמי של themoviedb.org)
+  return getJustWatchRegionUrl(item);
 }
 
 function renderProvidersHtml(item, compact = false) {
   const providers = item.providers || [];
   if (providers.length === 0) {
-    const watchFallback = item.watch_link || `https://www.themoviedb.org/${item.media_type === "tv" ? "tv" : "movie"}/${item.id}/watch`;
-    return `<a class="provider-chip" href="${escapeHtml(watchFallback)}" target="_blank" rel="noopener noreferrer" title="בדוק אפשרויות צפייה">${t("notInStreaming")} ↗</a>`;
+    return `<a class="provider-chip" href="${escapeHtml(getJustWatchRegionUrl(item))}" target="_blank" rel="noopener noreferrer" title="מצא היכן לצפות ב-JustWatch">${t("notInStreaming")} (בדוק ב-JustWatch) ↗</a>`;
   }
   return providers.map(p => {
     const href = getProviderWatchUrl(p.name, item);
-    return `<a class="provider-chip" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" title="צפה ב-${escapeHtml(p.name)}">${p.logo ? `<img src="${p.logo}" alt="">` : ""}${escapeHtml(p.name)}</a>`;
+    return `<a class="provider-chip" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" title="פתח צפייה ב-${escapeHtml(p.name)}">${p.logo ? `<img src="${p.logo}" alt="">` : ""}${escapeHtml(p.name)}</a>`;
   }).join("");
 }
 
@@ -2156,23 +2389,16 @@ async function resolveDirectAdFreeTrailerUrl(videoId) {
   return "";
 }
 
-function mountYoutubeIframe(container, item, showAdFreeRetry = false) {
+function mountYoutubeIframe(container, item) {
   if (!container || !item?.trailer_key) return;
   const ytOrigin = state.settings.adBlockEnabled !== false ? "https://www.youtube-nocookie.com" : "https://www.youtube.com";
-  container.innerHTML = `
-    <iframe src="${ytOrigin}/embed/${escapeHtml(item.trailer_key)}?autoplay=1&rel=0&modestbranding=1&iv_load_policy=3&playsinline=1" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>
-    ${showAdFreeRetry ? `<button type="button" class="trailer-mode-btn" id="btnRetryAdFreePlayer" title="נסה נגן HTML5 ישיר ללא פרסומות">🛡️ נסה נגן ללא פרסומות</button>` : ""}
-  `;
-  container.querySelector("#btnRetryAdFreePlayer")?.addEventListener("click", () => {
-    ADFREE_STREAM_CACHE.delete(item.trailer_key);
-    mountSmartTrailerPlayer(container, item, true);
-  });
+  container.innerHTML = `<iframe src="${ytOrigin}/embed/${escapeHtml(item.trailer_key)}?autoplay=1&rel=0&modestbranding=1&iv_load_policy=3&playsinline=1" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>`;
 }
 
-async function mountSmartTrailerPlayer(container, item, forceDirect = false) {
+async function mountSmartTrailerPlayer(container, item) {
   if (!container || !item) return;
 
-  // 1) אם קיים טריילר ב-Vimeo — מנגן מיד בלי שום פרסומות
+  // 1) אם קיים טריילר ב-Vimeo — מנגן מיד בלי פרסומות
   if (item.vimeo_key) {
     container.innerHTML = `<iframe src="https://player.vimeo.com/video/${escapeHtml(item.vimeo_key)}?autoplay=1&dnt=1" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
     return;
@@ -2180,25 +2406,17 @@ async function mountSmartTrailerPlayer(container, item, forceDirect = false) {
 
   if (!item.trailer_key) return;
 
-  // 2) אם חוסם הפרסומות כבוי — נגן YouTube רגיל
-  if (!forceDirect && state.settings.adBlockEnabled === false) {
-    mountYoutubeIframe(container, item, false);
+  if (state.settings.adBlockEnabled === false) {
+    mountYoutubeIframe(container, item);
     return;
   }
 
   const bgUrl = posterUrl(item.backdrop_path || item.poster_path, "w780");
-  container.innerHTML = `
-    <div class="trailer-fallback" style="background-image:linear-gradient(to top,#090d16,rgba(9,13,22,0.55)),url('${bgUrl}')">
-      ${renderInlineLoader("🛡️ טוען טריילר בנגן נקי ללא פרסומות...")}
-    </div>
-  `;
-
   const directUrl = await resolveDirectAdFreeTrailerUrl(item.trailer_key);
-  // ודא שהבועה לא נסגרה או הוחלפה בזמן ההמתנה
   if (state.currentModalItem?.key !== item.key || !document.body.contains(container)) return;
 
   if (!directUrl) {
-    mountYoutubeIframe(container, item, true);
+    mountYoutubeIframe(container, item);
     return;
   }
 
@@ -2206,22 +2424,17 @@ async function mountSmartTrailerPlayer(container, item, forceDirect = false) {
     <video id="adFreeTrailerVideo" controls autoplay playsinline poster="${bgUrl}">
       <source src="${escapeHtml(directUrl)}" type="video/mp4" />
     </video>
-    <button type="button" class="trailer-mode-btn" id="btnSwitchToYtEmbed" title="עבור לנגן YouTube">🛡️ נגן ללא פרסומות • עבור ל-YouTube</button>
   `;
 
   const videoEl = container.querySelector("#adFreeTrailerVideo");
-  const switchToYt = () => {
+  const fallbackToYt = () => {
     if (state.currentModalItem?.key !== item.key) return;
     ADFREE_STREAM_CACHE.delete(item.trailer_key);
-    mountYoutubeIframe(container, item, true);
+    mountYoutubeIframe(container, item);
   };
-
-  videoEl?.addEventListener("error", switchToYt, { once: true });
-  videoEl?.querySelector("source")?.addEventListener("error", switchToYt, { once: true });
+  videoEl?.addEventListener("error", fallbackToYt, { once: true });
+  videoEl?.querySelector("source")?.addEventListener("error", fallbackToYt, { once: true });
   videoEl?.play?.().catch(() => {});
-  container.querySelector("#btnSwitchToYtEmbed")?.addEventListener("click", () => {
-    mountYoutubeIframe(container, item, true);
-  });
 }
 
 async function enrichMediaItem(raw) {
@@ -2255,7 +2468,7 @@ async function enrichMediaItem(raw) {
 
   try {
     const detail = await tmdbFetch(`/${type}/${raw.id}`, {
-      append_to_response: "videos,credits,watch/providers,external_ids"
+      append_to_response: "videos,credits,watch/providers,external_ids,translations"
     });
 
     let enFallback = null;
@@ -2307,8 +2520,9 @@ async function enrichMediaItem(raw) {
     const isJapaneseAnime = (detail.genres || []).some(g => g.id === 16) &&
       (detail.original_language === "ja" || (detail.origin_country || []).includes("JP"));
 
-    const rawOverview = detail.overview || enFallback?.overview || "";
-    const enTitle = enFallback?.title || enFallback?.name ||
+    const enTrans = (detail.translations?.translations || []).find(tr => tr.iso_639_1 === "en")?.data || {};
+    const rawOverview = detail.overview || enFallback?.overview || enTrans.overview || "";
+    const enTitle = enTrans.title || enTrans.name || enFallback?.title || enFallback?.name ||
       (detail.original_language === "en" ? (detail.original_title || detail.original_name) : "") ||
       raw.original_title || raw.original_name || detail.title || detail.name || "";
 
@@ -2322,15 +2536,24 @@ async function enrichMediaItem(raw) {
         : Promise.resolve(rawOverview)
     ]);
 
+    const finalImdbId = imdbId || mdblist?.imdbId || "";
     const ratings = {
       tmdb: detail.vote_average ? detail.vote_average.toFixed(1) : "",
       imdb: mdblist?.imdb || omdb?.imdb || "",
+      imdbId: finalImdbId,
+      imdbUrl: mdblist?.imdbUrl || "",
       rt: mdblist?.rt || omdb?.rt || "",
+      rtUrl: mdblist?.rtUrl || "",
       rta: mdblist?.rta || "",
       mc: mdblist?.mc || omdb?.mc || "",
+      mcUrl: mdblist?.mcUrl || "",
       lb: mdblist?.lb || "",
+      lbUrl: mdblist?.lbUrl || "",
       trakt: mdblist?.trakt || "",
+      traktId: mdblist?.traktId || "",
+      traktUrl: mdblist?.traktUrl || "",
       mal: malData?.score || "",
+      malId: mdblist?.malId || "",
       malUrl: malData?.url || ""
     };
     const unified = computeUnifiedScore(ratings);
@@ -2350,7 +2573,7 @@ async function enrichMediaItem(raw) {
       key,
       id: detail.id,
       media_type: type,
-      imdb_id: imdbId,
+      imdb_id: finalImdbId,
       en_title: enTitle,
       watch_link: provBlock.link || "",
       title: detail.title || detail.name || raw.title || raw.name,
@@ -3235,7 +3458,7 @@ async function openDetailModal(rawItem) {
 
  const key = itemKey(rawItem.media_type, rawItem.id);
   let item = state.library[key] ? { ...rawItem, ...state.library[key] } : rawItem;
-  const needsEnrich = !item.enriched || (state.settings.tmdbKey && (!item.cast || item.cast.length === 0 || !item.imdb_id));
+  const needsEnrich = !item.enriched || (state.settings.tmdbKey && (!item.cast || item.cast.length === 0 || !item.imdb_id || !item.en_title));
   if (needsEnrich) {
     item = await enrichMediaItem(item);
   } else if (needsTranslation(item.overview, state.settings.lang)) {
@@ -4203,14 +4426,185 @@ function buildSharePlainText(item) {
 }
 
 // =========================================================================
+// ▶️ ניהול סדרות בצפייה פעילה ("ממשיך לצפות") + חיפוש סלחני לשגיאות כתיב ומקלדת הפוכה
+// =========================================================================
+const HE_TO_EN_KB = {
+  "ק": "e", "ר": "r", "א": "t", "ט": "y", "ו": "u", "ן": "i", "ם": "o", "פ": "p",
+  "ש": "a", "ד": "s", "ג": "d", "כ": "f", "ע": "g", "י": "h", "ח": "j", "ל": "k", "ך": "l", "ף": ";",
+  "ז": "z", "ס": "x", "ב": "c", "ה": "v", "נ": "b", "מ": "n", "צ": "m", "ת": ",", "ץ": ".", "/": "q", "'": "w"
+};
+const EN_TO_HE_KB = Object.fromEntries(Object.entries(HE_TO_EN_KB).map(([he, en]) => [en, he]));
+
+function flipKeyboardLayout(str) {
+  const s = String(str || "").toLowerCase();
+  const hasHe = /[\u0590-\u05FF]/.test(s);
+  const hasEn = /[a-z]/.test(s);
+  if (hasHe && !hasEn) return s.split("").map(ch => HE_TO_EN_KB[ch] || ch).join("");
+  if (hasEn && !hasHe) return s.split("").map(ch => EN_TO_HE_KB[ch] || ch).join("");
+  return "";
+}
+
+function levenshteinDist(a, b) {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  const dp = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = i - 1;
+    dp[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = dp[j];
+      dp[j] = a[i - 1] === b[j - 1] ? prev : 1 + Math.min(prev, dp[j], dp[j - 1]);
+      prev = tmp;
+    }
+  }
+  return dp[b.length];
+}
+
+function fuzzyMatchesQuery(haystack, rawQuery) {
+  const hay = (haystack || "").toLowerCase();
+  const q = (rawQuery || "").trim().toLowerCase();
+  if (!q) return true;
+  if (hay.includes(q)) return true;
+  const flipped = flipKeyboardLayout(q);
+  if (flipped && hay.includes(flipped)) return true;
+
+  // התאמה סלחנית לשגיאות כתיב ברמת מילה (עד 1-2 אותיות שגויות)
+  const hayWords = hay.split(/[\s,.\-:/()]+/).filter(w => w.length >= 2);
+  const qWords = q.split(/\s+/).filter(w => w.length >= 2);
+  if (qWords.length === 0) return false;
+  return qWords.every(qw => {
+    const maxErr = qw.length >= 6 ? 2 : 1;
+    const fqw = flipKeyboardLayout(qw);
+    return hayWords.some(hw =>
+      hw.includes(qw) ||
+      (fqw && hw.includes(fqw)) ||
+      (Math.abs(hw.length - qw.length) <= maxErr && levenshteinDist(hw, qw) <= maxErr) ||
+      (fqw && Math.abs(hw.length - fqw.length) <= maxErr && levenshteinDist(hw, fqw) <= maxErr)
+    );
+  });
+}
+
+function getTvWatchingProgress(item) {
+  if (!item || item.media_type !== "tv") return null;
+  const watchedMap = item.watchedEpisodes || {};
+  const watchedKeys = Object.keys(watchedMap);
+  const watchedCount = watchedKeys.length;
+  if (watchedCount === 0) return null;
+
+  const totalEps = Number(item.number_of_episodes || 0);
+  const isOngoing = ["Returning Series", "In Production", "Planned"].includes(item.status);
+  const isComplete = totalEps > 0 && watchedCount >= totalEps && !isOngoing;
+  if (isComplete) return null;
+
+  // איתור מדויק של הפרק הבא שטרם נצפה
+  let nextSeason = 1, nextEp = 1;
+  const seasons = Array.isArray(item.seasons_meta) && item.seasons_meta.length > 0
+    ? item.seasons_meta
+    : Array.from({ length: Math.max(1, item.number_of_seasons || 1) }, (_, i) => ({
+        season_number: i + 1,
+        episode_count: Math.max(1, Math.ceil((totalEps || 12) / Math.max(1, item.number_of_seasons || 1)))
+      }));
+
+  let foundNext = false;
+  for (const s of seasons) {
+    const epCnt = Number(s.episode_count || 12);
+    for (let e = 1; e <= epCnt; e++) {
+      if (!watchedMap[`S${s.season_number}E${e}`]) {
+        nextSeason = s.season_number;
+        nextEp = e;
+        foundNext = true;
+        break;
+      }
+    }
+    if (foundNext) break;
+  }
+
+  const pct = totalEps > 0 ? Math.min(99, Math.round((watchedCount / totalEps) * 100)) : Math.min(95, watchedCount * 8);
+  return {
+    watchedCount,
+    totalEps: totalEps || "?",
+    pct,
+    nextKey: foundNext ? `S${nextSeason}E${nextEp}` : null,
+    nextLabel: foundNext ? `S${nextSeason}E${nextEp}` : (item.next_episode_to_air ? `ממתין ל-S${item.next_episode_to_air.season_number}E${item.next_episode_to_air.episode_number}` : "מעודכן עד לפרק האחרון")
+  };
+}
+
+function renderContinueWatchingSection(allItems) {
+  const box = document.getElementById("continueWatchingSection");
+  const strip = document.getElementById("continueWatchingStrip");
+  const badge = document.getElementById("cwSummaryBadge");
+  if (!box || !strip) return;
+
+  const activeShows = allItems
+    .map(item => ({ item, prog: getTvWatchingProgress(item) }))
+    .filter(x => Boolean(x.prog))
+    .sort((a, b) => new Date(b.item.updatedAt || 0) - new Date(a.item.updatedAt || 0));
+
+  if (activeShows.length === 0) {
+    box.classList.add("hidden");
+    strip.innerHTML = "";
+    return;
+  }
+
+  box.classList.remove("hidden");
+  if (badge) badge.textContent = `${activeShows.length} סדרות פעילות`;
+
+  strip.innerHTML = activeShows.map(({ item, prog }) => `
+    <div class="cw-card">
+      <img class="cw-poster" src="${posterUrl(item.poster_path)}" alt="${escapeHtml(item.title)}" data-cw-open="${escapeHtml(item.key)}" loading="lazy" />
+      <div class="cw-info">
+        <div class="cw-title" data-cw-open="${escapeHtml(item.key)}" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
+        <div class="cw-meta">
+          <span>👁️ ${prog.watchedCount}/${prog.totalEps} (${prog.pct}%)</span>
+          <span>הבא: <strong>${escapeHtml(prog.nextLabel)}</strong></span>
+        </div>
+        <div class="cw-progress-track"><div class="cw-progress-fill" style="width:${prog.pct}%"></div></div>
+        <div class="cw-actions">
+          ${prog.nextKey ? `<button type="button" class="btn btn-primary" data-cw-next="${escapeHtml(item.key)}" data-cw-ep="${escapeHtml(prog.nextKey)}">✓ סמן ${escapeHtml(prog.nextKey)}</button>` : ""}
+          <button type="button" class="btn btn-glass" data-cw-open="${escapeHtml(item.key)}">📺 פרקים</button>
+        </div>
+      </div>
+    </div>
+  `).join("");
+
+  strip.querySelectorAll("[data-cw-open]").forEach(el => {
+    el.addEventListener("click", () => {
+      const it = state.library[el.getAttribute("data-cw-open")];
+      if (it) openDetailModal(it);
+    });
+  });
+
+  strip.querySelectorAll("[data-cw-next]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const key = btn.getAttribute("data-cw-next");
+      const epKey = btn.getAttribute("data-cw-ep");
+      const it = state.library[key];
+      if (!it || !epKey) return;
+      it.watchedEpisodes = it.watchedEpisodes || {};
+      it.watchedEpisodes[epKey] = 45;
+      if (!it.category) it.category = "watched";
+      it.updatedAt = new Date().toISOString();
+      await saveItemToCloud(it);
+      renderLibrary();
+      renderStats();
+      showToast(`✓ סומן ${epKey} בסדרה "${it.title}"`, "success");
+    });
+  });
+}
+
+// =========================================================================
 // 📚 דף 2: הספרייה שלי לפי קטגוריות + עריכה מלאה
 // =========================================================================
 function renderLibrary() {
   const allItems = Object.values(state.library);
-  const counts = { like: 0, watched: 0, nope: 0, hide: 0, tracked: 0, all: allItems.length };
+  renderContinueWatchingSection(allItems);
+
+  const counts = { like: 0, watching: 0, watched: 0, nope: 0, hide: 0, tracked: 0, all: allItems.length };
   allItems.forEach(i => {
     if (counts[i.category] !== undefined) counts[i.category]++;
     if (i.tracked) counts.tracked++;
+    if (getTvWatchingProgress(i)) counts.watching++;
   });
 
   Object.entries(counts).forEach(([k, v]) => {
@@ -4222,18 +4616,20 @@ function renderLibrary() {
   const sortBy = document.getElementById("librarySortSelect")?.value || "updated";
 
   let filtered = allItems.filter(item => {
-    if (state.activeLibraryCat === "tracked") {
+    if (state.activeLibraryCat === "watching") {
+      if (!getTvWatchingProgress(item)) return false;
+    } else if (state.activeLibraryCat === "tracked") {
       if (!item.tracked) return false;
     } else if (state.activeLibraryCat !== "all" && item.category !== state.activeLibraryCat) {
       return false;
     }
     if (!q) return true;
     const hay = [
-      item.title, item.original_title, item.notes,
+      item.title, item.original_title, item.en_title, item.notes,
       ...(item.links || []).map(l => `${l.title} ${l.url}`),
       ...(item.genres || []).map(g => g.name)
-    ].join(" ").toLowerCase();
-    return hay.includes(q);
+    ].join(" ");
+    return fuzzyMatchesQuery(hay, q);
   });
 
   filtered.sort((a, b) => {
@@ -4393,7 +4789,9 @@ async function runAiDirectorQuery(e) {
     .slice(0, 8).map(i => i.title).join(", ");
 
   const langName = state.settings.lang === "he" ? "Hebrew" : "English";
-  const prompt = `You are an elite film & TV curator. User request: "${userQuery}".
+  const flippedHint = flipKeyboardLayout(userQuery);
+  const prompt = `You are an elite film & TV curator. User request: "${userQuery}"${flippedHint ? ` (if typed on wrong keyboard layout: "${flippedHint}")` : ""}.
+IMPORTANT: Understand the user's true intent even if there are typos, phonetic Hebrew spellings of English titles, wrong keyboard layout, or vague descriptions.
 User likes: ${loved || "None yet"}.
 User dislikes/already rejected (DO NOT suggest these): ${disliked || "None"}.
 Return ONLY a valid JSON array of 6 specific movies or TV series matching the request.
@@ -5037,7 +5435,79 @@ async function runAdvancedSearch(e) {
     if (minRating) results = results.filter(x => (x.vote_average || 0) >= Number(minRating));
     if (year) results = results.filter(x => (x.release_date || x.first_air_date || "").startsWith(year));
 
-    statusEl.textContent = `נמצאו ${results.length} תוצאות`;
+    // 🧠 תיקון חכם אוטומטי (היגיון + מקלדת הפוכה + Gemini AI) כאשר אין תוצאות בגלל שגיאת כתיב או תיאור חופשי
+    let smartCorrectionNote = "";
+    if (results.length === 0 && (query || personName)) {
+      const targetText = query || personName;
+      const flipped = flipKeyboardLayout(targetText);
+      const endpoint = type === "all" ? "/search/multi" : `/search/${type}`;
+
+      // ניסיון 1: בדיקת הקלדה במקלדת הפוכה (עברית <-> אנגלית)
+      if (flipped && flipped !== targetText.toLowerCase()) {
+        const flipRes = await tmdbFetch(endpoint, { query: flipped }).catch(() => null);
+        const flipHits = (flipRes?.results || [])
+          .map(x => ({ ...x, media_type: x.media_type || (type === "all" ? "movie" : type) }))
+          .filter(x => x.media_type === "movie" || x.media_type === "tv");
+        if (flipHits.length > 0) {
+          results = flipHits;
+          smartCorrectionNote = `⌨️ זיהיתי מקלדת הפוכה — מציג תוצאות עבור "${flipped}"`;
+        }
+      }
+
+      // ניסיון 2: שימוש ב-Gemini AI להבנת שגיאות כתיב, תעתיק עברי או תיאור עלילה
+      if (results.length === 0 && state.settings.geminiKey?.trim()) {
+        statusEl.innerHTML = renderInlineLoader("🧠 מבין את הכוונה שלך ומתקן שגיאות כתיב באמצעות AI...");
+        try {
+          const aiPrompt = `The user searched a movie/TV database for: "${targetText}"${flipped ? ` (wrong-keyboard variant: "${flipped}")` : ""}.
+Fix any typos, Hebrew phonetic transliterations, wrong keyboard layout, or interpret their plot/vibe description.
+Return ONLY a valid JSON object: {"interpreted":"Short label of what they meant","titles":["Exact English Title 1","Exact English Title 2","Exact English Title 3","Exact English Title 4"]}`;
+          const aiRaw = await callGeminiApi(aiPrompt);
+          const sIdx = aiRaw.indexOf("{");
+          const eIdx = aiRaw.lastIndexOf("}");
+          if (sIdx !== -1 && eIdx !== -1) {
+            const parsedAi = JSON.parse(aiRaw.slice(sIdx, eIdx + 1));
+            const titles = Array.isArray(parsedAi.titles) ? parsedAi.titles.slice(0, 5) : [];
+            const fetched = await Promise.all(titles.map(title =>
+              tmdbFetch(endpoint, { query: title, language: tmdbLang() })
+                .then(r => (r?.results || []).slice(0, 2).map(x => ({ ...x, media_type: x.media_type || (type === "all" ? "movie" : type) })))
+                .catch(() => [])
+            ));
+            const seen = new Set();
+            const mergedAi = [];
+            fetched.flat().forEach(it => {
+              if (!it || !it.id || (it.media_type !== "movie" && it.media_type !== "tv")) return;
+              const k = itemKey(it.media_type, it.id);
+              if (!seen.has(k)) { seen.add(k); mergedAi.push(it); }
+            });
+            if (mergedAi.length > 0) {
+              results = mergedAi;
+              smartCorrectionNote = `🧠 הבנתי שהתכוונת ל-"${parsedAi.interpreted || titles[0]}"`;
+            }
+          }
+        } catch {}
+      }
+
+      // ניסיון 3 (גיבוי לוגי ללא מפתח AI): ניקוי אותיות כפולות/פיסוק וחיפוש לפי מילות מפתח
+      if (results.length === 0 && query) {
+        const cleaned = query.replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/(.)\1{2,}/g, "$1").trim();
+        const longestWord = cleaned.split(/\s+/).sort((a, b) => b.length - a.length)[0];
+        if (longestWord && longestWord.length >= 3 && longestWord.toLowerCase() !== query.toLowerCase()) {
+          const fallbackRes = await tmdbFetch(endpoint, { query: longestWord }).catch(() => null);
+          const fallbackHits = (fallbackRes?.results || [])
+            .map(x => ({ ...x, media_type: x.media_type || (type === "all" ? "movie" : type) }))
+            .filter(x => x.media_type === "movie" || x.media_type === "tv");
+          if (fallbackHits.length > 0) {
+            results = fallbackHits;
+            smartCorrectionNote = `🔍 תוצאות קרובות לפי מילת המפתח "${longestWord}"`;
+          }
+        }
+      }
+    }
+
+    statusEl.innerHTML = smartCorrectionNote
+      ? `<div class="ai-correction-banner">${escapeHtml(smartCorrectionNote)} • נמצאו ${results.length} תוצאות</div>`
+      : `נמצאו ${results.length} תוצאות`;
+
     if (results.length === 0) {
       grid.innerHTML = `<div class="empty-state">לא נמצאו תוצאות התואמות לפילטרים. נסה להרחיב את החיפוש.</div>`;
       return;
@@ -6075,7 +6545,7 @@ function bindEvents() {
     }
 
     state.settings.updatedAt = new Date().toISOString();
-    saveSettingsToLocal();
+    saveSettingsToLocal(true);
     const newFbId = state.settings.firebaseConfig?.projectId || "";
 
     if (state.fbApp && newFbId && newFbId !== prevFbId) {
@@ -6085,7 +6555,7 @@ function bindEvents() {
     }
 
     initFirebaseIfConfigured();
-    const synced = await saveUserProfileToCloud(true);
+    const synced = await saveUserProfileToCloud(true, true);
     state.deck = [];
     state.demoExhausted = false;
     refillDeckIfNeeded();
@@ -6164,11 +6634,54 @@ function bindEvents() {
     showToast(synced ? "🛡️ חוקי ה-uBO האישיים נשמרו וסונכרנו לענן!" : "🛡️ חוקי ה-uBO האישיים נשמרו!", "success");
   });
 
+  document.getElementById("btnSyncAdLists")?.addEventListener("click", () => {
+    if ("serviceWorker" in navigator) {
+      setBtnBusy("btnSyncAdLists", true, "מעדכן...");
+      navigator.serviceWorker.ready.then(reg => {
+        const target = navigator.serviceWorker.controller || reg.active;
+        target?.postMessage({ type: "SYNC_ADLISTS", force: true });
+      }).catch(() => {});
+      setTimeout(() => {
+        setBtnBusy("btnSyncAdLists", false);
+        showToast("📡 רשימות AdGuard DNS + uBlock Origin עודכנו!", "success");
+      }, 2200);
+    }
+  });
+
+  document.getElementById("btnCopyAdGuardDns")?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText("dns.adguard-dns.com");
+      showToast("📋 הועתק: dns.adguard-dns.com — הדבק בהגדרות הטלפון ← DNS פרטי", "success");
+    } catch {
+      showToast("כתובת AdGuard DNS: dns.adguard-dns.com", "info");
+    }
+  });
+
   document.getElementById("btnResetAdStats")?.addEventListener("click", () => {
     state.adBlockedCount = 0;
     localStorage.setItem(STORAGE_KEYS.AD_STATS, "0");
     updateAdShieldUI();
     showToast("מונה החסימות אופס", "info");
+  });
+
+  // 👆 הפעלת החלקה הצידה לסגירת באנר ההתקנה ובועות המודלים
+  attachSwipeToDismiss(document.getElementById("pwaInstallBanner"), dismissPwaInstallBanner, {
+    threshold: 70,
+    ignoreSelector: "button, a",
+    ratio: 1.15
+  });
+  attachSwipeToDismiss(document.getElementById("detailModalBox"), closeDetailModal, {
+    threshold: 120,
+    ignoreSelector: ".cast-strip, .season-pills, .episodes-list, input, textarea, select, iframe, video, button, a",
+    ratio: 1.55
+  });
+  attachSwipeToDismiss(document.querySelector("#shareModalOverlay .modal-bubble"), () => {
+    document.getElementById("shareModalOverlay")?.classList.add("hidden");
+  }, { threshold: 105, ignoreSelector: "button, a, canvas", ratio: 1.4 });
+  attachSwipeToDismiss(document.querySelector("#tonightModalOverlay .modal-bubble"), closeTonightModal, {
+    threshold: 105,
+    ignoreSelector: "button, a, select, input",
+    ratio: 1.4
   });
 
   document.getElementById("btnForceCloudSync").addEventListener("click", async () => {
