@@ -1,11 +1,21 @@
-// גרסה 2.9 — Meir Director's Cut (Self-Healing, Auth-Safe & uBlock Origin Style Filter Engine)
-const CACHE_NAME = 'MeirDirectorsCut-v3.1';
+// גרסה 3.2 — Meir Director's Cut (Self-Healing, Auth-Safe & Live AdGuard + uBlock Origin Filter Engine)
+const CACHE_NAME = 'MeirDirectorsCut-v3.2';
+const ADLIST_CACHE_NAME = 'MeirDirectorsCut-AdLists-v1';
 let adBlockEnabled = true;
 let uboStrictMode = true;
 let customBlockRules = [];
 let customAllowRules = [];
+let liveBlockedDomains = new Set();
+let liveListsLoadedAt = 0;
 
-// רשימת הגנה קשיחה — מוודאת שהחוסם לעולם לא ישבור את האפליקציה, הענן, ה-API או הטריילרים
+// מקורות רשמיים של AdGuard ו-uBlock Origin (נמשכים ישירות מהמאגרים הרשמיים ומתעדכנים כל 24 שעות)
+const OFFICIAL_FILTER_SOURCES = [
+  'https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt',
+  'https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/badware.txt',
+  'https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/privacy.txt'
+];
+
+// רשימת הגנה קשיחה — מוודאת שהחוסם לעולם לא ישבור את האפליקציה, הענן, ה-API, רשימות החסימה או הטריילרים
 const CORE_ALLOW_HOSTS = [
   'firebaseapp.com', 'firebaseio.com', 'firestore.googleapis.com',
   'identitytoolkit.googleapis.com', 'securetoken.googleapis.com',
@@ -14,7 +24,11 @@ const CORE_ALLOW_HOSTS = [
   'omdbapi.com', 'api.tvmaze.com', 'api.jikan.moe',
   'generativelanguage.googleapis.com', 'translate.googleapis.com',
   'api.mymemory.translated.net', 'fonts.googleapis.com', 'fonts.gstatic.com',
-  'youtube.com', 'youtube-nocookie.com', 'ytimg.com', 'googlevideo.com'
+  'youtube.com', 'youtube-nocookie.com', 'ytimg.com', 'googlevideo.com',
+  'vimeo.com', 'player.vimeo.com', 'justwatch.com',
+  'adguardteam.github.io', 'raw.githubusercontent.com',
+  'pipedapi.kavin.rocks', 'pipedapi.adminforge.de', 'api.piped.private.coffee',
+  'inv.nadeko.net', 'invidious.nerdvpn.de', 'yewtu.be'
 ];
 
 // פילטרים מובנים בהשראת uBlock Origin (EasyList + EasyPrivacy + Peter Lowe + Popunders/Badware)
@@ -72,6 +86,69 @@ function hostMatches(hostname, domain) {
   return hostname === domain || hostname.endsWith('.' + domain);
 }
 
+function extractDomainsFromFilterText(text, targetSet) {
+  const lines = String(text || '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const s = lines[i].trim();
+    if (!s || s[0] === '!' || s[0] === '#' || s.startsWith('@@')) continue;
+    // פורמט AdGuard / uBlock Origin: ||example.com^
+    if (s.startsWith('||')) {
+      const m = s.match(/^\|\|([a-z0-9.-]+\.[a-z]{2,})\^?(?:\$|$)/i);
+      if (m) targetSet.add(m[1].toLowerCase());
+    }
+  }
+}
+
+function hostInDomainSet(hostname, domainSet) {
+  if (!domainSet || domainSet.size === 0) return false;
+  let cur = hostname;
+  while (cur) {
+    if (domainSet.has(cur)) return true;
+    const dot = cur.indexOf('.');
+    if (dot === -1) break;
+    cur = cur.slice(dot + 1);
+  }
+  return false;
+}
+
+async function syncOfficialAdLists(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && liveBlockedDomains.size > 0 && (now - liveListsLoadedAt) < 24 * 60 * 60 * 1000) {
+    return liveBlockedDomains.size;
+  }
+
+  const nextSet = new Set();
+  const cache = await caches.open(ADLIST_CACHE_NAME);
+
+  await Promise.all(OFFICIAL_FILTER_SOURCES.map(async (srcUrl) => {
+    try {
+      let text = '';
+      if (!forceRefresh) {
+        const cachedRes = await cache.match(srcUrl);
+        if (cachedRes) text = await cachedRes.text();
+      }
+      if (!text) {
+        const netRes = await fetch(srcUrl, { cache: 'no-cache' });
+        if (netRes && netRes.ok) {
+          text = await netRes.text();
+          await cache.put(srcUrl, new Response(text, { headers: { 'Content-Type': 'text/plain' } }));
+        }
+      }
+      if (text) extractDomainsFromFilterText(text, nextSet);
+    } catch {}
+  }));
+
+  if (nextSet.size > 0) {
+    liveBlockedDomains = nextSet;
+    liveListsLoadedAt = now;
+  }
+
+  const total = liveBlockedDomains.size + UBO_CORE_DOMAINS.length;
+  const clientsList = await self.clients.matchAll({ type: 'window' });
+  clientsList.forEach(c => c.postMessage({ type: 'ADLISTS_READY', count: total }));
+  return total;
+}
+
 function shouldUboBlock(url) {
   const host = url.hostname.toLowerCase();
   const full = (host + url.pathname + url.search).toLowerCase();
@@ -89,10 +166,13 @@ function shouldUboBlock(url) {
     return true;
   }
 
-  // 4) רשימת הדומיינים של uBO (EasyList / EasyPrivacy / Peter Lowe)
+  // 4) רשימת הדומיינים הרשמית החיה של AdGuard DNS + uBlock Origin (O(1) מהיר)
+  if (hostInDomainSet(host, liveBlockedDomains)) return true;
+
+  // 5) רשימת הדומיינים המובנית של uBO
   if (UBO_CORE_DOMAINS.some(d => hostMatches(host, d))) return true;
 
-  // 5) במצב מחמיר — גם חסימת נתיבי פרסומות וטלמטריה נפוצים
+  // 6) במצב מחמיר — גם חסימת נתיבי פרסומות וטלמטריה נפוצים
   if (uboStrictMode && UBO_PATH_PATTERNS.some(p => full.includes(p))) return true;
 
   return false;
@@ -109,10 +189,14 @@ const urlsToCache = [
 ];
 
 self.addEventListener('message', event => {
-  if (event.data && event.data.type === 'SET_ADBLOCK') {
+  if (!event.data) return;
+  if (event.data.type === 'SET_ADBLOCK') {
     adBlockEnabled = event.data.enabled !== false;
     if (event.data.strict !== undefined) uboStrictMode = event.data.strict !== false;
     if (event.data.customFilters !== undefined) parseUboFilterLines(event.data.customFilters);
+    if (adBlockEnabled) syncOfficialAdLists(false);
+  } else if (event.data.type === 'SYNC_ADLISTS') {
+    syncOfficialAdLists(Boolean(event.data.force));
   }
 });
 
