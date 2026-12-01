@@ -4406,13 +4406,28 @@ async function loadSeasonEpisodes(item, seasonNum, opts = {}) {
   // מוודא שהמשתמש לא עבר בינתיים לעונה אחרת בזמן הטעינה
   if (container.dataset.loadToken !== loadToken) return;
 
-  // עדכון מספר הפרקים המדויק של העונה הנוכחית בזיכרון לחישוב מדויק של הפרק הבא
+  // עדכון טווח הפרקים המדויק של העונה (כולל תמיכה במספור רציף באנימה כמו E113–E143)
   if (episodes.length > 0) {
+    const epNums = episodes.map(e => Number(e.ep_num)).filter(n => Number.isFinite(n) && n > 0);
+    const firstEp = epNums.length ? Math.min(...epNums) : 1;
+    const lastEp = epNums.length ? Math.max(...epNums) : episodes.length;
     item.seasons_meta = Array.isArray(item.seasons_meta) ? item.seasons_meta.slice() : [];
     const sIdx = item.seasons_meta.findIndex(s => Number(s.season_number) === Number(seasonNum));
-    if (sIdx !== -1) item.seasons_meta[sIdx] = { ...item.seasons_meta[sIdx], episode_count: episodes.length };
-    else item.seasons_meta.push({ season_number: Number(seasonNum), name: `עונה ${seasonNum}`, episode_count: episodes.length });
+    const metaPatch = {
+      season_number: Number(seasonNum),
+      name: sIdx !== -1 ? (item.seasons_meta[sIdx].name || `עונה ${seasonNum}`) : `עונה ${seasonNum}`,
+      episode_count: episodes.length,
+      first_ep: firstEp,
+      last_ep: lastEp
+    };
+    if (sIdx !== -1) item.seasons_meta[sIdx] = { ...item.seasons_meta[sIdx], ...metaPatch };
+    else item.seasons_meta.push(metaPatch);
     item.seasons_meta.sort((a, b) => Number(a.season_number) - Number(b.season_number));
+    if (state.library[item.key]) {
+      state.library[item.key].seasons_meta = item.seasons_meta;
+      saveLocalLibrary();
+      renderContinueWatchingSection(Object.values(state.library));
+    }
   }
 
   item.watchedEpisodes = item.watchedEpisodes || {};
@@ -4952,40 +4967,109 @@ function getLastWatchedEpisodeInfo(item) {
   return best;
 }
 
+function resolveSeasonEpisodeRanges(item, lastInfo = null) {
+  const watchedMap = item?.watchedEpisodes || {};
+  const hasRealMeta = Array.isArray(item?.seasons_meta) && item.seasons_meta.length > 0;
+  const seasonsCount = Math.max(1, Number(item?.number_of_seasons || 0) || (item?.seasons_meta?.length || 0));
+  const totalEps = Number(item?.number_of_episodes || 0);
+  const avgPerSeason = Math.max(1, Math.ceil((totalEps || seasonsCount * 12) / seasonsCount));
+
+  const rawSeasons = hasRealMeta
+    ? item.seasons_meta
+        .filter(s => Number(s.season_number) > 0)
+        .map(s => ({
+          season_number: Number(s.season_number),
+          episode_count: Math.max(1, Number(s.episode_count || avgPerSeason)),
+          first_ep: Number(s.first_ep || 0),
+          last_ep: Number(s.last_ep || 0)
+        }))
+        .sort((a, b) => a.season_number - b.season_number)
+    : Array.from({ length: seasonsCount }, (_, i) => ({
+        season_number: i + 1,
+        episode_count: avgPerSeason,
+        first_ep: 0,
+        last_ep: 0
+      }));
+
+  // זיהוי אוטומטי של סדרות עם מספור רציף (כמו נארוטו, וואן פיס, בליץ') מול מספור עונתי שמתאפס ל-1
+  const seasonCountMap = new Map(rawSeasons.map(s => [s.season_number, s.episode_count]));
+  let isContinuous = rawSeasons.some(s => s.season_number > 1 && s.first_ep > 1);
+
+  if (!isContinuous) {
+    const sampleKeys = Object.keys(watchedMap);
+    if (lastInfo?.key) sampleKeys.push(lastInfo.key);
+    for (const k of sampleKeys) {
+      const p = parseEpKey(k);
+      if (!p || p.season <= 1) continue;
+      const cnt = seasonCountMap.get(p.season);
+      if (cnt && p.ep > cnt) {
+        isContinuous = true;
+        break;
+      }
+    }
+  }
+  if (!isContinuous && item?.next_episode_to_air) {
+    const ns = Number(item.next_episode_to_air.season_number || 0);
+    const ne = Number(item.next_episode_to_air.episode_number || 0);
+    const cnt = seasonCountMap.get(ns);
+    if (ns > 1 && cnt && ne > cnt) isContinuous = true;
+  }
+
+  let runningEnd = 0;
+  const seasons = rawSeasons.map(s => {
+    let firstEp, lastEp;
+    if (s.first_ep > 0 && s.last_ep >= s.first_ep) {
+      firstEp = s.first_ep;
+      lastEp = s.last_ep;
+    } else if (isContinuous) {
+      firstEp = runningEnd + 1;
+      lastEp = runningEnd + s.episode_count;
+    } else {
+      firstEp = 1;
+      lastEp = s.episode_count;
+    }
+    runningEnd = Math.max(runningEnd, lastEp);
+    return { ...s, firstEp, lastEp };
+  });
+
+  return { seasons, isContinuous, hasRealMeta, seasonsCount, totalEps };
+}
+
 function getNextEpisodeAfter(item, lastInfo = null) {
   if (!item || item.media_type !== "tv") return null;
   const watchedMap = item.watchedEpisodes || {};
-  const seasonsCount = Math.max(1, Number(item.number_of_seasons || 0) || (item.seasons_meta?.length || 0));
-  const totalEps = Number(item.number_of_episodes || 0);
-  const avgPerSeason = Math.max(1, Math.ceil((totalEps || seasonsCount * 12) / seasonsCount));
+  const { seasons, isContinuous, hasRealMeta, seasonsCount, totalEps } = resolveSeasonEpisodeRanges(item, lastInfo);
 
-  const seasons = Array.isArray(item.seasons_meta) && item.seasons_meta.length > 0
-    ? item.seasons_meta
-        .filter(s => Number(s.season_number) > 0)
-        .map(s => ({ season_number: Number(s.season_number), episode_count: Math.max(1, Number(s.episode_count || avgPerSeason)) }))
-        .sort((a, b) => a.season_number - b.season_number)
-    : Array.from({ length: seasonsCount }, (_, i) => ({ season_number: i + 1, episode_count: avgPerSeason }));
-
-  // 1) מחפש קודם את הפרק הראשון שטרם סומן מיד אחרי הפרק האחרון שסומן
+  // 1) מחפש את הפרק הראשון שטרם סומן מיד אחרי הפרק האחרון שסומן
   if (lastInfo) {
     for (const s of seasons) {
       if (s.season_number < lastInfo.season) continue;
-      const startEp = s.season_number === lastInfo.season ? lastInfo.ep + 1 : 1;
-      for (let e = startEp; e <= s.episode_count; e++) {
+      const startEp = s.season_number === lastInfo.season
+        ? Math.max(s.firstEp, lastInfo.ep + 1)
+        : s.firstEp;
+      for (let e = startEp; e <= s.lastEp; e++) {
         const key = `S${s.season_number}E${e}`;
         if (!watchedMap[key]) return { key, season: s.season_number, ep: e };
       }
     }
-    // אם המשתמש הגיע לסוף עונה שטרם הוגדרה לה מטא-דאטה מדויקת, עובר לפרק 1 של העונה הבאה
+
+    // גיבוי בטוח אם אין עדיין seasons_meta מדויק על סדרה עם מספור רציף
+    if (!hasRealMeta && isContinuous && totalEps > 0 && lastInfo.ep < totalEps) {
+      const nextSameKey = `S${lastInfo.season}E${lastInfo.ep + 1}`;
+      if (!watchedMap[nextSameKey]) return { key: nextSameKey, season: lastInfo.season, ep: lastInfo.ep + 1 };
+    }
+
     if (lastInfo.season < seasonsCount) {
-      const nextKey = `S${lastInfo.season + 1}E1`;
-      if (!watchedMap[nextKey]) return { key: nextKey, season: lastInfo.season + 1, ep: 1 };
+      const nextSeasonObj = seasons.find(s => s.season_number === lastInfo.season + 1);
+      const nextEpNum = nextSeasonObj ? nextSeasonObj.firstEp : (isContinuous ? lastInfo.ep + 1 : 1);
+      const nextKey = `S${lastInfo.season + 1}E${nextEpNum}`;
+      if (!watchedMap[nextKey]) return { key: nextKey, season: lastInfo.season + 1, ep: nextEpNum };
     }
   }
 
   // 2) אם אין פרקים אחרי האחרון (או שטרם סומן אף פרק) — מחפש את הפרק הראשון שעדיין לא סומן
   for (const s of seasons) {
-    for (let e = 1; e <= s.episode_count; e++) {
+    for (let e = s.firstEp; e <= s.lastEp; e++) {
       const key = `S${s.season_number}E${e}`;
       if (!watchedMap[key]) return { key, season: s.season_number, ep: e };
     }
