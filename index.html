@@ -66,7 +66,7 @@
     <div class="header-actions">
       <button id="btnQuickTonight" class="icon-btn" title="מה לראות הערב?">🎲</button>
       <button id="btnInstallPwa" class="icon-btn hidden" title="התקן אפליקציה">📲</button>
-      <button id="btnQuickNotif" class="icon-btn" title="בדיקת התראות פרקים">🔔</button>
+      <button id="btnQuickNotif" class="icon-btn notif-bell-btn" title="מרכז התראות ועדכונים">🔔<span id="notifBellBadge" class="notif-bell-badge hidden">0</span></button>
       <button id="btnHeaderAccount" class="avatar-btn" title="חשבון והגדרות">
         <span id="headerAvatarFallback">👤</span>
         <img id="headerAvatarImg" class="hidden" alt="Profile" />
@@ -152,8 +152,8 @@
       </div>
 
       <div class="category-tabs" id="libraryCategoryTabs">
-        <button class="cat-tab active" data-cat="like">💚 <span data-i18n="catLike">LIKE</span> <span class="count-badge" id="cnt-like">0</span></button>
         <button class="cat-tab" data-cat="watching">▶️ <span data-i18n="catWatching">בצפייה כעת</span> <span class="count-badge" id="cnt-watching">0</span></button>
+        <button class="cat-tab active" data-cat="like">💚 <span data-i18n="catLike">LIKE</span> <span class="count-badge" id="cnt-like">0</span></button>
         <button class="cat-tab" data-cat="watched">👁️ <span data-i18n="catWatched">WATCHED</span> <span class="count-badge" id="cnt-watched">0</span></button>
         <button class="cat-tab" data-cat="nope">❌ <span data-i18n="catNope">NOPE</span> <span class="count-badge" id="cnt-nope">0</span></button>
         <button class="cat-tab" data-cat="hide">🚫 <span data-i18n="catHide">HIDE</span> <span class="count-badge" id="cnt-hide">0</span></button>
@@ -331,43 +331,23 @@
           <p class="muted-text">• <strong>TVMaze API</strong> — תאריך ושעת שידור מדויקים לפרק הבא בסדרות רצות.<br>• <strong>Jikan / MyAnimeList API</strong> — דירוג MAL אמיתי אוטומטי לכל תוכן אנימה.<br>• <strong>ציון הבמאי המשוקלל</strong> — שקלול אוטומטי של כל אתרי הדירוג הפעילים.</p>
         </div>
 
-        <!-- חוסם פרסומות וטרקרים מובנה (מנוע בסגנון uBlock Origin + קישור לתוסף הרשמי) -->
-        <div class="glass panel-box full-span">
+        <!-- חוסם פרסומות מובנה (נקי ופשוט) -->
+        <div class="glass panel-box">
           <div class="label-with-link">
-            <h3>🛡️ חוסם פרסומות מובנה (Ad-Shield + מנוע uBlock Origin)</h3>
+            <h3>🛡️ הגנת פרטיות ופרסומות</h3>
             <span id="adShieldCounterBadge" class="badge badge-ongoing">🛡️ פעיל • 0 נחסמו</span>
           </div>
-          <p class="muted-text">חוסם אוטומטית מעל 80 רשתות פרסום, טרקרים ופופ-אנדרס לפי רשימות EasyList / EasyPrivacy / Peter Lowe, מנקה קישורים ממעקב ומנגן טריילרים דרך YouTube No-Cookie. תומך גם בחוקי <strong>uBlock Origin</strong> אישיים (<code>||domain.com^</code>).</p>
-
-          <div class="ubo-toggles-grid">
-            <label class="toggle-row">
-              <input id="settingAdBlock" type="checkbox" checked />
-              <span>הפעל מנוע חסימה ראשי (EasyList + EasyPrivacy)</span>
-            </label>
-            <label class="toggle-row">
-              <input id="settingUboStrict" type="checkbox" checked />
-              <span>מצב uBO מחמיר (חסימה קוסמטית, הגנת פופ-אפ וניקוי URL מורחב)</span>
-            </label>
-          </div>
-
-          <div class="form-group">
-            <label for="inputCustomAdFilters">📝 חוקים אישיים בתחביר uBlock Origin (My Filters — שורה לכל חוק, מסתנכרן לענן)</label>
-            <textarea id="inputCustomAdFilters" rows="3" class="input-glass code-input" placeholder="! דוגמה לחוקי uBlock Origin:&#10;||ads.example.com^&#10;@@||allowed-site.com^"></textarea>
-          </div>
-
+          <p class="muted-text">חוסם טרקרים ופרסומות לפי רשימות AdGuard + uBlock Origin, מנקה קישורים, ומעדיף נגני טריילר ללא פרסומות.</p>
+          <label class="toggle-row">
+            <input id="settingAdBlock" type="checkbox" checked />
+            <span>הפעל חסימת פרסומות ונגן נקי</span>
+          </label>
+          <div id="adListsStatus" class="small-status">📡 רשימות AdGuard + uBlock Origin מתעדכנות אוטומטית</div>
           <div class="btn-row">
-            <button id="btnSaveAdFilters" type="button" class="btn btn-sm btn-primary">💾 שמור חוקי חסימה</button>
-            <button id="btnSyncAdLists" type="button" class="btn btn-sm btn-accent">📡 עדכן רשימות AdGuard + uBO</button>
-            <button id="btnCopyAdGuardDns" type="button" class="btn btn-sm btn-glass">📋 העתק AdGuard DNS לטלפון</button>
-            <button id="btnResetAdStats" type="button" class="btn btn-sm btn-glass">🔄 אפס מונה</button>
+            <button id="btnSyncAdLists" type="button" class="btn btn-sm btn-glass">🔄 עדכן רשימות</button>
+            <button id="btnCopyAdGuardDns" type="button" class="btn btn-sm btn-glass">📋 העתק AdGuard DNS</button>
+            <button id="btnResetAdStats" type="button" class="btn btn-sm btn-ghost">אפס מונה</button>
           </div>
-          <div id="adListsStatus" class="small-status">📡 רשימות AdGuard DNS + uBlock Origin פעילות ברקע</div>
-          <div class="btn-row">
-            <a href="https://addons.mozilla.org/firefox/addon/ublock-origin/" target="_blank" rel="noopener noreferrer" class="api-direct-link">🦊 uBlock Origin ל-Firefox ↗</a>
-            <a href="https://adguard-dns.io/en/public-dns.html" target="_blank" rel="noopener noreferrer" class="api-direct-link">🛡️ מדריך AdGuard DNS למובייל ↗</a>
-            <a href="https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafbddmgiahcphecmpfh" target="_blank" rel="noopener noreferrer" class="api-direct-link">🌐 uBlock Origin Lite ל-Chrome ↗</a>
-          </div>
-          <p class="auth-hint">💡 לחסימה מלאה גם בטלפון (ללא תוספים): הגדר בהגדרות הטלפון ← חיבורים ← DNS פרטי ← <code>dns.adguard-dns.com</code>. עבור YouTube בתוך iframe, דפדפן Firefox + uBlock Origin או Brave מספקים 100% חסימה.</p>
         </div>
 
         <!-- מפתחות API -->
@@ -558,7 +538,20 @@
     </div>
   </div>
 
- <!-- הודעה קופצת להתקנת האתר כאפליקציית Web (נעלמת הצידה אוטומטית) -->
+ <!-- בועת מרכז התראות ועדכונים (נפתחת בלחיצה על הפעמון העליון) -->
+  <div id="notifModalOverlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div class="modal-bubble notif-bubble glass">
+      <button id="btnCloseNotifModal" class="modal-close-btn" aria-label="סגור">✕</button>
+      <div class="notif-modal-header">
+        <h3>🔔 התראות ועדכונים</h3>
+        <button id="btnRefreshNotifCenter" type="button" class="btn btn-sm btn-glass">🔄 בדוק עכשיו</button>
+      </div>
+      <div id="notifInstallSlot"></div>
+      <div id="notifCenterList" class="notif-center-list"></div>
+    </div>
+  </div>
+
+  <!-- הודעה קופצת להתקנת האתר כאפליקציית Web (מופיעה פעם אחת בלבד ואז זמינה בפעמון) -->
   <div id="pwaInstallBanner" class="pwa-install-banner glass hidden" role="status" aria-live="polite">
     <button id="btnDismissPwaBanner" class="pwa-banner-close" type="button" aria-label="סגור">✕</button>
     <div class="pwa-banner-row">
