@@ -1,5 +1,5 @@
 // גרסה 3.2 — Meir Director's Cut (Self-Healing, Auth-Safe & Live AdGuard + uBlock Origin Filter Engine)
-const CACHE_NAME = 'MeirDirectorsCut-v3.2';
+const CACHE_NAME = 'MeirDirectorsCut-v3.3';
 const ADLIST_CACHE_NAME = 'MeirDirectorsCut-AdLists-v1';
 let adBlockEnabled = true;
 let uboStrictMode = true;
@@ -244,9 +244,11 @@ self.addEventListener('fetch', event => {
   }
 
   // חוק ברזל 2: דפי HTML, קובץ ה-manifest והאייקונים עובדים בשיטת Network First (עדכון מיידי מ-GitHub)
-  const isFreshAsset =
+ const isFreshAsset =
     event.request.mode === 'navigate' ||
     (event.request.headers.get('accept') || '').includes('text/html') ||
+    url.pathname.endsWith('.js') ||
+    url.pathname.endsWith('.css') ||
     url.pathname.endsWith('manifest.json') ||
     /\/icon[^/]*\.(svg|png|ico|webp)$/i.test(url.pathname);
 
