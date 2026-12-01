@@ -830,6 +830,14 @@ a.provider-chip:hover {
 .modal-body { padding: 18px 20px 26px; display: flex; flex-direction: column; gap: 18px; }
 .modal-header-block { display: flex; flex-direction: column; gap: 8px; }
 .modal-title { font-size: 1.65rem; font-weight: 900; }
+.modal-en-title {
+  align-self: flex-start;
+  font-family: "Outfit", system-ui, sans-serif;
+  font-size: 0.96rem; font-weight: 700; color: #94a3b8;
+  letter-spacing: 0.25px; margin-top: -4px;
+  cursor: pointer; transition: color 0.16s ease;
+}
+.modal-en-title:hover { color: #fde68a; }
 
 .modal-cat-bar { display: flex; flex-wrap: wrap; gap: 8px; }
 .modal-cat-btn {
