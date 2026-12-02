@@ -2479,21 +2479,33 @@ function renderRatingsChipsHtml(item) {
   ].filter(Boolean).join("");
 }
 
+const FOREIGN_TRAILER_PATTERNS = /\b(vf|vostfr|vost|bande[- ]?annonce|fran[cç]ais|espa[nñ]ol|latino|castellano|tr[aá]iler\s+en|subtitulado|doblado|deutsch|german|italiano|portugu[eê]s|dublado|legendado|t[uü]rk[cç]e|fragman|polski|zwiastun|lektor|napisy|hindi|tamil|telugu|malayalam|kannada|punjabi|bengali|bhojpuri|urdu|thai|vietnamese|indonesian|bahasa|russian|русский|трейлер|озвучка|дубляж)\b|[\u0400-\u04FF\u0600-\u06FF\u0900-\u0D7F\u0E00-\u0E7F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/i;
+
+function isAllowedTrailerLang(isoLang, title = "") {
+  const lang = String(isoLang || "").toLowerCase().trim();
+  if (lang && lang !== "en" && lang !== "he" && lang !== "iw") return false;
+  if (title && FOREIGN_TRAILER_PATTERNS.test(title)) return false;
+  return true;
+}
+
 function pickBestTrailer(videos = []) {
-  const yt = videos.filter(v => v.site === "YouTube");
-  return (
-    yt.find(v => v.type === "Trailer" && v.official) ||
-    yt.find(v => v.type === "Trailer") ||
-    yt.find(v => v.type === "Teaser" && v.official) ||
-    yt.find(v => v.type === "Teaser") ||
-    yt.find(v => v.type === "Clip" || v.type === "Opening Credits" || v.type === "Featurette") ||
-    yt[0] ||
+  const yt = videos.filter(v => v.site === "YouTube" && isAllowedTrailerLang(v.iso_639_1, v.name));
+  const prefLang = state.settings.lang === "he" ? "he" : "en";
+  const byPref = yt.filter(v => (v.iso_639_1 || "").toLowerCase() === prefLang);
+  const pickFrom = (arr) => (
+    arr.find(v => v.type === "Trailer" && v.official) ||
+    arr.find(v => v.type === "Trailer") ||
+    arr.find(v => v.type === "Teaser" && v.official) ||
+    arr.find(v => v.type === "Teaser") ||
+    arr.find(v => v.type === "Clip" || v.type === "Opening Credits" || v.type === "Featurette") ||
+    arr[0] ||
     null
   );
+  return pickFrom(byPref) || pickFrom(yt);
 }
 
 function pickBestVimeoTrailer(videos = []) {
-  const vm = videos.filter(v => v.site === "Vimeo");
+  const vm = videos.filter(v => v.site === "Vimeo" && isAllowedTrailerLang(v.iso_639_1, v.name));
   return (
     vm.find(v => v.type === "Trailer") ||
     vm.find(v => v.type === "Teaser" || v.type === "Clip") ||
@@ -2502,82 +2514,135 @@ function pickBestVimeoTrailer(videos = []) {
   );
 }
 
-function updateTrailerActionBar(item, videoKey = "") {
+// אימות מוקדם של Vimeo דרך oEmbed — מונע לחלוטין מסך "403 Forbidden" ומוודא שפה באנגלית/עברית
+async function verifyVimeoEmbeddable(vimeoKey) {
+  if (!vimeoKey || !navigator.onLine) return false;
+  const data = await fetchJsonWithTimeout(
+    `https://vimeo.com/api/oembed.json?url=${encodeURIComponent(`https://vimeo.com/${vimeoKey}`)}`,
+    {},
+    2400
+  );
+  if (!data || !data.html) return false;
+  return isAllowedTrailerLang("", data.title || "");
+}
+
+function mountDailymotionIframe(container, dmId) {
+  if (!container || !dmId) return;
+  container.innerHTML = `<iframe src="https://geo.dailymotion.com/player.html?video=${encodeURIComponent(dmId)}" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>`;
+}
+
+function updateTrailerActionBar(item, videoKey = "", activeMode = "youtube") {
   const bar = document.getElementById("modalTrailerBar");
   if (!bar) return;
-  const ytUrl = videoKey
-    ? `https://www.youtube.com/watch?v=${encodeURIComponent(videoKey)}`
+  const ytKey = videoKey || item?.trailer_key || "";
+  const ytUrl = ytKey
+    ? `https://www.youtube.com/watch?v=${encodeURIComponent(ytKey)}`
     : `https://www.youtube.com/results?search_query=${encodeURIComponent(`${getBestEnglishTitle(item)} ${item.release_year || ""} official trailer`.trim())}`;
+
+  const toggleBtnHtml = activeMode === "alt" && ytKey
+    ? `<button id="btnTrailerToggleMode" type="button" class="btn btn-sm btn-accent">↩️ חזור ל-YouTube</button>`
+    : (ytKey ? `<button id="btnTrailerToggleMode" type="button" class="btn btn-sm btn-glass">🔄 נגן חלופי</button>` : "");
 
   bar.classList.remove("hidden");
   bar.innerHTML = `
-    <a class="btn btn-sm btn-yt-open" href="${escapeHtml(ytUrl)}" target="_blank" rel="noopener noreferrer">▶️ ${videoKey ? "פתח טריילר ב-YouTube" : "חפש טריילר ב-YouTube"} ↗</a>
-    ${videoKey ? `<button id="btnTrailerAltSource" type="button" class="btn btn-sm btn-glass">🔄 נגן חלופי</button>` : ""}
+    <a class="btn btn-sm btn-yt-open" href="${escapeHtml(ytUrl)}" target="_blank" rel="noopener noreferrer">▶️ ${ytKey ? "פתח טריילר ב-YouTube" : "חפש טריילר ב-YouTube"} ↗</a>
+    ${toggleBtnHtml}
   `;
 
-  document.getElementById("btnTrailerAltSource")?.addEventListener("click", async () => {
+  document.getElementById("btnTrailerToggleMode")?.addEventListener("click", async () => {
     const container = document.getElementById("modalTrailerContainer");
     if (!container || !item) return;
-    setBtnBusy("btnTrailerAltSource", true, "מחפש...");
+
+    // אם אנחנו כרגע בנגן חלופי -> חוזרים מיידית ל-YouTube!
+    if (activeMode === "alt" && ytKey) {
+      mountYoutubeIframe(container, ytKey, item);
+      return;
+    }
+
+    // מעבר מ-YouTube לנגן חלופי מאומת (אנגלית/עברית בלבד, ללא Forbidden)
+    setBtnBusy("btnTrailerToggleMode", true, "מחפש...");
     try {
-      if (item.vimeo_key) {
-        container.innerHTML = `<iframe src="https://player.vimeo.com/video/${escapeHtml(item.vimeo_key)}?autoplay=1&dnt=1" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
-        return;
-      }
-      const dmId = await fetchDailymotionTrailerId(item);
+      const ok = await mountVerifiedAltTrailer(container, item);
       if (state.currentModalItem?.key !== item.key || !document.body.contains(container)) return;
-      if (dmId) {
-        container.innerHTML = `<iframe src="https://www.dailymotion.com/embed/video/${escapeHtml(dmId)}?autoplay=1" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
-      } else {
+      if (!ok) {
         await mountScenePreviewFallback(container, item);
       }
+      updateTrailerActionBar(item, ytKey, "alt");
     } finally {
-      setBtnBusy("btnTrailerAltSource", false);
+      setBtnBusy("btnTrailerToggleMode", false);
     }
   });
 }
 
 function mountYoutubeIframe(container, videoKey, item = null) {
   if (!container || !videoKey) return;
-  // שימוש ב-youtube.com הרגיל עם העוגיות המחוברות של המשתמש (מונע חסימת "אמת שלא מדובר בבוט" שגורם youtube-nocookie)
   const originParam = location.origin && location.origin.startsWith("http")
     ? `&origin=${encodeURIComponent(location.origin)}`
     : "";
   container.innerHTML = `<iframe src="https://www.youtube.com/embed/${escapeHtml(videoKey)}?rel=0&modestbranding=1&iv_load_policy=3&playsinline=1&enablejsapi=1${originParam}" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen></iframe>`;
   if (item || state.currentModalItem) {
-    updateTrailerActionBar(item || state.currentModalItem, videoKey);
+    updateTrailerActionBar(item || state.currentModalItem, videoKey, "youtube");
   }
 }
 
+// חיפוש טריילר ב-Dailymotion באנגלית או עברית בלבד + אימות allow_embed למניעת Forbidden
 async function fetchDailymotionTrailerId(item) {
-  const title = getBestEnglishTitle(item) || item.title || "";
-  if (!title) return "";
-  const q = item.release_year ? `${title} ${item.release_year} trailer` : `${title} official trailer`;
+  const enTitle = getBestEnglishTitle(item) || "";
+  const heTitle = /[\u0590-\u05FF]/.test(item.title || "") ? item.title.trim() : "";
+  const baseTitle = enTitle || heTitle;
+  if (!baseTitle || !navigator.onLine) return "";
+
+  const q = item.release_year ? `${baseTitle} ${item.release_year} official trailer` : `${baseTitle} official trailer`;
   const data = await fetchJsonWithTimeout(
-    `https://api.dailymotion.com/videos?search=${encodeURIComponent(q)}&fields=id,title,duration&limit=6`,
+    `https://api.dailymotion.com/videos?search=${encodeURIComponent(q)}&languages=en,he&flags=no_live&fields=id,title,duration,language,allow_embed,private,status&limit=12`,
     {},
     2800
   );
   const list = Array.isArray(data?.list) ? data.list : [];
-  const keyWords = title.toLowerCase().split(/\s+/).filter(w => w.length >= 3);
-  const pick = list.find(v => {
+  const cleanWords = baseTitle.toLowerCase().replace(/[^a-z0-9\u0590-\u05ff\s]/g, " ").split(/\s+/).filter(w => w.length >= 3);
+
+  const valid = list.filter(v => {
+    if (!v?.id || v.allow_embed === false || v.private === true) return false;
+    if (v.status && v.status !== "published") return false;
+    const vLang = String(v.language || "").toLowerCase();
+    if (vLang !== "en" && vLang !== "he" && vLang !== "iw") return false;
+    if (!isAllowedTrailerLang(vLang, v.title || "")) return false;
     const dur = Number(v.duration || 0);
+    if (dur < 25 || dur > 300) return false;
     const tLow = (v.title || "").toLowerCase();
-    const matchesTitle = keyWords.length === 0 || keyWords.some(w => tLow.includes(w));
-    return v.id && dur >= 20 && dur <= 360 && matchesTitle;
+    const matchedWords = cleanWords.filter(w => tLow.includes(w)).length;
+    const minNeeded = cleanWords.length >= 2 ? Math.min(2, cleanWords.length) : cleanWords.length;
+    return cleanWords.length === 0 || matchedWords >= minNeeded;
   });
-  return pick?.id || "";
+
+  const best = valid.find(v => /official\s+trailer|טריילר/i.test(v.title || ""))
+    || valid.find(v => /trailer|teaser/i.test(v.title || ""))
+    || valid[0];
+  return best?.id || "";
 }
 
-async function fetchJikanTrailerYoutubeId(item) {
-  const title = getBestEnglishTitle(item) || item.original_title || item.title || "";
-  if (!title) return "";
-  const data = await fetchJsonWithTimeout(
-    `https://api.jikan.moe/v4/anime?q=${encodeURIComponent(title)}&limit=1`,
-    {},
-    2600
-  );
-  return data?.data?.[0]?.trailer?.youtube_id || "";
+async function mountVerifiedAltTrailer(container, item) {
+  const isStillCurrent = () => state.currentModalItem?.key === item.key && document.body.contains(container);
+
+  // 1) Vimeo מאומת (מונע 403 Forbidden ושפות זרות)
+  if (item.vimeo_key) {
+    const canEmbed = await verifyVimeoEmbeddable(item.vimeo_key);
+    if (!isStillCurrent()) return true;
+    if (canEmbed) {
+      container.innerHTML = `<iframe src="https://player.vimeo.com/video/${escapeHtml(item.vimeo_key)}?autoplay=1&dnt=1" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
+      return true;
+    }
+  }
+
+  // 2) Dailymotion באנגלית או עברית בלבד + מאומת להטמעה
+  const dmId = await fetchDailymotionTrailerId(item);
+  if (!isStillCurrent()) return true;
+  if (dmId) {
+    mountDailymotionIframe(container, dmId);
+    return true;
+  }
+
+  return false;
 }
 
 async function mountScenePreviewFallback(container, item) {
@@ -2647,11 +2712,11 @@ async function mountScenePreviewFallback(container, item) {
   }, 3600);
 }
 
-// 🎬 נגן טריילר חכם: YouTube תמיד ראשון -> אם חסר ביוטיוב בודק את כל השפות -> Vimeo -> MAL -> Dailymotion -> הצצת סצנות
+// 🎬 נגן טריילר חכם: YouTube (עברית/אנגלית) ראשון -> אם חסר ביוטיוב: Vimeo מאומת -> Dailymotion (עברית/אנגלית) -> הצצת סצנות
 async function mountSmartTrailerPlayer(container, item) {
   if (!container || !item) return;
 
- // 1) YouTube תמיד בעדיפות ראשונה ומידית (עם כפתור פתיחה ישיר באפליקציית YouTube)
+  // 1) YouTube תמיד בעדיפות ראשונה ומידית
   if (item.trailer_key) {
     mountYoutubeIframe(container, item.trailer_key, item);
     return;
@@ -2661,8 +2726,7 @@ async function mountSmartTrailerPlayer(container, item) {
   const type = item.media_type === "tv" ? "tv" : "movie";
   const tmdbKey = (state.settings.tmdbKey || "").trim();
 
-  // 2) חיפוש עמוק יותר ב-TMDB בכל השפות (טריילרים, טיזרים, קליפים) — קודם YouTube ואז Vimeo
-  let vimeoKey = item.vimeo_key || "";
+  // 2) חיפוש עמוק יותר ב-TMDB (מסונן אך ורק לעברית ואנגלית)
   if (tmdbKey && navigator.onLine) {
     const allVids = await fetchJsonWithTimeout(
       `https://api.themoviedb.org/3/${type}/${item.id}/videos?api_key=${encodeURIComponent(tmdbKey)}`,
@@ -2677,42 +2741,21 @@ async function mountSmartTrailerPlayer(container, item) {
       mountYoutubeIframe(container, ytDeep.key, item);
       return;
     }
-    if (!vimeoKey) {
-      vimeoKey = pickBestVimeoTrailer(results)?.key || "";
+    if (!item.vimeo_key) {
+      item.vimeo_key = pickBestVimeoTrailer(results)?.key || "";
     }
   }
 
-  // 3) לא נמצא ביוטיוב -> מעבר ל-Vimeo
-  if (vimeoKey) {
-    item.vimeo_key = vimeoKey;
-    container.innerHTML = `<iframe src="https://player.vimeo.com/video/${escapeHtml(vimeoKey)}?autoplay=1&dnt=1" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
-    updateTrailerActionBar(item, "");
+  // 3) לא נמצא ביוטיוב -> Vimeo מאומת או Dailymotion באנגלית/עברית
+  const altOk = await mountVerifiedAltTrailer(container, item);
+  if (!isStillCurrent()) return;
+  if (altOk) {
+    updateTrailerActionBar(item, "", "alt");
     return;
   }
 
-  // 4) לא נמצא גם ב-Vimeo -> בדיקת MyAnimeList (לאנימציה/אנימה) + Dailymotion במקביל
-  if (navigator.onLine) {
-    const isAnim = (item.genres || []).some(g => g.id === 16);
-    const [jikanYtId, dmId] = await Promise.all([
-      isAnim ? fetchJikanTrailerYoutubeId(item) : Promise.resolve(""),
-      fetchDailymotionTrailerId(item)
-    ]);
-    if (!isStillCurrent()) return;
-
-    if (jikanYtId) {
-      item.trailer_key = jikanYtId;
-      mountYoutubeIframe(container, jikanYtId, item);
-      return;
-    }
-    if (dmId) {
-      container.innerHTML = `<iframe src="https://www.dailymotion.com/embed/video/${escapeHtml(dmId)}?autoplay=1" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
-      updateTrailerActionBar(item, "");
-      return;
-    }
-  }
-
-  // 5) אם אין וידאו באף אתר -> מצגת תמונות סצנות אמיתיות מתוך הסרט/סדרה + קישור חיפוש ביוטיוב
-  updateTrailerActionBar(item, "");
+  // 4) אין טריילר זמין באנגלית/עברית -> מצגת סצנות מהכותר + חיפוש ישיר ביוטיוב
+  updateTrailerActionBar(item, "", "alt");
   await mountScenePreviewFallback(container, item);
 }
 async function enrichMediaItem(raw) {
@@ -3802,10 +3845,12 @@ async function undoLastSwipe() {
 // =========================================================================
 // 🫧 בועת פרטים מלאים (טריילר אוטומטי, שחקנים, עונות/פרקים, הערות וקישורים)
 // =========================================================================
-async function openDetailModal(rawItem) {
+async function openDetailModal(rawItem, opts = {}) {
   const overlay = document.getElementById("detailModalOverlay");
   const content = document.getElementById("detailModalContent");
+  const wasHidden = overlay.classList.contains("hidden");
   overlay.classList.remove("hidden");
+  if (wasHidden && !opts.fromRestore) pushNavHistoryEntry("modal", "detail");
   content.scrollTop = 0;
   content.innerHTML = `<div class="deck-loader" style="position:relative;min-height:260px;"><div class="spinner"></div></div>`;
 
@@ -3827,15 +3872,17 @@ async function openDetailModal(rawItem) {
   content.scrollTop = 0;
 }
 
-function closeDetailModal() {
+function closeDetailModal(opts = {}) {
   if (state.unsubPublicMedia) { state.unsubPublicMedia(); state.unsubPublicMedia = null; }
   state.publicEntries = [];
   saveSessionState({ openModalItem: null });
   const overlay = document.getElementById("detailModalOverlay");
+  const wasOpen = overlay && !overlay.classList.contains("hidden");
   overlay.classList.add("hidden");
   // עוצר את נגן הטריילר מיד עם הסגירה
   document.getElementById("detailModalContent").innerHTML = "";
   state.currentModalItem = null;
+  if (wasOpen && !opts.fromBack && !opts.skipHistoryBack) popModalHistoryIfTop("detail");
 }
 
 // =========================================================================
@@ -4769,8 +4816,18 @@ async function loadSeasonEpisodes(item, seasonNum, opts = {}) {
 // =========================================================================
 async function openShareModal(item) {
   state.currentShareItem = item;
-  document.getElementById("shareModalOverlay").classList.remove("hidden");
+  const overlay = document.getElementById("shareModalOverlay");
+  const wasHidden = overlay.classList.contains("hidden");
+  overlay.classList.remove("hidden");
+  if (wasHidden) pushNavHistoryEntry("modal", "share");
   await drawShareCard(item);
+}
+
+function closeShareModal(opts = {}) {
+  const overlay = document.getElementById("shareModalOverlay");
+  const wasOpen = overlay && !overlay.classList.contains("hidden");
+  overlay?.classList.add("hidden");
+  if (wasOpen && !opts.fromBack && !opts.skipHistoryBack) popModalHistoryIfTop("share");
 }
 
 async function loadCorsSafeImage(url) {
@@ -5668,10 +5725,16 @@ Schema: [{"title":"Exact English Title","year":2022,"type":"movie" or "tv","reas
 
 let lastTonightKey = "";
 function openTonightModal() {
-  document.getElementById("tonightModalOverlay")?.classList.remove("hidden");
+  const el = document.getElementById("tonightModalOverlay");
+  const wasHidden = el && el.classList.contains("hidden");
+  el?.classList.remove("hidden");
+  if (wasHidden) pushNavHistoryEntry("modal", "tonight");
 }
-function closeTonightModal() {
-  document.getElementById("tonightModalOverlay")?.classList.add("hidden");
+function closeTonightModal(opts = {}) {
+  const el = document.getElementById("tonightModalOverlay");
+  const wasOpen = el && !el.classList.contains("hidden");
+  el?.classList.add("hidden");
+  if (wasOpen && !opts.fromBack && !opts.skipHistoryBack) popModalHistoryIfTop("tonight");
 }
 
 async function runTonightPicker() {
@@ -5892,7 +5955,7 @@ function renderSearchResultCards(grid, results) {
 }
 
 async function openPersonFilmography(actorId, actorName) {
-  closeDetailModal();
+  closeDetailModal({ skipHistoryBack: true });
   switchView("search");
 
   document.getElementById("searchQuery").value = "";
@@ -5962,7 +6025,7 @@ async function openPersonFilmography(actorId, actorName) {
 }
 
 async function openGenreDiscovery(genreId, genreName, preferredType = "all") {
-  closeDetailModal();
+  closeDetailModal({ skipHistoryBack: true });
   switchView("search");
 
   document.getElementById("searchQuery").value = "";
@@ -6046,7 +6109,7 @@ async function openGenreDiscovery(genreId, genreName, preferredType = "all") {
 }
 
 async function openUniverseCollection(item) {
-  closeDetailModal();
+  closeDetailModal({ skipHistoryBack: true });
   switchView("search");
 
   document.getElementById("searchQuery").value = "";
@@ -6979,13 +7042,18 @@ function renderNotifCenter() {
 
 function openNotifModal() {
   renderNotifCenter();
-  document.getElementById("notifModalOverlay")?.classList.remove("hidden");
+  const el = document.getElementById("notifModalOverlay");
+  const wasHidden = el && el.classList.contains("hidden");
+  el?.classList.remove("hidden");
+  if (wasHidden) pushNavHistoryEntry("modal", "notif");
 }
 
-function closeNotifModal() {
-  document.getElementById("notifModalOverlay")?.classList.add("hidden");
+function closeNotifModal(opts = {}) {
+  const el = document.getElementById("notifModalOverlay");
+  const wasOpen = el && !el.classList.contains("hidden");
+  el?.classList.add("hidden");
+  if (wasOpen && !opts.fromBack && !opts.skipHistoryBack) popModalHistoryIfTop("notif");
 }
-
 // =========================================================================
 // ⚙️ חשבון, הגדרות, בדיקת מפתחות וייצוא/ייבוא JSON
 // =========================================================================
@@ -7400,59 +7468,113 @@ let currentActiveView = "discover";
 let backExitArmedUntil = 0;
 let backRearmTimer = null;
 let backNavSeq = 1;
+let hasUserActivatedGuard = false;
+let suppressNextPopstate = 0;
 
-function armBackTrap() {
-  if (Date.now() < backExitArmedUntil) return;
-  if (!history.state || !history.state.mdcTrap) {
-    try {
-      history.pushState({ mdcTrap: true, seq: ++backNavSeq }, "", location.href);
-    } catch {}
+// דורך את הגנת כפתור "חזור" אך ורק בתוך מחוות משתמש אמיתית (חובה למניעת דילוג ב-Chrome Android)
+function ensureBackGuardOnUserGesture() {
+  if (Date.now() < backExitArmedUntil) {
+    backExitArmedUntil = 0;
+    clearTimeout(backRearmTimer);
+  }
+  if (hasUserActivatedGuard) return;
+  hasUserActivatedGuard = true;
+  try {
+    history.pushState({ mdcGuard: true, seq: ++backNavSeq }, "", location.href);
+    if (currentActiveView !== "discover") {
+      history.pushState({ mdcView: currentActiveView, seq: ++backNavSeq }, "", location.href);
+    }
+  } catch {}
+}
+
+function pushNavHistoryEntry(kind, value) {
+  if (!hasUserActivatedGuard) ensureBackGuardOnUserGesture();
+  try {
+    if (kind === "view" && history.state?.mdcModal) {
+      history.replaceState({ mdcView: value, seq: ++backNavSeq }, "", location.href);
+      return;
+    }
+    const payload = kind === "modal"
+      ? { mdcModal: value, seq: ++backNavSeq }
+      : { mdcView: value, seq: ++backNavSeq };
+    history.pushState(payload, "", location.href);
+  } catch {}
+}
+
+function popModalHistoryIfTop(modalName) {
+  if (history.state?.mdcModal === modalName) {
+    suppressNextPopstate++;
+    try { history.back(); } catch { suppressNextPopstate = Math.max(0, suppressNextPopstate - 1); }
   }
 }
 
 function initAppBackNavigation() {
+  // לא מבצעים pushState ב-boot לפני מגע משתמש כדי ש-Chrome Android לא יסמן את הרשומה כ-skippable!
   try {
     history.replaceState({ mdcRoot: true }, "", location.href);
-    history.pushState({ mdcTrap: true, seq: ++backNavSeq }, "", location.href);
   } catch {}
 
-  // דריכה אוטומטית בתוך מחוות משתמש אמיתית (חובה לכרום אנדרואיד)
-  const ensureArmedOnGesture = () => {
-    if (Date.now() >= backExitArmedUntil) armBackTrap();
-  };
-  window.addEventListener("pointerdown", ensureArmedOnGesture, { passive: true });
-  window.addEventListener("click", ensureArmedOnGesture, { passive: true });
+  window.addEventListener("pointerdown", ensureBackGuardOnUserGesture, { passive: true });
+  window.addEventListener("touchend", ensureBackGuardOnUserGesture, { passive: true });
+  window.addEventListener("click", ensureBackGuardOnUserGesture, { passive: true });
 
   window.addEventListener("popstate", () => {
+    if (suppressNextPopstate > 0) {
+      suppressNextPopstate--;
+      return;
+    }
+
+    // לחיצה שנייה על "חזור" מתוך הלייב תוך 2.2 שניות -> יציאה מהאפליקציה
+    if (Date.now() < backExitArmedUntil) {
+      clearTimeout(backRearmTimer);
+      backExitArmedUntil = 0;
+      if (history.state && !history.state.mdcRoot) {
+        try { history.back(); } catch {}
+      }
+      return;
+    }
+
     clearTimeout(backRearmTimer);
     backExitArmedUntil = 0;
 
-    // 1) אם יש בועה פתוחה — סוגר אותה בלבד וחוזר לדריכה
+    // 1) אם יש בועה פתוחה — סוגר אותה בלבד
     const notifEl = document.getElementById("notifModalOverlay");
     if (notifEl && !notifEl.classList.contains("hidden")) {
-      closeNotifModal();
-      armBackTrap();
+      closeNotifModal({ fromBack: true });
+      if (history.state?.mdcRoot) {
+        hasUserActivatedGuard = false;
+        try { history.pushState({ mdcGuard: true, seq: ++backNavSeq }, "", location.href); } catch {}
+      }
       return;
     }
 
     const tonightEl = document.getElementById("tonightModalOverlay");
     if (tonightEl && !tonightEl.classList.contains("hidden")) {
-      closeTonightModal();
-      armBackTrap();
+      closeTonightModal({ fromBack: true });
+      if (history.state?.mdcRoot) {
+        hasUserActivatedGuard = false;
+        try { history.pushState({ mdcGuard: true, seq: ++backNavSeq }, "", location.href); } catch {}
+      }
       return;
     }
 
     const shareEl = document.getElementById("shareModalOverlay");
     if (shareEl && !shareEl.classList.contains("hidden")) {
-      shareEl.classList.add("hidden");
-      armBackTrap();
+      closeShareModal({ fromBack: true });
+      if (history.state?.mdcRoot) {
+        hasUserActivatedGuard = false;
+        try { history.pushState({ mdcGuard: true, seq: ++backNavSeq }, "", location.href); } catch {}
+      }
       return;
     }
 
     const detailEl = document.getElementById("detailModalOverlay");
     if (detailEl && !detailEl.classList.contains("hidden")) {
-      closeDetailModal();
-      armBackTrap();
+      closeDetailModal({ fromBack: true });
+      if (history.state?.mdcRoot) {
+        hasUserActivatedGuard = false;
+        try { history.pushState({ mdcGuard: true, seq: ++backNavSeq }, "", location.href); } catch {}
+      }
       return;
     }
 
@@ -7461,30 +7583,49 @@ function initAppBackNavigation() {
       navViewStack.pop();
       const prevView = navViewStack[navViewStack.length - 1] || "discover";
       switchView(prevView, { fromBack: true });
-      armBackTrap();
+      if (history.state?.mdcRoot) {
+        hasUserActivatedGuard = false;
+        try { history.pushState({ mdcGuard: true, seq: ++backNavSeq }, "", location.href); } catch {}
+      }
       return;
     }
 
     if (currentActiveView !== "discover") {
       navViewStack = ["discover"];
       switchView("discover", { fromBack: true });
-      armBackTrap();
+      if (history.state?.mdcRoot) {
+        hasUserActivatedGuard = false;
+        try { history.pushState({ mdcGuard: true, seq: ++backNavSeq }, "", location.href); } catch {}
+      }
       return;
     }
 
-    // 3) הגענו ללייב ("גלה"): עוצרים על השורש ל-2.2 שניות — לחיצה שנייה תוך הזמן הזה תצא מהאפליקציה בצורה טבעית!
+    // 3) הגענו ללייב ("גלה"): עוצרים ומבקשים לחיצה שנייה תוך 2.2 שניות ליציאה
+    hasUserActivatedGuard = false;
     backExitArmedUntil = Date.now() + 2200;
     showToast("לחץ שוב על 'חזור' כדי לצאת מהאפליקציה", "info");
     backRearmTimer = setTimeout(() => {
       backExitArmedUntil = 0;
-      armBackTrap();
     }, 2300);
   });
 }
+
 function switchView(viewName, opts = {}) {
-  if (!opts.fromBack && viewName !== currentActiveView) {
-    navViewStack.push(viewName);
-    if (navViewStack.length > 20) navViewStack.shift();
+  const viewChanged = viewName !== currentActiveView;
+  if (!opts.fromBack && viewChanged) {
+    if (viewName === "discover") {
+      navViewStack = ["discover"];
+    } else {
+      navViewStack.push(viewName);
+      if (navViewStack.length > 20) navViewStack.shift();
+    }
+    if (!opts.skipSave) {
+      if (viewName === "discover") {
+        if (!hasUserActivatedGuard) ensureBackGuardOnUserGesture();
+      } else {
+        pushNavHistoryEntry("view", viewName);
+      }
+    }
   }
   currentActiveView = viewName;
   if (!opts.skipSave) {
@@ -7525,10 +7666,10 @@ function registerServiceWorker() {
 function bindEvents() {
   // ניווט + לחיצה על הלוגו בפינה העליונה מחזירה לפיד הראשי וסוגרת חלונות פתוחים
   const goHome = () => {
-    closeDetailModal();
-    closeTonightModal();
-    closeNotifModal();
-    document.getElementById("shareModalOverlay")?.classList.add("hidden");
+    closeDetailModal({ skipHistoryBack: true });
+    closeTonightModal({ skipHistoryBack: true });
+    closeNotifModal({ skipHistoryBack: true });
+    closeShareModal({ skipHistoryBack: true });
     switchView("discover");
   };
   const homeBtn = document.getElementById("btnHeaderHome");
@@ -7573,7 +7714,7 @@ function bindEvents() {
       } else if (!document.getElementById("tonightModalOverlay")?.classList.contains("hidden")) {
         closeTonightModal();
       } else if (!document.getElementById("shareModalOverlay").classList.contains("hidden")) {
-        document.getElementById("shareModalOverlay").classList.add("hidden");
+        closeShareModal();
       } else if (!document.getElementById("detailModalOverlay").classList.contains("hidden")) {
         closeDetailModal();
       }
@@ -7599,9 +7740,9 @@ function bindEvents() {
 
   const shareOverlay = document.getElementById("shareModalOverlay");
   shareOverlay.addEventListener("click", (e) => {
-    if (e.target === shareOverlay) shareOverlay.classList.add("hidden");
+    if (e.target === shareOverlay) closeShareModal();
   });
-  document.getElementById("btnCloseShareModal").addEventListener("click", () => shareOverlay.classList.add("hidden"));
+  document.getElementById("btnCloseShareModal").addEventListener("click", () => closeShareModal());
 
   // שיתוף כרטיס
   document.getElementById("btnDownloadShareCard").addEventListener("click", () => {
@@ -8119,7 +8260,7 @@ function refreshSiteIconsNow() {
 
   // אם הייתה פתוחה בועת סרט/סדרה בזמן הרענון — פותח אותה מחדש אוטומטית
   if (!isShortcutLaunch && savedSession.openModalItem?.id && savedSession.openModalItem?.media_type) {
-    setTimeout(() => openDetailModal(savedSession.openModalItem), 120);
+    setTimeout(() => openDetailModal(savedSession.openModalItem, { fromRestore: true }), 120);
   }
 
   setTimeout(() => checkNewEpisodeNotifications(false), 4500);
