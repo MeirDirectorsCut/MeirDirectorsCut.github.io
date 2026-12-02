@@ -823,10 +823,17 @@ a.provider-chip:hover {
 /* מצגת סצנות אוטומטית כגיבוי כשאין וידאו זמין באף אתר */
 .trailer-action-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-  padding: 8px 16px;
+  padding: 8px 14px;
   background: rgba(9, 13, 22, 0.92);
   border-bottom: 1px solid var(--border);
 }
+.trailer-bar-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.btn-geo-bypass {
+  background: linear-gradient(135deg, #10b981, #059669);
+  color: #ffffff; font-weight: 800;
+  box-shadow: 0 4px 12px rgba(16, 185, 129, 0.28);
+}
+.btn-geo-bypass:hover { filter: brightness(1.08); }
 .btn-yt-open {
   background: linear-gradient(135deg, #ef4444, #b91c1c);
   color: #ffffff; text-decoration: none; font-weight: 800;
@@ -910,7 +917,17 @@ a.provider-chip:hover {
 }
 .season-pill.active { background: var(--accent); color: #090d16; border-color: transparent; }
 .season-header-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-.episodes-list { display: flex; flex-direction: column; gap: 6px; max-height: 290px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.episodes-list { display: flex; flex-direction: column; gap: 6px; max-height: 340px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scroll-behavior: smooth; }
+.episode-row.ep-next-up {
+  border-color: rgba(16, 185, 129, 0.72) !important;
+  background: rgba(16, 185, 129, 0.12) !important;
+}
+.ep-next-badge {
+  display: inline-block; padding: 1px 6px; margin-inline-end: 5px;
+  border-radius: 6px; background: rgba(16, 185, 129, 0.25);
+  border: 1px solid rgba(52, 211, 153, 0.6);
+  color: #6ee7b7; font-size: 0.7rem; font-weight: 800;
+}
 .episode-row {
   display: flex; align-items: center; gap: 10px;
   padding: 9px 12px; border-radius: 12px;
