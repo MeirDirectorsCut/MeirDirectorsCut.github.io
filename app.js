@@ -40,7 +40,8 @@ const STORAGE_KEYS = {
   LAST_TRACK_CHECK: "mdc_last_track_check_v1",
   TRANS_CACHE: "mdc_trans_cache_v1",
   SESSION_STATE: "mdc_session_state_v1",
-  KEYS_VAULT: "mdc_keys_vault_v1"
+  KEYS_VAULT: "mdc_keys_vault_v1",
+  DISMISSED_NOTIFS: "mdc_dismissed_notifs_v1"
 };
 
 // =========================================================================
@@ -676,6 +677,8 @@ function compactItemForLocalCache(it) {
     collection_count: it.collection_count || 1,
     total_runtime_mins: it.total_runtime_mins || 0,
     providers: (it.providers || []).slice(0, 4),
+    wikidata_id: it.wikidata_id || "",
+    direct_links: it.direct_links || null,
     trailer_key: it.trailer_key || "",
     vimeo_key: it.vimeo_key || "",
     category: it.category || null,
@@ -1183,9 +1186,13 @@ async function handleSignedInUser(user) {
 
 function buildUserProfilePayload() {
   let notifiedEps = {};
+  let dismissedNotifs = {};
   try {
     notifiedEps = JSON.parse(localStorage.getItem(STORAGE_KEYS.NOTIFIED_EPS) || "{}");
   } catch { notifiedEps = {}; }
+  try {
+    dismissedNotifs = JSON.parse(localStorage.getItem(STORAGE_KEYS.DISMISSED_NOTIFS) || "{}");
+  } catch { dismissedNotifs = {}; }
 
   return sanitizeForFirestore({
     settings: {
@@ -1207,6 +1214,7 @@ function buildUserProfilePayload() {
       usedSeedKeys: Array.from(state.usedSeedKeys).slice(-300)
     },
     notifiedEps,
+    dismissedNotifs,
     updatedAt: new Date().toISOString()
   });
 }
@@ -1307,8 +1315,13 @@ async function syncUserProfileWithCloud(uid) {
   let localNotif = {};
   try { localNotif = JSON.parse(localStorage.getItem(STORAGE_KEYS.NOTIFIED_EPS) || "{}"); } catch { localNotif = {}; }
   const mergedNotif = { ...(cloudData.notifiedEps || {}), ...localNotif };
-  localStorage.setItem(STORAGE_KEYS.NOTIFIED_EPS, JSON.stringify(mergedNotif));
+  safeStorageSet(STORAGE_KEYS.NOTIFIED_EPS, JSON.stringify(mergedNotif));
 
+  let localDismissed = {};
+  try { localDismissed = JSON.parse(localStorage.getItem(STORAGE_KEYS.DISMISSED_NOTIFS) || "{}"); } catch { localDismissed = {}; }
+  const mergedDismissed = { ...(cloudData.dismissedNotifs || {}), ...localDismissed };
+  safeStorageSet(STORAGE_KEYS.DISMISSED_NOTIFS, JSON.stringify(mergedDismissed));
+  updateNotifBellBadge();
   // כותב חזרה לענן רק אם באמת יש מידע חדש/חסר בענן
   if (!cloudExists || localHadNewerKeys || (state.settings.updatedAt > (cloudSettings.updatedAt || ""))) {
     saveUserProfileToCloud(false);
@@ -1538,7 +1551,13 @@ function startRealtimeSync(uid) {
     if (cloudData.notifiedEps) {
       let localNotif = {};
       try { localNotif = JSON.parse(localStorage.getItem(STORAGE_KEYS.NOTIFIED_EPS) || "{}"); } catch { localNotif = {}; }
-      localStorage.setItem(STORAGE_KEYS.NOTIFIED_EPS, JSON.stringify({ ...cloudData.notifiedEps, ...localNotif }));
+      safeStorageSet(STORAGE_KEYS.NOTIFIED_EPS, JSON.stringify({ ...cloudData.notifiedEps, ...localNotif }));
+    }
+    if (cloudData.dismissedNotifs) {
+      let localDismissed = {};
+      try { localDismissed = JSON.parse(localStorage.getItem(STORAGE_KEYS.DISMISSED_NOTIFS) || "{}"); } catch { localDismissed = {}; }
+      safeStorageSet(STORAGE_KEYS.DISMISSED_NOTIFS, JSON.stringify({ ...cloudData.dismissedNotifs, ...localDismissed }));
+      updateNotifBellBadge();
     }
   }, (err) => {
     console.error("User profile snapshot error:", err);
@@ -1900,6 +1919,7 @@ async function signOutAndClean() {
       localStorage.removeItem(STORAGE_KEYS.LIBRARY);
       localStorage.removeItem(STORAGE_KEYS.FEED_MEMORY);
       localStorage.removeItem(STORAGE_KEYS.NOTIFIED_EPS);
+      localStorage.removeItem(STORAGE_KEYS.DISMISSED_NOTIFS);
       localStorage.removeItem(STORAGE_KEYS.SETTINGS);
       localStorage.removeItem(STORAGE_KEYS.KEYS_VAULT);
       localStorage.removeItem(STORAGE_KEYS.SYNC_QUEUE);
@@ -2218,26 +2238,139 @@ function getRatingSourceUrl(source, item) {
   }
 }
 
+function extractWikidataClaimStr(claims, prop) {
+  const val = claims?.[prop]?.[0]?.mainsnak?.datavalue?.value;
+  return typeof val === "string" ? val.trim() : "";
+}
+
+function mapUrlToPlatformKey(rawUrl) {
+  const u = String(rawUrl || "").toLowerCase();
+  if (u.includes("netflix.com/title/") || u.includes("netflix.com/watch/")) return "netflix";
+  if (u.includes("disneyplus.com/")) return "disney";
+  if (u.includes("primevideo.com/detail/") || u.includes("amazon.com/gp/video/detail/")) return "prime";
+  if (u.includes("tv.apple.com/") || u.includes("itunes.apple.com/")) return "apple";
+  if (u.includes("play.max.com/") || u.includes("play.hbomax.com/") || u.includes("max.com/")) return "max";
+  if (u.includes("hulu.com/")) return "hulu";
+  if (u.includes("crunchyroll.com/")) return "crunchyroll";
+  if (u.includes("paramountplus.com/")) return "paramount";
+  if (u.includes("peacocktv.com/")) return "peacock";
+  if (u.includes("cwtv.com/")) return "cw";
+  return "";
+}
+
+async function fetchAppleDirectLink(title, type, releaseYear = "") {
+  if (!title || !navigator.onLine) return "";
+  const media = type === "tv" ? "tvShow" : "movie";
+  const entity = type === "tv" ? "tvSeason" : "movie";
+  const data = await fetchJsonWithTimeout(
+    `https://itunes.apple.com/search?term=${encodeURIComponent(title)}&media=${media}&entity=${entity}&limit=6`,
+    {},
+    2200
+  );
+  const results = Array.isArray(data?.results) ? data.results : [];
+  const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const target = norm(title);
+  const hit = results.find(r => {
+    const name = norm(r.trackName || r.collectionName);
+    const yr = String(r.releaseDate || "").slice(0, 4);
+    const yearOk = !releaseYear || !yr || Math.abs(Number(yr) - Number(releaseYear)) <= 1;
+    return name && (name === target || name.startsWith(target)) && yearOk;
+  }) || results.find(r => norm(r.trackName || r.collectionName).includes(target));
+  return hit?.trackViewUrl || hit?.collectionViewUrl || "";
+}
+
+// 🎯 שליפת קישורים ישירים לעמוד הפרטים בכל פלטפורמה (Netflix / Disney+ / Prime / Apple TV+ / Max / Hulu / Crunchyroll)
+async function fetchStreamingDirectLinks(wikidataId, imdbId, type, enTitle, releaseYear = "", providers = [], officialSiteHint = "") {
+  const links = {};
+  const addOfficial = (url) => {
+    const pKey = mapUrlToPlatformKey(url);
+    if (pKey && !links[pKey]) links[pKey] = url;
+  };
+  if (officialSiteHint) addOfficial(officialSiteHint);
+  if (!navigator.onLine) return links;
+
+  let qid = (wikidataId || "").trim();
+  if (!qid && imdbId) {
+    const sr = await fetchJsonWithTimeout(
+      `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(imdbId)}&language=en&limit=1&format=json&origin=*`,
+      {},
+      1800
+    );
+    qid = sr?.search?.[0]?.id || "";
+  }
+
+  const hasAppleProv = (providers || []).some(p => /apple/i.test(p.name || ""));
+  const [wdData, appleUrl] = await Promise.all([
+    qid
+      ? fetchJsonWithTimeout(
+          `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${encodeURIComponent(qid)}&props=claims&format=json&origin=*`,
+          {},
+          2200
+        )
+      : Promise.resolve(null),
+    hasAppleProv ? fetchAppleDirectLink(enTitle, type, releaseYear) : Promise.resolve("")
+  ]);
+
+  const claims = wdData?.entities?.[qid]?.claims;
+  if (claims) {
+    const nf = extractWikidataClaimStr(claims, "P1874");
+    if (nf) links.netflix = `https://www.netflix.com/title/${encodeURIComponent(nf)}`;
+
+    const dpMovie = extractWikidataClaimStr(claims, "P7595");
+    const dpSeries = extractWikidataClaimStr(claims, "P7596");
+    if (type === "tv" && dpSeries) links.disney = `https://www.disneyplus.com/series/_/${encodeURIComponent(dpSeries)}`;
+    else if (dpMovie) links.disney = `https://www.disneyplus.com/movies/_/${encodeURIComponent(dpMovie)}`;
+    else if (dpSeries) links.disney = `https://www.disneyplus.com/series/_/${encodeURIComponent(dpSeries)}`;
+
+    const prime = extractWikidataClaimStr(claims, "P8055");
+    if (prime) links.prime = `https://www.primevideo.com/detail/${encodeURIComponent(prime)}`;
+
+    const maxId = extractWikidataClaimStr(claims, "P8298");
+    if (maxId) links.max = `https://play.max.com/${maxId.replace(/^\/+/, "")}`;
+
+    const appleMovie = extractWikidataClaimStr(claims, "P9586");
+    if (appleMovie) links.apple = `https://tv.apple.com/movie/${encodeURIComponent(appleMovie)}`;
+
+    const huluMovie = extractWikidataClaimStr(claims, "P6466");
+    const huluSeries = extractWikidataClaimStr(claims, "P6467");
+    if (type === "tv" && huluSeries) links.hulu = `https://www.hulu.com/series/${encodeURIComponent(huluSeries)}`;
+    else if (huluMovie) links.hulu = `https://www.hulu.com/movie/${encodeURIComponent(huluMovie)}`;
+    else if (huluSeries) links.hulu = `https://www.hulu.com/series/${encodeURIComponent(huluSeries)}`;
+
+    const crId = extractWikidataClaimStr(claims, "P4110");
+    if (crId) links.crunchyroll = `https://www.crunchyroll.com/${crId.replace(/^\/+/, "")}`;
+
+    (claims.P856 || []).forEach(st => {
+      const siteUrl = st?.mainsnak?.datavalue?.value;
+      if (typeof siteUrl === "string") addOfficial(siteUrl);
+    });
+  }
+
+  if (appleUrl && !links.apple) links.apple = appleUrl;
+  return links;
+}
+
 function getProviderWatchUrl(providerName, item) {
   const name = (providerName || "").toLowerCase();
+  const dl = item.direct_links || {};
   const enTitle = getBestEnglishTitle(item);
   const heOrLocalTitle = item.title || enTitle;
   const q = encodeURIComponent(enTitle);
   const qLocal = encodeURIComponent(heOrLocalTitle);
 
-  // פלטפורמות ורשתות שידור גלובליות
-  if (name.includes("netflix")) return `https://www.netflix.com/search?q=${q}`;
-  if (name.includes("disney")) return `https://www.disneyplus.com/search?q=${q}`;
-  if (name.includes("amazon") || name.includes("prime video") || name.includes("freevee")) return `https://www.primevideo.com/search/ref=atv_nb_sr?phrase=${q}`;
-  if (name.includes("apple tv") || name.includes("apple itunes")) return `https://tv.apple.com/search?term=${q}`;
-  if (name === "max" || name.includes("hbo")) return `https://play.max.com/search/result?q=${q}`;
-  if (name === "the cw" || name.includes("cw ") || name.includes(" the cw") || name === "cw") return `https://www.cwtv.com/search/?q=${q}`;
-  if (name.includes("crunchyroll")) return `https://www.crunchyroll.com/search?q=${q}`;
+  // 1) עדיפות ראשונה: קישור ישיר לעמוד הפרטים של הסרט/סדרה בפלטפורמה (נפתח מיד בכותר ולא בדף הבית)
+  if (name.includes("netflix")) return dl.netflix || `https://www.netflix.com/search?q=${q}`;
+  if (name.includes("disney")) return dl.disney || `https://www.disneyplus.com/search?q=${q}`;
+  if (name.includes("amazon") || name.includes("prime video") || name.includes("freevee")) return dl.prime || `https://www.primevideo.com/search/ref=atv_nb_sr?phrase=${q}`;
+  if (name.includes("apple tv") || name.includes("apple itunes")) return dl.apple || `https://tv.apple.com/search?term=${q}`;
+  if (name === "max" || name.includes("hbo")) return dl.max || `https://play.max.com/search/result?q=${q}`;
+  if (name === "the cw" || name.includes("cw ") || name.includes(" the cw") || name === "cw") return dl.cw || `https://www.cwtv.com/search/?q=${q}`;
+  if (name.includes("crunchyroll")) return dl.crunchyroll || `https://www.crunchyroll.com/search?q=${q}`;
   if (name.includes("hidive")) return `https://www.hidive.com/search?q=${q}`;
   if (name.includes("retrocrush")) return `https://www.retrocrush.tv/search?q=${q}`;
-  if (name.includes("paramount") || name.includes("showtime")) return `https://www.paramountplus.com/search/?q=${q}`;
+  if (name.includes("paramount") || name.includes("showtime")) return dl.paramount || `https://www.paramountplus.com/search/?q=${q}`;
   if (name.includes("skyshowtime")) return `https://www.skyshowtime.com/watch/search?q=${q}`;
-  if (name.includes("hulu")) return `https://www.hulu.com/search?q=${q}`;
+  if (name.includes("hulu")) return dl.hulu || `https://www.hulu.com/search?q=${q}`;
   if (name.includes("peacock") || name.includes("nbc")) return `https://www.peacocktv.com/search?q=${q}`;
   if (name.includes("abc")) return `https://abc.com/search?q=${q}`;
   if (name.includes("cbs")) return `https://www.cbs.com/search/?q=${q}`;
@@ -2369,10 +2502,51 @@ function pickBestVimeoTrailer(videos = []) {
   );
 }
 
-function mountYoutubeIframe(container, videoKey) {
+function updateTrailerActionBar(item, videoKey = "") {
+  const bar = document.getElementById("modalTrailerBar");
+  if (!bar) return;
+  const ytUrl = videoKey
+    ? `https://www.youtube.com/watch?v=${encodeURIComponent(videoKey)}`
+    : `https://www.youtube.com/results?search_query=${encodeURIComponent(`${getBestEnglishTitle(item)} ${item.release_year || ""} official trailer`.trim())}`;
+
+  bar.classList.remove("hidden");
+  bar.innerHTML = `
+    <a class="btn btn-sm btn-yt-open" href="${escapeHtml(ytUrl)}" target="_blank" rel="noopener noreferrer">▶️ ${videoKey ? "פתח טריילר ב-YouTube" : "חפש טריילר ב-YouTube"} ↗</a>
+    ${videoKey ? `<button id="btnTrailerAltSource" type="button" class="btn btn-sm btn-glass">🔄 נגן חלופי</button>` : ""}
+  `;
+
+  document.getElementById("btnTrailerAltSource")?.addEventListener("click", async () => {
+    const container = document.getElementById("modalTrailerContainer");
+    if (!container || !item) return;
+    setBtnBusy("btnTrailerAltSource", true, "מחפש...");
+    try {
+      if (item.vimeo_key) {
+        container.innerHTML = `<iframe src="https://player.vimeo.com/video/${escapeHtml(item.vimeo_key)}?autoplay=1&dnt=1" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
+        return;
+      }
+      const dmId = await fetchDailymotionTrailerId(item);
+      if (state.currentModalItem?.key !== item.key || !document.body.contains(container)) return;
+      if (dmId) {
+        container.innerHTML = `<iframe src="https://www.dailymotion.com/embed/video/${escapeHtml(dmId)}?autoplay=1" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
+      } else {
+        await mountScenePreviewFallback(container, item);
+      }
+    } finally {
+      setBtnBusy("btnTrailerAltSource", false);
+    }
+  });
+}
+
+function mountYoutubeIframe(container, videoKey, item = null) {
   if (!container || !videoKey) return;
-  const ytOrigin = state.settings.adBlockEnabled !== false ? "https://www.youtube-nocookie.com" : "https://www.youtube.com";
-  container.innerHTML = `<iframe src="${ytOrigin}/embed/${escapeHtml(videoKey)}?autoplay=1&rel=0&modestbranding=1&iv_load_policy=3&playsinline=1" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>`;
+  // שימוש ב-youtube.com הרגיל עם העוגיות המחוברות של המשתמש (מונע חסימת "אמת שלא מדובר בבוט" שגורם youtube-nocookie)
+  const originParam = location.origin && location.origin.startsWith("http")
+    ? `&origin=${encodeURIComponent(location.origin)}`
+    : "";
+  container.innerHTML = `<iframe src="https://www.youtube.com/embed/${escapeHtml(videoKey)}?rel=0&modestbranding=1&iv_load_policy=3&playsinline=1&enablejsapi=1${originParam}" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen></iframe>`;
+  if (item || state.currentModalItem) {
+    updateTrailerActionBar(item || state.currentModalItem, videoKey);
+  }
 }
 
 async function fetchDailymotionTrailerId(item) {
@@ -2477,9 +2651,9 @@ async function mountScenePreviewFallback(container, item) {
 async function mountSmartTrailerPlayer(container, item) {
   if (!container || !item) return;
 
-  // 1) YouTube תמיד בעדיפות ראשונה ומידית (בלי Piped / Invidious)
+ // 1) YouTube תמיד בעדיפות ראשונה ומידית (עם כפתור פתיחה ישיר באפליקציית YouTube)
   if (item.trailer_key) {
-    mountYoutubeIframe(container, item.trailer_key);
+    mountYoutubeIframe(container, item.trailer_key, item);
     return;
   }
 
@@ -2500,7 +2674,7 @@ async function mountSmartTrailerPlayer(container, item) {
     const ytDeep = pickBestTrailer(results);
     if (ytDeep?.key) {
       item.trailer_key = ytDeep.key;
-      mountYoutubeIframe(container, ytDeep.key);
+      mountYoutubeIframe(container, ytDeep.key, item);
       return;
     }
     if (!vimeoKey) {
@@ -2512,6 +2686,7 @@ async function mountSmartTrailerPlayer(container, item) {
   if (vimeoKey) {
     item.vimeo_key = vimeoKey;
     container.innerHTML = `<iframe src="https://player.vimeo.com/video/${escapeHtml(vimeoKey)}?autoplay=1&dnt=1" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
+    updateTrailerActionBar(item, "");
     return;
   }
 
@@ -2526,24 +2701,81 @@ async function mountSmartTrailerPlayer(container, item) {
 
     if (jikanYtId) {
       item.trailer_key = jikanYtId;
-      mountYoutubeIframe(container, jikanYtId);
+      mountYoutubeIframe(container, jikanYtId, item);
       return;
     }
     if (dmId) {
       container.innerHTML = `<iframe src="https://www.dailymotion.com/embed/video/${escapeHtml(dmId)}?autoplay=1" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
+      updateTrailerActionBar(item, "");
       return;
     }
   }
 
   // 5) אם אין וידאו באף אתר -> מצגת תמונות סצנות אמיתיות מתוך הסרט/סדרה + קישור חיפוש ביוטיוב
+  updateTrailerActionBar(item, "");
   await mountScenePreviewFallback(container, item);
 }
 async function enrichMediaItem(raw) {
   if (!state.settings.tmdbKey.trim()) {
-    const translatedOverview = needsTranslation(raw.overview, state.settings.lang)
-      ? await translateTextSmart(raw.overview, state.settings.lang, raw.title)
-      : (raw.overview || "");
-    return { ...raw, overview: translatedOverview, key: itemKey(raw.media_type, raw.id), enriched: true };
+    const key = raw.key || itemKey(raw.media_type, raw.id);
+    const existing = state.library[key];
+    let itemOut = { ...raw, key, enriched: true };
+
+    // העשרה חינמית מלאה ללא מפתח (TVMaze לשחקנים/עונות/קישור רשמי + Wikidata לקישורים ישירים)
+    if (navigator.onLine) {
+      const enName = getBestEnglishTitle(itemOut) || itemOut.title || "";
+      const [translatedOverview, tvmExtra, directLinks] = await Promise.all([
+        needsTranslation(itemOut.overview, state.settings.lang)
+          ? translateTextSmart(itemOut.overview, state.settings.lang, itemOut.title)
+          : Promise.resolve(itemOut.overview || ""),
+        itemOut._tvmazeId
+          ? fetchJsonWithTimeout(`https://api.tvmaze.com/shows/${itemOut._tvmazeId}?embed[]=cast&embed[]=seasons`, {}, 2800)
+          : Promise.resolve(null),
+        !itemOut.direct_links
+          ? fetchStreamingDirectLinks(itemOut.wikidata_id || "", itemOut.imdb_id || "", itemOut.media_type, enName, itemOut.release_year || "", itemOut.providers || [], itemOut._officialSite || "")
+          : Promise.resolve(itemOut.direct_links)
+      ]);
+      itemOut.overview = translatedOverview || itemOut.overview || "";
+      itemOut.direct_links = { ...(itemOut.direct_links || {}), ...(directLinks || {}) };
+
+      if (tvmExtra) {
+        const seasons = (tvmExtra._embedded?.seasons || []).filter(s => Number(s.number) > 0);
+        if (seasons.length > 0) {
+          itemOut.number_of_seasons = seasons.length;
+          itemOut.seasons_meta = seasons.map(s => ({
+            season_number: Number(s.number),
+            name: s.name || `עונה ${s.number}`,
+            episode_count: Number(s.episodeOrder || 10)
+          }));
+          if (!itemOut.number_of_episodes) {
+            itemOut.number_of_episodes = itemOut.seasons_meta.reduce((sum, s) => sum + s.episode_count, 0);
+          }
+        }
+        const cast = (tvmExtra._embedded?.cast || []).slice(0, 12).map(c => ({
+          id: null,
+          name: c.person?.name || "",
+          character: c.character?.name || "",
+          profile: (c.person?.image?.medium || "").replace(/^http:\/\//i, "https://")
+        })).filter(c => c.name);
+        if (cast.length > 0) itemOut.cast = cast;
+        if (tvmExtra.officialSite) {
+          const pKey = mapUrlToPlatformKey(tvmExtra.officialSite);
+          if (pKey && !itemOut.direct_links[pKey]) itemOut.direct_links[pKey] = tvmExtra.officialSite;
+        }
+      }
+    }
+
+    return {
+      ...itemOut,
+      category: existing?.category ?? itemOut.category ?? null,
+      tracked: Boolean(existing?.tracked),
+      trackMeta: existing?.trackMeta || null,
+      userRating: existing?.userRating ?? null,
+      notes: existing?.notes || "",
+      links: existing?.links || [],
+      watchedEpisodes: existing?.watchedEpisodes || {},
+      lastWatchedEp: existing?.lastWatchedEp || ""
+    };
   }
   const type = raw.media_type === "tv" ? "tv" : "movie";
   const key = itemKey(type, raw.id);
@@ -2627,8 +2859,10 @@ async function enrichMediaItem(raw) {
       }
     }
 
-    // שליפה מקבילית מהירה מכל המקורות האמינים (MDBList / OMDb / TVMaze / MyAnimeList)
+    // שליפה מקבילית מהירה מכל המקורות האמינים (MDBList / OMDb / TVMaze / MyAnimeList / Wikidata לקישורים ישירים)
     const imdbId = detail.external_ids?.imdb_id || detail.imdb_id || "";
+    const wikidataId = detail.external_ids?.wikidata_id || "";
+    const releaseYear = (detail.release_date || detail.first_air_date || "").slice(0, 4);
     const isOngoingTv = type === "tv" && ["Returning Series", "In Production", "Planned"].includes(detail.status);
     const isJapaneseAnime = (detail.genres || []).some(g => g.id === 16) &&
       (detail.original_language === "ja" || (detail.origin_country || []).includes("JP"));
@@ -2640,14 +2874,15 @@ async function enrichMediaItem(raw) {
       raw.original_title || raw.original_name || detail.title || detail.name || ""
     ).trim();
 
-    const [mdblist, omdb, tvMazeNext, malData, finalOverview] = await Promise.all([
+    const [mdblist, omdb, tvMazeNext, malData, finalOverview, directLinks] = await Promise.all([
       fetchMdbListRatings(type, detail.id, imdbId),
       state.settings.mdblistKey.trim() ? Promise.resolve(null) : fetchOmdbRatings(imdbId),
       isOngoingTv ? fetchTvMazeNextEpisode(imdbId, enTitle || detail.original_name || detail.name) : Promise.resolve(null),
       isJapaneseAnime ? fetchJikanMalRating(enTitle || detail.original_title || detail.original_name) : Promise.resolve({ score: "", url: "" }),
       needsTranslation(rawOverview, state.settings.lang)
         ? translateTextSmart(rawOverview, state.settings.lang, detail.title || detail.name || enTitle)
-        : Promise.resolve(rawOverview)
+        : Promise.resolve(rawOverview),
+      fetchStreamingDirectLinks(wikidataId, imdbId, type, enTitle, releaseYear, providers, detail.homepage || "")
     ]);
 
     const finalImdbId = imdbId || mdblist?.imdbId || "";
@@ -2688,6 +2923,8 @@ async function enrichMediaItem(raw) {
       id: detail.id,
       media_type: type,
       imdb_id: finalImdbId,
+      wikidata_id: wikidataId,
+      direct_links: directLinks || {},
       en_title: enTitle,
       watch_link: provBlock.link || "",
       title: detail.title || detail.name || raw.title || raw.name,
@@ -3574,7 +3811,7 @@ async function openDetailModal(rawItem) {
 
  const key = itemKey(rawItem.media_type, rawItem.id);
   let item = state.library[key] ? { ...rawItem, ...state.library[key] } : rawItem;
-  const needsEnrich = !item.enriched || (state.settings.tmdbKey && (!item.cast || item.cast.length === 0 || !item.imdb_id || !item.en_title || /[\u0590-\u05FF]/.test(item.en_title)));
+  const needsEnrich = !item.enriched || !item.direct_links || (state.settings.tmdbKey && (!item.cast || item.cast.length === 0 || !item.imdb_id || !item.en_title || /[\u0590-\u05FF]/.test(item.en_title)));
   if (needsEnrich) {
     item = await enrichMediaItem(item);
   } else if (needsTranslation(item.overview, state.settings.lang)) {
@@ -3753,6 +3990,7 @@ function renderDetailModal(item) {
 
   content.innerHTML = `
     <div id="modalTrailerContainer" class="trailer-container">${trailerHtml}</div>
+    <div id="modalTrailerBar" class="trailer-action-bar hidden"></div>
     <div class="modal-body">
       <div class="modal-header-block">
         <div class="badge-cluster">
@@ -5930,6 +6168,172 @@ async function openUniverseCollection(item) {
   }
 }
 
+// 🌐 מנוע חיפוש גלובלי חינמי שעובד לגמרי ללא מפתחות API (TVMaze + Apple iTunes + Jikan/MAL + הספרייה המקומית)
+async function runKeylessGlobalSearch({ query, type, year, personName, genre, minRating, statusEl, grid }) {
+  const rawSearch = (query || personName || "").trim();
+  const genreSel = document.getElementById("searchGenre");
+  const selectedGenreText = genre && genreSel ? (genreSel.options[genreSel.selectedIndex]?.text || "") : "";
+  const genreEnKeyword = selectedGenreText.split("/")[0].trim();
+
+  // תמיכה בחיפוש בעברית ובמקלדת הפוכה גם ללא מפתח API
+  let searchTermEn = rawSearch || genreEnKeyword || (year ? String(year) : "popular");
+  const flipped = rawSearch ? flipKeyboardLayout(rawSearch) : "";
+  if (rawSearch && /[\u0590-\u05FF]/.test(rawSearch) && navigator.onLine) {
+    const translatedQ = await translateTextSmart(rawSearch, "en");
+    if (translatedQ && /[A-Za-z]/.test(translatedQ)) searchTermEn = translatedQ;
+    else if (flipped && /[A-Za-z]/.test(flipped)) searchTermEn = flipped;
+  } else if (rawSearch && flipped && !/[\u0590-\u05FF]/.test(rawSearch)) {
+    // משאיר את המקור באנגלית
+    searchTermEn = rawSearch;
+  }
+
+  const wantMovie = type === "all" || type === "movie";
+  const wantTv = type === "all" || type === "tv";
+  const reqs = [];
+
+  // 1) TVMaze — כל הסדרות בעולם (חינמי ללא מפתח)
+  if (wantTv && navigator.onLine) {
+    reqs.push(
+      fetchJsonWithTimeout(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(searchTermEn)}`, {}, 4000)
+        .then(arr => (Array.isArray(arr) ? arr : []).map(row => {
+          const s = row.show;
+          if (!s?.id) return null;
+          const poster = (s.image?.original || s.image?.medium || "").replace(/^http:\/\//i, "https://");
+          const netName = s.webChannel?.name || s.network?.name || "";
+          const directLinks = {};
+          if (s.officialSite) {
+            const pk = mapUrlToPlatformKey(s.officialSite);
+            if (pk) directLinks[pk] = s.officialSite;
+          }
+          return {
+            id: `tvm_${s.id}`,
+            _tvmazeId: s.id,
+            _officialSite: s.officialSite || "",
+            media_type: "tv",
+            imdb_id: s.externals?.imdb || "",
+            title: s.name || "",
+            en_title: s.name || "",
+            original_title: s.name || "",
+            poster_path: poster,
+            backdrop_path: poster,
+            overview: String(s.summary || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(),
+            release_year: String(s.premiered || "").slice(0, 4),
+            genres: (s.genres || []).map((g, i) => ({ id: 9000 + i, name: g })),
+            vote_average: Number(s.rating?.average || 0),
+            ratings: { tmdb: s.rating?.average ? Number(s.rating.average).toFixed(1) : "" },
+            status: s.status === "Running" ? "Returning Series" : "Ended",
+            total_runtime_mins: Number(s.averageRuntime || s.runtime || 45) * 10,
+            providers: netName ? [{ name: netName, logo: "" }] : [],
+            direct_links: Object.keys(directLinks).length ? directLinks : null
+          };
+        }).filter(Boolean))
+        .catch(() => [])
+    );
+  }
+
+  // 2) Apple iTunes — עשרות אלפי סרטים (חינמי ללא מפתח + קישור ישיר ל-Apple TV)
+  if (wantMovie && navigator.onLine) {
+    reqs.push(
+      fetchJsonWithTimeout(
+        `https://itunes.apple.com/search?term=${encodeURIComponent(searchTermEn)}&media=movie&entity=movie&limit=25`,
+        {},
+        4000
+      )
+        .then(data => (Array.isArray(data?.results) ? data.results : []).map(m => {
+          if (!m?.trackId) return null;
+          const poster = String(m.artworkUrl100 || "").replace(/100x100bb/i, "600x600bb");
+          const mins = m.trackTimeMillis ? Math.round(m.trackTimeMillis / 60000) : 110;
+          return {
+            id: `itn_${m.trackId}`,
+            media_type: "movie",
+            title: m.trackName || "",
+            en_title: m.trackName || "",
+            original_title: m.trackName || "",
+            poster_path: poster,
+            backdrop_path: poster,
+            overview: m.longDescription || m.shortDescription || "",
+            release_year: String(m.releaseDate || "").slice(0, 4),
+            genres: m.primaryGenreName ? [{ id: 9100, name: m.primaryGenreName }] : [],
+            vote_average: 0,
+            ratings: {},
+            status: "Released",
+            collection_count: 1,
+            total_runtime_mins: mins,
+            providers: [{ name: "Apple TV+", logo: "" }],
+            direct_links: m.trackViewUrl ? { apple: m.trackViewUrl } : null
+          };
+        }).filter(Boolean))
+        .catch(() => [])
+    );
+  }
+
+  // 3) Jikan / MyAnimeList — סדרות וסרטי אנימה (חינמי ללא מפתח + טריילר YouTube + ציון MAL)
+  if (navigator.onLine && rawSearch) {
+    reqs.push(
+      fetchJsonWithTimeout(`https://api.jikan.moe/v4/anime?q=${encodeURIComponent(searchTermEn)}&limit=10`, {}, 4000)
+        .then(data => (Array.isArray(data?.data) ? data.data : []).map(a => {
+          const mType = a.type === "Movie" ? "movie" : "tv";
+          if ((mType === "movie" && !wantMovie) || (mType === "tv" && !wantTv)) return null;
+          const poster = a.images?.jpg?.large_image_url || a.images?.jpg?.image_url || "";
+          const titleEn = a.title_english || a.title || "";
+          return {
+            id: `mal_${a.mal_id}`,
+            media_type: mType,
+            title: titleEn,
+            en_title: titleEn,
+            original_title: a.title_japanese || a.title || "",
+            poster_path: poster,
+            backdrop_path: poster,
+            overview: a.synopsis || "",
+            release_year: String(a.year || a.aired?.prop?.from?.year || ""),
+            genres: (a.genres || []).map(g => ({ id: g.mal_id || 16, name: g.name })),
+            vote_average: Number(a.score || 0),
+            ratings: { mal: a.score ? Number(a.score).toFixed(1) : "", malUrl: a.url || "" },
+            status: a.airing ? "Returning Series" : "Ended",
+            number_of_seasons: 1,
+            number_of_episodes: Number(a.episodes || 0),
+            total_runtime_mins: Number(a.episodes || 1) * 24,
+            trailer_key: a.trailer?.youtube_id || "",
+            providers: [{ name: "Crunchyroll", logo: "" }],
+            direct_links: null
+          };
+        }).filter(Boolean))
+        .catch(() => [])
+    );
+  }
+
+  const localPool = [...Object.values(state.library), ...STARTER_CATALOG].filter(x =>
+    (!rawSearch || fuzzyMatchesQuery(`${x.title} ${x.original_title} ${x.en_title}`, rawSearch)) &&
+    (type === "all" || x.media_type === type)
+  );
+
+  const batches = await Promise.all(reqs);
+  const merged = [...localPool, ...batches.flat()];
+  const seen = new Set();
+  let results = [];
+
+  for (const it of merged) {
+    if (!it || !it.title) continue;
+    const dedupKey = `${it.media_type}_${(it.en_title || it.title).toLowerCase().replace(/[^a-z0-9\u0590-\u05ff]/g, "")}_${it.release_year || ""}`;
+    if (seen.has(dedupKey)) continue;
+    if (year && it.release_year && !String(it.release_year).startsWith(year)) continue;
+    if (minRating && Number(it.vote_average || 0) > 0 && Number(it.vote_average) < Number(minRating)) continue;
+    if (genreEnKeyword) {
+      const gHay = (it.genres || []).map(g => g.name).join(" ").toLowerCase();
+      if (gHay && !gHay.includes(genreEnKeyword.toLowerCase()) && !rawSearch) continue;
+    }
+    seen.add(dedupKey);
+    results.push(it);
+  }
+
+  statusEl.textContent = `🌐 חיפוש חינמי ללא מפתח API — נמצאו ${results.length} תוצאות`;
+  if (results.length === 0) {
+    grid.innerHTML = `<div class="empty-state">לא נמצאו תוצאות עבור "${escapeHtml(rawSearch || searchTermEn)}". נסה לחפש באנגלית או להרחיב את הפילטרים.</div>`;
+    return;
+  }
+  renderSearchResultCards(grid, results);
+}
+
 // =========================================================================
 // 🔍 דף 4: חיפוש גלובלי מתקדם (שנה, שחקן/במאי, סטרימינג, ז'אנר, דירוג)
 // =========================================================================
@@ -5947,14 +6351,17 @@ async function runAdvancedSearch(e) {
   const grid = document.getElementById("searchResultsGrid");
 
   if (!state.settings.tmdbKey.trim()) {
-    const localHits = STARTER_CATALOG.filter(x =>
-      (!query || x.title.toLowerCase().includes(query.toLowerCase())) &&
-      (type === "all" || x.media_type === type) &&
-      (!year || x.release_year === year)
-    );
-    statusEl.textContent = `מצב הדגמה — נמצאו ${localHits.length} תוצאות. הוסף מפתח TMDB לחיפוש גלובלי מלא.`;
-    grid.innerHTML = localHits.length ? renderMediaCardGridBlock("", localHits).replace(/<div class="rec-block"><h3><\/h3>/, "").replace(/<\/div>$/, "") : `<div class="empty-state">לא נמצאו תוצאות</div>`;
-    bindStaticGridClicks(grid, localHits);
+    const submitBtnNoKey = e.target?.querySelector('button[type="submit"]');
+    setBtnBusy(submitBtnNoKey, true, "מחפש...");
+    setGlobalBusy(true);
+    statusEl.innerHTML = renderInlineLoader("מחפש במאגרים החינמיים (TVMaze + iTunes + MyAnimeList) ללא צורך במפתח API...");
+    grid.innerHTML = renderSkeletonCards(8);
+    try {
+      await runKeylessGlobalSearch({ query, type, year, personName, genre, minRating, statusEl, grid });
+    } finally {
+      setBtnBusy(submitBtnNoKey, false);
+      setGlobalBusy(false);
+    }
     return;
   }
 
@@ -6280,9 +6687,14 @@ async function checkNewEpisodeNotifications(isManualTest = false) {
   if (isManualTest) setGlobalBusy(true);
 
   try {
-    // 1) בדיקת שידור פרק היום לכל הסדרות ב-LIKE / WATCHED / מעקב
+    // 1) בדיקת שידור פרק היום אך ורק לסדרות במעקב פעיל או בצפייה פעילה
+    const dismissedMap = getDismissedNotifs();
     for (const item of Object.values(state.library)) {
-      if (item.media_type === "tv" && (item.tracked || item.category === "like" || item.category === "watched") && item.next_episode_to_air?.air_date) {
+      const isWatching = Boolean(getTvWatchingProgress(item));
+      if (item.media_type === "tv" && (item.tracked || isWatching) && item.next_episode_to_air?.air_date) {
+        const airDay = String(item.next_episode_to_air.air_date).slice(0, 10);
+        const dismissKey = `${item.key}_S${item.next_episode_to_air.season_number}E${item.next_episode_to_air.episode_number}_${airDay}`;
+        if (dismissedMap[dismissKey]) continue;
         const ep = item.next_episode_to_air;
         const stamp = `${item.key}_S${ep.season_number}E${ep.episode_number}`;
         if (String(ep.air_date).slice(0, 10) <= today && !notified[stamp]) {
@@ -6399,27 +6811,54 @@ async function checkNewEpisodeNotifications(isManualTest = false) {
 // =========================================================================
 // 🔔 מרכז התראות ועדכונים (נפתח מהפעמון העליון: פרקים חדשים + התקנת אפליקציה)
 // =========================================================================
+function getDismissedNotifs() {
+  try { return JSON.parse(localStorage.getItem(STORAGE_KEYS.DISMISSED_NOTIFS) || "{}"); }
+  catch { return {}; }
+}
+
+function dismissNotificationIds(ids = []) {
+  if (!ids.length) return;
+  const map = getDismissedNotifs();
+  const now = new Date().toISOString();
+  ids.forEach(id => { if (id) map[id] = now; });
+  // שומר עד 400 התראות מחוקות אחרונות
+  const keys = Object.keys(map);
+  if (keys.length > 400) {
+    keys.slice(0, keys.length - 400).forEach(k => delete map[k]);
+  }
+  safeStorageSet(STORAGE_KEYS.DISMISSED_NOTIFS, JSON.stringify(map));
+  scheduleUserProfileCloudSave();
+  renderNotifCenter();
+}
+
 function collectNotificationCenterItems() {
   const today = new Date().toISOString().slice(0, 10);
   const twoWeeksAgo = new Date(Date.now() - 14 * 86400000).toISOString().slice(0, 10);
+  const dismissed = getDismissedNotifs();
   const newOrUpcoming = [];
 
   Object.values(state.library).forEach(item => {
     const isWatching = Boolean(getTvWatchingProgress(item));
-    const isRelevant = item.tracked || isWatching || item.category === "like" || item.category === "watched";
-    if (!isRelevant) return;
+    // מציג אך ורק סדרות שסימנת עליהן מעקב פעיל (🔔) או שאתה צופה בהן כרגע (סימנת פרקים)
+    if (!item.tracked && !isWatching) return;
 
     if (item.media_type === "tv" && item.next_episode_to_air?.air_date) {
       const airDate = String(item.next_episode_to_air.air_date).slice(0, 10);
+      const season = item.next_episode_to_air.season_number || 1;
+      const ep = item.next_episode_to_air.episode_number || 1;
+      const notifId = `${item.key}_S${season}E${ep}_${airDate}`;
+      if (dismissed[notifId]) return;
+
       const isNew = airDate <= today && airDate >= twoWeeksAgo;
       const isUpcoming = airDate > today;
       if (isNew || isUpcoming) {
         newOrUpcoming.push({
+          notifId,
           item,
           airDate,
           airDisplay: item.next_episode_to_air.air_date,
-          season: item.next_episode_to_air.season_number || 1,
-          ep: item.next_episode_to_air.episode_number || 1,
+          season,
+          ep,
           epName: item.next_episode_to_air.name || "",
           isNew,
           isWatching
@@ -6479,28 +6918,54 @@ function renderNotifCenter() {
   if (epItems.length === 0) {
     listEl.innerHTML = `
       <div class="empty-state" style="padding:26px 16px;">
-        🔔 אין כרגע פרקים חדשים או מתוזמנים בסדרות שאתה צופה בהן או עוקב אחריהן.<br/>
+        🔔 אין כרגע התראות חדשות לסדרות שאתה צופה בהן או עוקב אחריהן.<br/>
         <span style="font-size:0.78rem;opacity:0.85;">(${trackedCount} תכנים במעקב פעיל • לחץ "🔄 בדוק עכשיו" לבדיקה חיה)</span>
       </div>
     `;
   } else {
-    listEl.innerHTML = epItems.map(x => `
-      <div class="notif-ep-item" data-notif-open="${escapeHtml(x.item.key)}">
-        <img src="${posterUrl(x.item.poster_path, "w185")}" alt="${escapeHtml(x.item.title)}" loading="lazy" />
-        <div class="notif-ep-body">
-          <div class="notif-ep-title">${escapeHtml(x.item.title)}</div>
-          <div class="notif-ep-sub">S${x.season}E${x.ep}${x.epName ? ` — ${escapeHtml(x.epName)}` : ""}</div>
-          <div class="badge-cluster" style="margin-top:2px;">
-            <span class="badge ${x.isNew ? "badge-ongoing" : "badge-next-ep"}">${x.isNew ? "🆕 יצא חדש!" : `📅 ${escapeHtml(x.airDisplay)}`}</span>
-            ${x.item.tracked ? `<span class="badge">🔔 במעקב</span>` : ""}
-            ${x.isWatching ? `<span class="badge">▶️ בצפייה</span>` : ""}
-          </div>
-        </div>
+    listEl.innerHTML = `
+      <div class="notif-clear-row">
+        <span class="muted-text">${epItems.length} התראות פעילות (החלק הצידה או לחץ ✕ למחיקה)</span>
+        <button id="btnClearAllNotifs" type="button" class="btn btn-sm btn-danger">🧹 מחק הכל</button>
       </div>
-    `).join("");
+      ${epItems.map(x => `
+        <div class="notif-ep-item" data-notif-open="${escapeHtml(x.item.key)}" data-notif-id="${escapeHtml(x.notifId)}">
+          <img src="${posterUrl(x.item.poster_path, "w185")}" alt="${escapeHtml(x.item.title)}" loading="lazy" />
+          <div class="notif-ep-body">
+            <div class="notif-ep-title">${escapeHtml(x.item.title)}</div>
+            <div class="notif-ep-sub">S${x.season}E${x.ep}${x.epName ? ` — ${escapeHtml(x.epName)}` : ""}</div>
+            <div class="badge-cluster" style="margin-top:2px;">
+              <span class="badge ${x.isNew ? "badge-ongoing" : "badge-next-ep"}">${x.isNew ? "🆕 יצא חדש!" : `📅 ${escapeHtml(x.airDisplay)}`}</span>
+              ${x.item.tracked ? `<span class="badge">🔔 במעקב</span>` : ""}
+              ${x.isWatching ? `<span class="badge">▶️ בצפייה</span>` : ""}
+            </div>
+          </div>
+          <button type="button" class="notif-del-btn" data-notif-del="${escapeHtml(x.notifId)}" title="מחק התראה" aria-label="מחק התראה">✕</button>
+        </div>
+      `).join("")}
+    `;
 
-    listEl.querySelectorAll("[data-notif-open]").forEach(row => {
-      row.addEventListener("click", () => {
+    document.getElementById("btnClearAllNotifs")?.addEventListener("click", () => {
+      dismissNotificationIds(epItems.map(x => x.notifId));
+      showToast("🧹 כל ההתראות נמחקו", "info");
+    });
+
+    listEl.querySelectorAll("[data-notif-del]").forEach(btn => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        dismissNotificationIds([btn.getAttribute("data-notif-del")]);
+        showToast("ההתראה נמחקה", "info");
+      });
+    });
+
+    listEl.querySelectorAll(".notif-ep-item[data-notif-open]").forEach(row => {
+      const nid = row.getAttribute("data-notif-id");
+      attachSwipeToDismiss(row, () => {
+        dismissNotificationIds([nid]);
+      }, { threshold: 50, ignoreSelector: "button" });
+
+      row.addEventListener("click", (e) => {
+        if (e.target.closest("[data-notif-del]")) return;
         const it = state.library[row.getAttribute("data-notif-open")];
         if (it) {
           closeNotifModal();
@@ -6932,80 +7397,90 @@ async function importTxtBackup(file) {
 // =========================================================================
 let navViewStack = ["discover"];
 let currentActiveView = "discover";
-let lastBackExitTs = 0;
+let backExitArmedUntil = 0;
+let backRearmTimer = null;
+let backNavSeq = 1;
+
+function armBackTrap() {
+  if (Date.now() < backExitArmedUntil) return;
+  if (!history.state || !history.state.mdcTrap) {
+    try {
+      history.pushState({ mdcTrap: true, seq: ++backNavSeq }, "", location.href);
+    } catch {}
+  }
+}
 
 function initAppBackNavigation() {
   try {
     history.replaceState({ mdcRoot: true }, "", location.href);
-    history.pushState({ mdcTrap: true }, "", location.href);
+    history.pushState({ mdcTrap: true, seq: ++backNavSeq }, "", location.href);
   } catch {}
 
-  // מבטיח שכפתור "חזור" באנדרואיד/כרום ייתפס תמיד אחרי הנגיעה הראשונה
-  window.addEventListener("pointerdown", () => {
-    if (!history.state || !history.state.mdcTrap) {
-      try { history.pushState({ mdcTrap: true }, "", location.href); } catch {}
-    }
-  }, { passive: true });
+  // דריכה אוטומטית בתוך מחוות משתמש אמיתית (חובה לכרום אנדרואיד)
+  const ensureArmedOnGesture = () => {
+    if (Date.now() >= backExitArmedUntil) armBackTrap();
+  };
+  window.addEventListener("pointerdown", ensureArmedOnGesture, { passive: true });
+  window.addEventListener("click", ensureArmedOnGesture, { passive: true });
 
   window.addEventListener("popstate", () => {
-    // 1) אם יש בועה פתוחה — סוגר אותה בלבד ולא יוצא מהאפליקציה
+    clearTimeout(backRearmTimer);
+    backExitArmedUntil = 0;
+
+    // 1) אם יש בועה פתוחה — סוגר אותה בלבד וחוזר לדריכה
     const notifEl = document.getElementById("notifModalOverlay");
     if (notifEl && !notifEl.classList.contains("hidden")) {
       closeNotifModal();
-      try { history.pushState({ mdcTrap: true }, "", location.href); } catch {}
+      armBackTrap();
       return;
     }
 
     const tonightEl = document.getElementById("tonightModalOverlay");
     if (tonightEl && !tonightEl.classList.contains("hidden")) {
       closeTonightModal();
-      try { history.pushState({ mdcTrap: true }, "", location.href); } catch {}
+      armBackTrap();
       return;
     }
 
     const shareEl = document.getElementById("shareModalOverlay");
     if (shareEl && !shareEl.classList.contains("hidden")) {
       shareEl.classList.add("hidden");
-      try { history.pushState({ mdcTrap: true }, "", location.href); } catch {}
+      armBackTrap();
       return;
     }
 
     const detailEl = document.getElementById("detailModalOverlay");
     if (detailEl && !detailEl.classList.contains("hidden")) {
       closeDetailModal();
-      try { history.pushState({ mdcTrap: true }, "", location.href); } catch {}
+      armBackTrap();
       return;
     }
 
-    // 2) חוזר למסך הקודם שבו ביקרת בתוך האפליקציה
+    // 2) חוזר אחורה במסכים עד שמגיע למסך הראשי "גלה" (הלייב)
     if (navViewStack.length > 1) {
       navViewStack.pop();
       const prevView = navViewStack[navViewStack.length - 1] || "discover";
       switchView(prevView, { fromBack: true });
-      try { history.pushState({ mdcTrap: true }, "", location.href); } catch {}
+      armBackTrap();
       return;
     }
 
-    // 3) אם אתה במסך אחר שאינו הפיד הראשי — מחזיר לפיד הראשי
     if (currentActiveView !== "discover") {
       navViewStack = ["discover"];
       switchView("discover", { fromBack: true });
-      try { history.pushState({ mdcTrap: true }, "", location.href); } catch {}
+      armBackTrap();
       return;
     }
 
-    // 4) בדף הבית: לחיצה אחת לא סוגרת את האפליקציה — דורש לחיצה שנייה תוך 2 שניות
-    const now = Date.now();
-    if (now - lastBackExitTs < 2200) {
-      history.back();
-      return;
-    }
-    lastBackExitTs = now;
-    try { history.pushState({ mdcTrap: true }, "", location.href); } catch {}
+    // 3) הגענו ללייב ("גלה"): עוצרים על השורש ל-2.2 שניות — לחיצה שנייה תוך הזמן הזה תצא מהאפליקציה בצורה טבעית!
+    backExitArmedUntil = Date.now() + 2200;
     showToast("לחץ שוב על 'חזור' כדי לצאת מהאפליקציה", "info");
+    backRearmTimer = setTimeout(() => {
+      backExitArmedUntil = 0;
+      armBackTrap();
+    }, 2300);
   });
 }
-
 function switchView(viewName, opts = {}) {
   if (!opts.fromBack && viewName !== currentActiveView) {
     navViewStack.push(viewName);
@@ -7619,7 +8094,7 @@ function refreshSiteIconsNow() {
     try { history.replaceState(history.state, "", location.pathname + location.search); } catch {}
   }
 
-  navViewStack = [startView];
+  navViewStack = startView === "discover" ? ["discover"] : ["discover", startView];
   currentActiveView = startView;
   initAppBackNavigation();
 
