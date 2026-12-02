@@ -1,5 +1,5 @@
 // גרסה  — Meir Director's Cut (Self-Healing, Auth-Safe & Live AdGuard + uBlock Origin Filter Engine)
-const CACHE_NAME = 'MeirDirectorsCut-v3.9';
+const CACHE_NAME = 'MeirDirectorsCut-v4.0';
 const ADLIST_CACHE_NAME = 'MeirDirectorsCut-AdLists-v1';
 let adBlockEnabled = true;
 let uboStrictMode = true;
@@ -27,7 +27,8 @@ const CORE_ALLOW_HOSTS = [
   'youtube.com', 'youtube-nocookie.com', 'ytimg.com', 'googlevideo.com',
   'vimeo.com', 'player.vimeo.com', 'justwatch.com',
   'adguardteam.github.io', 'raw.githubusercontent.com',
-  'dailymotion.com', 'api.dailymotion.com', 'www.dailymotion.com', 'geo.dailymotion.com'
+  'dailymotion.com', 'api.dailymotion.com', 'www.dailymotion.com', 'geo.dailymotion.com',
+  'www.wikidata.org', 'itunes.apple.com'
 ];
 
 // פילטרים מובנים בהשראת uBlock Origin (EasyList + EasyPrivacy + Peter Lowe + Popunders/Badware)
