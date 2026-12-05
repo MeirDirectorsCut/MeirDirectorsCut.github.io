@@ -41,7 +41,9 @@ const STORAGE_KEYS = {
   TRANS_CACHE: "mdc_trans_cache_v1",
   SESSION_STATE: "mdc_session_state_v1",
   KEYS_VAULT: "mdc_keys_vault_v1",
-  DISMISSED_NOTIFS: "mdc_dismissed_notifs_v1"
+  DISMISSED_NOTIFS: "mdc_dismissed_notifs_v1",
+  LEGAL_ACK: "mdc_legal_ack_v1",
+  ADMIN_KNOWN: "mdc_admin_known_v1"
 };
 
 // =========================================================================
@@ -956,6 +958,7 @@ function applyLanguage() {
   });
 
   updateSyncBadge();
+  renderLegalCopyrightUI();
 }
 
 function updateSyncBadge(statusOverride = null) {
@@ -1088,6 +1091,8 @@ async function handleSignedInUser(user) {
     if (isAdmin) {
       // מנהל מאושר מיידית — מתחילים סנכרון חי באפס המתנה בלי להיתקע על כתיבות מקדימות!
       state.isApproved = true;
+      safeStorageSet(STORAGE_KEYS.ADMIN_KNOWN, "1");
+      closeLegalModal({ skipHistoryBack: true });
       document.getElementById("authGate").classList.add("hidden");
       renderAccountCard();
       updateSyncBadge("synced");
@@ -7872,7 +7877,19 @@ function initAppBackNavigation() {
     clearTimeout(backRearmTimer);
     backExitArmedUntil = 0;
 
-    // 1) אם יש בועה פתוחה — סוגר אותה בלבד
+   // 1) אם יש בועה פתוחה — סוגר אותה בלבד
+    const legalEl = document.getElementById("legalModalOverlay");
+    if (legalEl && !legalEl.classList.contains("hidden")) {
+      if (localStorage.getItem(STORAGE_KEYS.LEGAL_ACK) === "1") {
+        closeLegalModal({ fromBack: true });
+      }
+      if (history.state?.mdcRoot) {
+        hasUserActivatedGuard = false;
+        try { history.pushState({ mdcGuard: true, seq: ++backNavSeq }, "", location.href); } catch {}
+      }
+      return;
+    }
+
     const notifEl = document.getElementById("notifModalOverlay");
     if (notifEl && !notifEl.classList.contains("hidden")) {
       closeNotifModal({ fromBack: true });
@@ -8044,6 +8061,11 @@ function bindEvents() {
   // קיצורי מקלדת לדסקטופ
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      const legalOverlay = document.getElementById("legalModalOverlay");
+      if (legalOverlay && !legalOverlay.classList.contains("hidden")) {
+        if (localStorage.getItem(STORAGE_KEYS.LEGAL_ACK) === "1") closeLegalModal();
+        return;
+      }
       if (!document.getElementById("notifModalOverlay")?.classList.contains("hidden")) {
         closeNotifModal();
       } else if (!document.getElementById("tonightModalOverlay")?.classList.contains("hidden")) {
@@ -8524,6 +8546,155 @@ function refreshSiteIconsNow() {
   document.querySelectorAll('img[src*="./icon.svg"]').forEach(img => { img.src = freshSvg; });
 }
 
+// =========================================================================
+// ⚖️ זכויות יוצרים ותנאי שימוש (בתחתית ההגדרות + אישור חד-פעמי למבקרים)
+// =========================================================================
+function getLegalCopy() {
+  const year = new Date().getFullYear();
+  if (state.settings.lang === "en") {
+    return {
+      footerText: `© ${year} Meir Hadad — All rights reserved. Copying or use without permission is prohibited.`,
+      footerLink: "Copyright & Terms ⚖️",
+      modalTitle: "⚖️ Copyright & Terms — Meir Director's Cut",
+      ownerLine: `© ${year} All rights reserved to Meir Hadad.`,
+      body1: "Meir Director's Cut, including its design, code, structure, tools, and content, is owned by the site owner and protected by copyright. Copying, duplicating, republishing, distributing, or using any part of this site or its content without prior written permission is strictly prohibited.",
+      disclaimer: "Disclaimer: All use of this application and its tools is at the user's sole responsibility. Data and ratings are provided for personal tracking only, and the site owner bears no liability for any damage, outage, or data loss.",
+      adminBtn: "🔐 Site Owner? Sign in",
+      acceptBtn: "✅ Understood & Agree"
+    };
+  }
+  return {
+    footerText: `© ${year} מאיר חדד — כל הזכויות שמורות. העתקה או שימוש ללא רשות אסורים.`,
+    footerLink: "תנאי שימוש וזכויות ⚖️",
+    modalTitle: "⚖️ זכויות יוצרים ותנאי שימוש — Meir Director's Cut",
+    ownerLine: `© ${year} כל הזכויות שמורות למאיר חדד (Meir Hadad).`,
+    body1: "האתר Meir Director's Cut, לרבות המבנה, העיצוב, הקוד, הכלים והתכנים שבו, שייכים לבעל האתר ומוגנים בזכויות יוצרים. אין להעתיק, לשכפל, לפרסם מחדש, להפיץ או לעשות שימוש מסחרי או ציבורי בכל חלק מהאתר ותוכנו ללא רשות מפורשת מראש.",
+    disclaimer: "הבהרת אחריות: כל שימוש במערכת ובכלים המוצעים בה הוא לשימוש אישי ועל אחריות המשתמש בלבד. בעל האתר אינו נושא בכל אחריות לכל נזק, תקלה, אובדן מידע או תוצאה אחרת שתנבע מהשימוש בו.",
+    adminBtn: "🔐 בעל האתר? התחבר",
+    acceptBtn: "✅ הבנתי ומאשר/ת כניסה"
+  };
+}
+
+function openLegalModal(allowClose = true) {
+  const overlay = document.getElementById("legalModalOverlay");
+  const closeBtn = document.getElementById("btnCloseLegalModal");
+  if (!overlay) return;
+  renderLegalCopyrightUI();
+  if (closeBtn) closeBtn.classList.toggle("hidden", !allowClose);
+  const wasHidden = overlay.classList.contains("hidden");
+  overlay.classList.remove("hidden");
+  if (wasHidden && allowClose) pushNavHistoryEntry("modal", "legal");
+}
+
+function closeLegalModal(opts = {}) {
+  const overlay = document.getElementById("legalModalOverlay");
+  const wasOpen = overlay && !overlay.classList.contains("hidden");
+  overlay?.classList.add("hidden");
+  if (wasOpen && !opts.fromBack && !opts.skipHistoryBack) popModalHistoryIfTop("legal");
+}
+
+function renderLegalCopyrightUI() {
+  const copy = getLegalCopy();
+  const fText = document.getElementById("settingsCopyrightText");
+  const fBtn = document.getElementById("btnOpenLegalFromSettings");
+  if (fText) fText.textContent = copy.footerText;
+  if (fBtn) fBtn.textContent = copy.footerLink;
+
+  const mTitle = document.getElementById("legalModalTitle");
+  const mBody = document.getElementById("legalModalCardBody");
+  const mAdmin = document.getElementById("btnLegalAdminLogin");
+  const mAccept = document.getElementById("btnLegalAccept");
+  if (mTitle) mTitle.textContent = copy.modalTitle;
+  if (mBody) {
+    mBody.innerHTML = `
+      <p><strong>${escapeHtml(copy.ownerLine)}</strong></p>
+      <p>${escapeHtml(copy.body1)}</p>
+      <hr class="legal-divider" />
+      <p><strong>⚠️ </strong>${escapeHtml(copy.disclaimer)}</p>
+    `;
+  }
+  if (mAdmin) mAdmin.textContent = copy.adminBtn;
+  if (mAccept) mAccept.textContent = copy.acceptBtn;
+}
+
+function initCopyrightAndLegal() {
+  // הזרקת תגיות meta לזכויות יוצרים ב-<head>
+  if (!document.querySelector('meta[name="author"]')) {
+    const mAuthor = document.createElement("meta");
+    mAuthor.name = "author";
+    mAuthor.content = "מאיר חדד (Meir Hadad)";
+    document.head.appendChild(mAuthor);
+  }
+  if (!document.querySelector('meta[name="copyright"]')) {
+    const mCopy = document.createElement("meta");
+    mCopy.name = "copyright";
+    mCopy.content = "© כל הזכויות שמורות למאיר חדד (Meir Hadad). אין להעתיק או לעשות שימוש ללא אישור מראש.";
+    document.head.appendChild(mCopy);
+  }
+
+  // הוספת שורת זכויות היוצרים בתחתית מסך "חשבון / הגדרות"
+  const settingsHost = document.querySelector("#view-account .settings-grid") || document.getElementById("view-account");
+  if (settingsHost && !document.getElementById("settingsCopyrightFooter")) {
+    const footer = document.createElement("footer");
+    footer.id = "settingsCopyrightFooter";
+    footer.className = "settings-copyright-footer full-span";
+    footer.innerHTML = `
+      <span id="settingsCopyrightText"></span>
+      <button type="button" id="btnOpenLegalFromSettings" class="footer-legal-link"></button>
+    `;
+    settingsHost.appendChild(footer);
+    footer.querySelector("#btnOpenLegalFromSettings")?.addEventListener("click", () => openLegalModal(true));
+  }
+
+  // הוספת חלונית זכויות היוצרים ותנאי השימוש
+  if (!document.getElementById("legalModalOverlay")) {
+    const overlay = document.createElement("div");
+    overlay.id = "legalModalOverlay";
+    overlay.className = "modal-overlay hidden";
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-modal", "true");
+    overlay.innerHTML = `
+      <div class="modal-bubble glass legal-bubble">
+        <button id="btnCloseLegalModal" type="button" class="modal-close-btn hidden" aria-label="סגור">✕</button>
+        <div class="legal-modal-header">
+          <h3 id="legalModalTitle"></h3>
+        </div>
+        <div id="legalModalCardBody" class="legal-notice-card"></div>
+        <div class="legal-modal-footer">
+          <button id="btnLegalAdminLogin" type="button" class="btn btn-sm btn-glass"></button>
+          <button id="btnLegalAccept" type="button" class="btn btn-sm btn-primary"></button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+
+    overlay.addEventListener("click", (e) => {
+      if (e.target === overlay && localStorage.getItem(STORAGE_KEYS.LEGAL_ACK) === "1") {
+        closeLegalModal();
+      }
+    });
+    document.getElementById("btnCloseLegalModal")?.addEventListener("click", () => closeLegalModal());
+    document.getElementById("btnLegalAccept")?.addEventListener("click", () => {
+      safeStorageSet(STORAGE_KEYS.LEGAL_ACK, "1");
+      closeLegalModal({ skipHistoryBack: true });
+    });
+    document.getElementById("btnLegalAdminLogin")?.addEventListener("click", () => {
+      closeLegalModal({ skipHistoryBack: true });
+      signInWithGoogle();
+    });
+  }
+
+  renderLegalCopyrightUI();
+
+  // הצגה חד-פעמית בכניסה ראשונה למבקרים בלבד (לא קופץ לאדמין)
+  setTimeout(() => {
+    if (isCurrentUserAdmin()) return;
+    if (localStorage.getItem(STORAGE_KEYS.ADMIN_KNOWN) === "1") return;
+    if (localStorage.getItem(STORAGE_KEYS.LEGAL_ACK) === "1") return;
+    openLegalModal(false);
+  }, 1500);
+}
+
 // הפעלה ראשית — חוזרת בדיוק למסך, ללשונית, לכרטיס ולגלילה שבהם עצרת!
 (function boot() {
   const savedSession = loadSessionState();
@@ -8538,6 +8709,7 @@ function refreshSiteIconsNow() {
   applyLanguage();
   bindEvents();
   populateSettingsInputs();
+  initCopyrightAndLegal();
 
   // שחזור סינון הפיד, לשונית הרשימות, חיפוש, מיון ולשונית האדמין
   document.querySelectorAll("[data-deck-type]").forEach(p => {
