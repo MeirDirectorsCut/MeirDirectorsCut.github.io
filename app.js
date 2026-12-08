@@ -43,8 +43,116 @@ const STORAGE_KEYS = {
   KEYS_VAULT: "mdc_keys_vault_v1",
   DISMISSED_NOTIFS: "mdc_dismissed_notifs_v1",
   LEGAL_ACK: "mdc_legal_ack_v1",
-  ADMIN_KNOWN: "mdc_admin_known_v1"
+  ADMIN_KNOWN: "mdc_admin_known_v1",
+  CMS: "mdc_cms_config_v1"
 };
+
+const IS_SAFE_MODE = new URLSearchParams(location.search).get("safemode") === "1";
+
+const DEFAULT_CMS_CONFIG = {
+  brandName: "MEIR DIRECTOR’S CUT",
+  brandLogo: "./icon.png",
+  pageTitle: "Meir Director's Cut",
+  videoAdBlockMode: "adfree", // 'adfree' | 'nocookie'
+  announcement: { enabled: false, text: "", tone: "gold" },
+  navTabs: {
+    discover: { icon: "🔥", label: "גלה", visible: true },
+    library: { icon: "🎬", label: "הרשימות", visible: true },
+    recs: { icon: "✨", label: "המלצות", visible: true },
+    search: { icon: "🔍", label: "חיפוש", visible: true },
+    stats: { icon: "📊", label: "סטטיסטיקות", visible: true },
+    account: { icon: "⚙️", label: "חשבון", visible: true }
+  },
+  swipeActions: {
+    nope: { icon: "✕", label: "NOPE" },
+    hide: { icon: "🚫", label: "HIDE" },
+    watched: { icon: "👁️", label: "WATCHED" },
+    like: { icon: "♥", label: "LIKE" }
+  },
+  aiQuickChips: [
+    { label: "⚡ מיני-סדרות מתח", prompt: "5 מיני-סדרות מתח חכמות וממכרות שאפשר לסיים בסופ״ש" },
+    { label: "🛸 פניני מד״ב נסתרות", prompt: "סרטי מדע בדיוני ומתח פסיכולוגי מפתיעים שהם לא מיינסטרים" },
+    { label: "🍿 קליל לערב (עד שעתיים)", prompt: "סרטי אקשן או קומדיה קלילים ומעולים לערב רגוע עד שעתיים" },
+    { label: "🎌 אנימה גאונית", prompt: "אנימה בוגרת עם עלילה גאונית ופיתולים מפתיעים" }
+  ],
+  visibility: {
+    showTonightBtn: true,
+    showNotifBtn: true,
+    showSyncBadge: true,
+    showSwipeHints: true,
+    showSwipeActions: true,
+    showAiBox: true,
+    showContinueWatching: true,
+    showFooter: true
+  },
+  layout: {
+    cardMinWidth: 175,
+    radius: 20,
+    fontScale: 100
+  },
+  theme: {
+    bg: "#090d16",
+    bgCard: "#111827",
+    primary: "#6366f1",
+    accent: "#f59e0b",
+    text: "#f8fafc",
+    like: "#10b981",
+    nope: "#f43f5e",
+    watched: "#06b6d4",
+    hide: "#a855f7",
+    customCss: ""
+  },
+  authGate: { subtitle: "", loginBtn: "", localBtn: "" },
+  legal: {
+    footerText: "",
+    footerLink: "",
+    modalTitle: "",
+    ownerLine: "",
+    body1: "",
+    disclaimer: "",
+    acceptBtn: "",
+    showPopupToGuests: true
+  },
+  starterCatalog: null,
+  textOverrides: {},
+  customCode: { enabled: true, htmlTop: "", htmlBottom: "", js: "" }
+};
+
+function mergeCmsConfig(raw = {}) {
+  const base = JSON.parse(JSON.stringify(DEFAULT_CMS_CONFIG));
+  const src = (raw && typeof raw === "object") ? raw : {};
+  const mergedNav = {};
+  Object.keys(base.navTabs).forEach(k => { mergedNav[k] = { ...base.navTabs[k], ...(src.navTabs?.[k] || {}) }; });
+  const mergedSwipe = {};
+  Object.keys(base.swipeActions).forEach(k => { mergedSwipe[k] = { ...base.swipeActions[k], ...(src.swipeActions?.[k] || {}) }; });
+  return {
+    ...base,
+    ...src,
+    announcement: { ...base.announcement, ...(src.announcement || {}) },
+    navTabs: mergedNav,
+    swipeActions: mergedSwipe,
+    aiQuickChips: Array.isArray(src.aiQuickChips) && src.aiQuickChips.length ? src.aiQuickChips : base.aiQuickChips,
+    visibility: { ...base.visibility, ...(src.visibility || {}) },
+    layout: { ...base.layout, ...(src.layout || {}) },
+    theme: { ...base.theme, ...(src.theme || {}) },
+    authGate: { ...base.authGate, ...(src.authGate || {}) },
+    legal: { ...base.legal, ...(src.legal || {}) },
+    textOverrides: { ...base.textOverrides, ...(src.textOverrides || {}) },
+    customCode: { ...base.customCode, ...(src.customCode || {}) }
+  };
+}
+
+function loadLocalCms() {
+  try { return mergeCmsConfig(JSON.parse(localStorage.getItem(STORAGE_KEYS.CMS) || "{}")); }
+  catch { return mergeCmsConfig({}); }
+}
+
+function getActiveStarterCatalog() {
+  if (Array.isArray(state.cms?.starterCatalog) && state.cms.starterCatalog.length) {
+    return state.cms.starterCatalog;
+  }
+  return STARTER_CATALOG;
+}
 
 // =========================================================================
 // 🌐 מילון תרגום מלא (עברית RTL / אנגלית LTR)
@@ -417,7 +525,22 @@ const state = {
   isFlushingSync: false,
   uiRefreshScheduled: false,
   adBlockedCount: Number(localStorage.getItem(STORAGE_KEYS.AD_STATS) || 0),
-  isApproved: false
+  isApproved: false,
+  // Full CMS State
+  cms: loadLocalCms(),
+  cmsDraft: null,
+  cmsStudioTab: "identity",
+  cmsStudioDirty: false,
+  unsubCms: null,
+  liveEditMode: false,
+  clickTextEditEnabled: true,
+  liveEditSession: null,
+  liveSessionSnapshot: null,
+  liveSessionDirty: false,
+  lastJsonRollback: null,
+  lastCustomHtmlTop: null,
+  lastCustomHtmlBottom: null,
+  lastCustomJs: ""
 };
 
 // =========================================================================
@@ -959,6 +1082,7 @@ function applyLanguage() {
 
   updateSyncBadge();
   renderLegalCopyrightUI();
+  applyCmsToDom();
 }
 
 function updateSyncBadge(statusOverride = null) {
@@ -1044,6 +1168,8 @@ function initFirebaseIfConfigured() {
         });
       }
 
+      subscribeCmsFromCloud();
+
       getRedirectResult(state.auth).catch((err) => {
         console.error("Google redirect login error:", err);
         showToast(`שגיאה בהתחברות Google: ${err.code || err.message}`, "error");
@@ -1052,6 +1178,7 @@ function initFirebaseIfConfigured() {
       onAuthStateChanged(state.auth, async (user) => {
         state.user = user;
         updateHeaderAvatar();
+        updateCmsAdminVisibility();
         if (user) {
           await handleSignedInUser(user);
         } else {
@@ -1094,6 +1221,7 @@ async function handleSignedInUser(user) {
       safeStorageSet(STORAGE_KEYS.ADMIN_KNOWN, "1");
       closeLegalModal({ skipHistoryBack: true });
       document.getElementById("authGate").classList.add("hidden");
+      updateCmsAdminVisibility();
       renderAccountCard();
       updateSyncBadge("synced");
 
@@ -2861,15 +2989,75 @@ function updateTrailerActionBar(item) {
   });
 }
 
+const ADFREE_PIPED_APIS = ["https://pipedapi.kavin.rocks", "https://api.piped.private.coffee", "https://pipedapi.adminforge.de"];
+const ADFREE_INVIDIOUS_APIS = ["https://inv.nadeko.net", "https://invidious.nerdvpn.de", "https://yewtu.be"];
+const adFreeTrailerCache = new Map();
+
+async function fetchAdFreeYoutubeStream(videoId) {
+  if (!videoId || !navigator.onLine) return null;
+  if (adFreeTrailerCache.has(videoId)) return adFreeTrailerCache.get(videoId);
+
+  const pipedTasks = ADFREE_PIPED_APIS.map(async (base) => {
+    const data = await fetchJsonWithTimeout(`${base}/streams/${encodeURIComponent(videoId)}`, {}, 2600);
+    const streams = (data?.videoStreams || []).filter(s => !s.videoOnly && s.url && /mp4|webm/i.test(s.mimeType || ""));
+    streams.sort((a, b) => (parseInt(b.quality) || 0) - (parseInt(a.quality) || 0));
+    const best = streams.find(s => (parseInt(s.quality) || 0) <= 720) || streams[0];
+    if (!best?.url) throw new Error("no piped");
+    return { streamUrl: best.url, poster: data?.thumbnailUrl || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` };
+  });
+
+  const invTasks = ADFREE_INVIDIOUS_APIS.map(async (base) => {
+    const data = await fetchJsonWithTimeout(`${base}/api/v1/videos/${encodeURIComponent(videoId)}?fields=formatStreams`, {}, 2600);
+    const streams = (data?.formatStreams || []).filter(s => s.url && /mp4|webm/i.test(s.type || ""));
+    streams.sort((a, b) => (parseInt(b.qualityLabel) || 0) - (parseInt(a.qualityLabel) || 0));
+    const best = streams.find(s => (parseInt(s.qualityLabel) || 0) <= 720) || streams[0];
+    if (!best?.url) throw new Error("no inv");
+    return { streamUrl: best.url, poster: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` };
+  });
+
+  try {
+    const winner = await Promise.any([...pipedTasks, ...invTasks]);
+    adFreeTrailerCache.set(videoId, winner);
+    return winner;
+  } catch {
+    return null;
+  }
+}
+
 function mountYoutubeIframe(container, videoKey, item = null) {
   if (!container || !videoKey) return;
+  const activeItem = item || state.currentModalItem;
   const originParam = location.origin && location.origin.startsWith("http")
     ? `&origin=${encodeURIComponent(location.origin)}`
     : "";
-  container.innerHTML = `<iframe src="https://www.youtube.com/embed/${escapeHtml(videoKey)}?rel=0&modestbranding=1&iv_load_policy=3&playsinline=1&enablejsapi=1${originParam}" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen></iframe>`;
-  if (item || state.currentModalItem) {
-    updateTrailerActionBar(item || state.currentModalItem);
+  const noCookieUrl = `https://www.youtube-nocookie.com/embed/${escapeHtml(videoKey)}?rel=0&modestbranding=1&iv_load_policy=3&playsinline=1&enablejsapi=1${originParam}`;
+
+  const renderEmbed = () => {
+    container.innerHTML = `<iframe src="${noCookieUrl}" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen></iframe>`;
+  };
+
+  const wantAdFree = state.settings.adBlockEnabled !== false && state.cms?.videoAdBlockMode !== "nocookie";
+  if (wantAdFree) {
+    const bgUrl = activeItem ? posterUrl(activeItem.backdrop_path || activeItem.poster_path, "w780") : "";
+    container.innerHTML = `<div class="trailer-fallback" style="background-image:linear-gradient(to top,#090d16,rgba(9,13,22,0.5)),url('${bgUrl}')">${renderInlineLoader("🛡️ טוען זרם טריילר נקי ללא פרסומות...")}</div>`;
+    fetchAdFreeYoutubeStream(videoKey).then(stream => {
+      if (!document.body.contains(container) || modalVideoState.itemKey !== activeItem?.key || modalVideoState.activeMode !== "youtube") return;
+      if (stream?.streamUrl) {
+        container.innerHTML = `<video id="adFreeYtVideo" controls autoplay playsinline poster="${escapeHtml(stream.poster)}"><source src="${escapeHtml(stream.streamUrl)}" type="video/mp4" /></video>`;
+        const vEl = container.querySelector("#adFreeYtVideo");
+        vEl?.addEventListener("error", renderEmbed, { once: true });
+        vEl?.querySelector("source")?.addEventListener("error", renderEmbed, { once: true });
+        vEl?.play?.().catch(() => {});
+        recordAdBlocked(1);
+      } else {
+        renderEmbed();
+      }
+    });
+  } else {
+    renderEmbed();
   }
+
+  if (activeItem) updateTrailerActionBar(activeItem);
 }
 
 function playYoutubeAt(container, item, idx) {
@@ -3598,7 +3786,7 @@ async function refillDeckIfNeeded() {
 
     if (!tmdbKey) {
       const inDeckKeys = new Set(state.deck.map(d => itemKey(d.media_type, d.id)));
-      const pool = STARTER_CATALOG.filter(x => {
+      const pool = getActiveStarterCatalog().filter(x => {
         const k = itemKey(x.media_type, x.id);
         return (state.deckType === "all" || x.media_type === state.deckType) &&
                !state.library[k] && !inDeckKeys.has(k);
@@ -3957,6 +4145,7 @@ function renderDeck() {
   });
 
   document.getElementById("btnUndoSwipe").disabled = state.swipeHistory.length === 0;
+  if (state.liveEditMode) mountLiveEditPencils();
 }
 
 function attachSwipeHandlers(card, item) {
@@ -4003,7 +4192,7 @@ function attachSwipeHandlers(card, item) {
 
   card.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
-    if (e.target.closest("a, button, .genre-pill, .rating-chip, .provider-chip, .universe-link-btn")) return;
+    if (e.target.closest("a, button, .genre-pill, .rating-chip, .provider-chip, .universe-link-btn, .live-edit-pencil")) return;
     dragging = true;
     startX = e.clientX;
     startY = e.clientY;
@@ -5940,6 +6129,7 @@ function renderLibrary() {
   });
   updateNotifBellBadge();
   tryApplyPendingScroll();
+  if (state.liveEditMode) mountLiveEditPencils();
 }
 
 // =========================================================================
@@ -7501,10 +7691,11 @@ async function testApiKeys() {
 function exportJsonBackup() {
   const payload = {
     app: "Meir Director's Cut",
-    schema: 2,
+    schema: 3,
     exportedAt: new Date().toISOString(),
     settings: state.settings,
     feedMemory: loadFeedMemory(),
+    cms: state.cms,
     items: state.library
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
@@ -7539,6 +7730,9 @@ async function importJsonBackup(file) {
         await saveItemToCloud(val);
         count++;
       }
+    }
+    if (parsed.cms && typeof parsed.cms === "object") {
+      await saveCmsConfig(parsed.cms, "");
     }
     await saveUserProfileToCloud(true, true);
     renderLibrary();
@@ -7677,10 +7871,11 @@ async function exportTxtBackup() {
 
     const payload = {
       app: "Meir Director's Cut",
-      schema: 3,
+      schema: 4,
       exportedAt: new Date().toISOString(),
       settings: state.settings,
       feedMemory: loadFeedMemory(),
+      cms: state.cms,
       items: state.library,
       publicMedia: publicMap
     };
@@ -7787,6 +7982,9 @@ async function importTxtBackup(file) {
       }
     }
 
+    if (payload?.cms && typeof payload.cms === "object") {
+      await saveCmsConfig(payload.cms, "");
+    }
     await saveUserProfileToCloud(true, true);
     scheduleUiRefresh();
     showToast(
@@ -7877,7 +8075,19 @@ function initAppBackNavigation() {
     clearTimeout(backRearmTimer);
     backExitArmedUntil = 0;
 
-   // 1) אם יש בועה פתוחה — סוגר אותה בלבד
+   // 1) אם יש חלון CMS או בועה פתוחה — סוגר אותם לפי שכבה
+    if (!document.getElementById("cmsCtxBackdrop")?.hidden) {
+      closeCmsContextMenu();
+      return;
+    }
+    if (!document.getElementById("liveEditDrawer")?.hidden) {
+      closeLiveEditDrawer(true);
+      return;
+    }
+    if (!document.getElementById("cmsStudioModal")?.classList.contains("hidden")) {
+      document.getElementById("btnDiscardCmsStudio")?.click();
+      return;
+    }
     const legalEl = document.getElementById("legalModalOverlay");
     if (legalEl && !legalEl.classList.contains("hidden")) {
       if (localStorage.getItem(STORAGE_KEYS.LEGAL_ACK) === "1") {
@@ -8061,6 +8271,10 @@ function bindEvents() {
   // קיצורי מקלדת לדסקטופ
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      if (!document.getElementById("cmsCtxBackdrop")?.hidden) { closeCmsContextMenu(); return; }
+      if (!document.getElementById("liveEditDrawer")?.hidden) { closeLiveEditDrawer(true); return; }
+      if (!document.getElementById("cmsStudioModal")?.classList.contains("hidden")) { document.getElementById("btnDiscardCmsStudio")?.click(); return; }
+      closeCmsQuickMenu();
       const legalOverlay = document.getElementById("legalModalOverlay");
       if (legalOverlay && !legalOverlay.classList.contains("hidden")) {
         if (localStorage.getItem(STORAGE_KEYS.LEGAL_ACK) === "1") closeLegalModal();
@@ -8537,6 +8751,7 @@ function showPwaInstallBanner() {
 // 🖼️ רענון מיידי של אייקון האתר והלוגו במובייל (תומך גם ב-icon.png וגם ב-icon.svg)
 function refreshSiteIconsNow() {
   if (!navigator.onLine) return;
+  if (state.cms?.brandLogo && state.cms.brandLogo !== "./icon.png") return;
   const bust = `v=2.8&t=${Math.floor(Date.now() / 60000)}`;
   const freshPng = `./icon.png?${bust}`;
   const freshSvg = `./icon.svg?${bust}`;
@@ -8551,7 +8766,43 @@ function refreshSiteIconsNow() {
 // =========================================================================
 function getLegalCopy() {
   const year = new Date().getFullYear();
+  const ov = state.cms?.legal || {};
+  const applyOv = (base) => ({
+    footerText: ov.footerText ? ov.footerText.replace("{year}", year) : base.footerText,
+    footerLink: ov.footerLink || base.footerLink,
+    modalTitle: ov.modalTitle || base.modalTitle,
+    ownerLine: ov.ownerLine ? ov.ownerLine.replace("{year}", year) : base.ownerLine,
+    body1: ov.body1 || base.body1,
+    disclaimer: ov.disclaimer || base.disclaimer,
+    adminBtn: base.adminBtn,
+    acceptBtn: ov.acceptBtn || base.acceptBtn
+  });
   if (state.settings.lang === "en") {
+    return applyOv({
+      footerText: `© ${year} Meir Hadad — All rights reserved. Copying or use without permission is prohibited.`,
+      footerLink: "Copyright & Terms ⚖️",
+      modalTitle: "⚖️ Copyright & Terms — Meir Director's Cut",
+      ownerLine: `© ${year} All rights reserved to Meir Hadad.`,
+      body1: "Meir Director's Cut, including its design, code, structure, tools, and content, is owned by the site owner and protected by copyright. Copying, duplicating, republishing, distributing, or using any part of this site or its content without prior written permission is strictly prohibited.",
+      disclaimer: "Disclaimer: All use of this application and its tools is at the user's sole responsibility. Data and ratings are provided for personal tracking only, and the site owner bears no liability for any damage, outage, or data loss.",
+      adminBtn: "🔐 Site Owner? Sign in",
+      acceptBtn: "✅ Understood & Agree"
+    });
+  }
+  return applyOv({
+    footerText: `© ${year} מאיר חדד — כל הזכויות שמורות. העתקה או שימוש ללא רשות אסורים.`,
+    footerLink: "תנאי שימוש וזכויות ⚖️",
+    modalTitle: "⚖️ זכויות יוצרים ותנאי שימוש — Meir Director's Cut",
+    ownerLine: `© ${year} כל הזכויות שמורות למאיר חדד (Meir Hadad).`,
+    body1: "האתר Meir Director's Cut, לרבות המבנה, העיצוב, הקוד, הכלים והתכנים שבו, שייכים לבעל האתר ומוגנים בזכויות יוצרים. אין להעתיק, לשכפל, לפרסם מחדש, להפיץ או לעשות שימוש מסחרי או ציבורי בכל חלק מהאתר ותוכנו ללא רשות מפורשת מראש.",
+    disclaimer: "הבהרת אחריות: כל שימוש במערכת ובכלים המוצעים בה הוא לשימוש אישי ועל אחריות המשתמש בלבד. בעל האתר אינו נושא בכל אחריות לכל נזק, תקלה, אובדן מידע או תוצאה אחרת שתנבע מהשימוש בו.",
+    adminBtn: "🔐 בעל האתר? התחבר",
+    acceptBtn: "✅ הבנתי ומאשר/ת כניסה"
+  });
+}
+
+function _unusedLegalOld() {
+  if (false) {
     return {
       footerText: `© ${year} Meir Hadad — All rights reserved. Copying or use without permission is prohibited.`,
       footerLink: "Copyright & Terms ⚖️",
@@ -8689,10 +8940,989 @@ function initCopyrightAndLegal() {
   // הצגה חד-פעמית בכניסה ראשונה למבקרים בלבד (לא קופץ לאדמין)
   setTimeout(() => {
     if (isCurrentUserAdmin()) return;
+    if (state.cms?.legal?.showPopupToGuests === false) return;
     if (localStorage.getItem(STORAGE_KEYS.ADMIN_KNOWN) === "1") return;
     if (localStorage.getItem(STORAGE_KEYS.LEGAL_ACK) === "1") return;
     openLegalModal(false);
   }, 1500);
+}
+
+// =========================================================================
+// 🛠️ מערכת עריכה מלאה ללא קוד (Full CMS + Live Edit — ברמת HADAD-360 ומעלה)
+// =========================================================================
+function canEditCms() {
+  return Boolean(isCurrentUserAdmin() || !state.user);
+}
+
+function setCmsSyncStatus(status, label) {
+  const dot = document.getElementById("cmsSyncDot");
+  const txt = document.getElementById("cmsSyncStatusLabel");
+  const badge = document.getElementById("accountCmsStatusBadge");
+  if (dot) dot.className = `cms-dot ${status === "online" ? "" : status}`.trim();
+  if (txt) txt.textContent = label;
+  if (badge) badge.textContent = label;
+}
+
+function closeCmsQuickMenu() {
+  document.getElementById("cmsQuickMenu")?.classList.add("hidden");
+}
+
+function updateCmsAdminVisibility() {
+  const allow = canEditCms();
+  document.getElementById("btnHeaderCmsMenu")?.classList.toggle("hidden", !allow);
+  document.getElementById("accountCmsCard")?.classList.toggle("hidden", !allow);
+  if (!allow) {
+    closeCmsQuickMenu();
+    if (state.liveEditMode) setLiveEditMode(false);
+  }
+  const lbl = document.getElementById("cmsAdminLabel");
+  if (lbl) lbl.textContent = isCurrentUserAdmin() ? "👑 ניהול האתר (ענן)" : "🛠️ עריכת האתר (מקומי)";
+  setCmsSyncStatus("online", isCurrentUserAdmin() ? "מסונכרן לענן ✓" : "שמירה מקומית ✓");
+}
+
+function subscribeCmsFromCloud() {
+  if (!state.db) return;
+  if (state.unsubCms) { state.unsubCms(); state.unsubCms = null; }
+  state.unsubCms = onSnapshot(doc(state.db, "siteConfig", "main"), (snap) => {
+    if (!snap.exists() || state.liveEditSession) return;
+    state.cms = mergeCmsConfig(snap.data());
+    safeStorageSet(STORAGE_KEYS.CMS, JSON.stringify(state.cms));
+    applyCmsToDom();
+    setCmsSyncStatus("online", "מסונכרן לענן ✓");
+  }, () => {});
+}
+
+async function saveCmsConfig(nextCms = state.cms, msg = "✅ שינויי העריכה נשמרו ופורסמו!") {
+  state.cms = mergeCmsConfig(nextCms);
+  safeStorageSet(STORAGE_KEYS.CMS, JSON.stringify(state.cms));
+  applyCmsToDom();
+  if (state.db && isCurrentUserAdmin()) {
+    if (new Blob([JSON.stringify(state.cms)]).size > 950000) {
+      showToast("⚠️ הגדרות האתר חורגות ממגבלת 1MB בענן (הקטן תמונה ונסה שוב)", "error");
+      return;
+    }
+    setCmsSyncStatus("saving", "שומר לענן...");
+    try {
+      await setDoc(doc(state.db, "siteConfig", "main"), sanitizeForFirestore(state.cms));
+      setCmsSyncStatus("online", "מסונכרן לענן ✓");
+    } catch (e) {
+      setCmsSyncStatus("error", "שגיאת שמירה");
+      showToast(`❌ שמירת CMS לענן נכשלה (פרסם firestore.rules המעודכן): ${e.message}`, "error");
+      return;
+    }
+  }
+  if (msg) showToast(msg, "success");
+}
+
+async function compressCmsImage(file, maxW = 800, maxLen = 240000) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const sc = Math.min(1, maxW / img.width);
+        const cv = document.createElement("canvas");
+        cv.width = Math.round(img.width * sc); cv.height = Math.round(img.height * sc);
+        cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+        let q = 0.82, out = cv.toDataURL("image/jpeg", q);
+        while (out.length > maxLen && q > 0.35) { q -= 0.1; out = cv.toDataURL("image/jpeg", q); }
+        resolve(out);
+      };
+      img.onerror = reject; img.src = reader.result;
+    };
+    reader.onerror = reject; reader.readAsDataURL(file);
+  });
+}
+
+function applyCmsTheme(cms = state.cms) {
+  let st = document.getElementById("cmsDynamicThemeStyle");
+  if (!st) { st = document.createElement("style"); st.id = "cmsDynamicThemeStyle"; document.head.appendChild(st); }
+  const th = cms.theme || {};
+  const ly = cms.layout || {};
+  const safeCss = IS_SAFE_MODE ? "" : String(th.customCss || "").replace(/<\/style/gi, "");
+  st.textContent = `
+    html { font-size: ${Math.max(85, Math.min(120, Number(ly.fontScale) || 100))}%; background-color: ${th.bg || "#090d16"}; }
+    :root {
+      --bg: ${th.bg || "#090d16"}; --bg-card: ${th.bgCard || "#111827"};
+      --primary: ${th.primary || "#6366f1"}; --accent: ${th.accent || "#f59e0b"};
+      --text: ${th.text || "#f8fafc"}; --like: ${th.like || "#10b981"};
+      --nope: ${th.nope || "#f43f5e"}; --watched: ${th.watched || "#06b6d4"};
+      --hide: ${th.hide || "#a855f7"}; --radius: ${Math.max(8, Math.min(32, Number(ly.radius) || 20))}px;
+    }
+    body { background: radial-gradient(circle at top right, color-mix(in srgb, var(--primary) 20%, var(--bg)) 0%, var(--bg) 56%, #05070d 100%); }
+    .media-grid { grid-template-columns: repeat(auto-fill, minmax(${Math.max(130, Math.min(280, Number(ly.cardMinWidth) || 175))}px, 1fr)); }
+    .media-card, .panel-box { border-radius: var(--radius); }
+    ${safeCss}
+  `;
+}
+
+function registerInlineCmsTargets() {
+  const skipInside = "#cmsStudioModal, #liveEditDrawer, #cmsQuickMenu, #cmsCtxBackdrop, #floatingEditDock, #cardStack, #libraryGrid, #recsSections, #aiRecsResults, #searchResultsGrid, #detailModalContent, #adminUsersList, #statsKpiGrid, #statsGenresChart, #statsUpcomingList, #statsBadgesGrid, #continueWatchingStrip";
+  const skipIds = new Set(["syncBadge", "notifBellBadge", "adShieldCounterBadge", "adListsStatus", "apiTestOutput", "notifStatusLabel", "searchResultsStatus", "aiRecsStatus", "cwSummaryBadge", "adminUsersSummary"]);
+  let idx = 0;
+
+  document.querySelectorAll("main h2, main h3, main p, main label, main button, .swipe-hints, #settingsCopyrightText, #btnOpenLegalFromSettings").forEach(el => {
+    if (el.dataset.cmsText || el.closest(skipInside)) return;
+    if (el.id && skipIds.has(el.id)) return;
+    if (el.querySelector("input, select, textarea, .count-badge, .fab-icon")) return;
+    if (el.children.length > 0 && !el.matches("button, .cat-tab, .pill, .chip-btn")) return;
+    const txt = el.textContent.trim();
+    if (txt.length < 2) return;
+    el.dataset.cmsText = el.id ? `id:${el.id}` : `auto:${el.tagName}:${idx++}`;
+  });
+
+  document.querySelectorAll("main input[placeholder], main textarea[placeholder]").forEach(inp => {
+    if (!inp.id || inp.dataset.cmsPhKey || inp.closest("#cmsStudioModal, #liveEditDrawer")) return;
+    inp.dataset.cmsPhKey = `ph:${inp.id}`;
+    inp.dataset.cmsDefaultPh = inp.placeholder || "";
+  });
+}
+
+function applyCmsCustomCode(forceRun = false) {
+  const cc = state.cms?.customCode || {};
+  const on = cc.enabled !== false && !IS_SAFE_MODE;
+  const topHost = document.getElementById("cmsCustomHtmlTop");
+  if (topHost) {
+    const html = on ? String(cc.htmlTop || "").trim() : "";
+    topHost.hidden = !html;
+    if (state.lastCustomHtmlTop !== html) { topHost.innerHTML = html; state.lastCustomHtmlTop = html; }
+  }
+  const botHost = document.getElementById("cmsCustomHtmlBottom");
+  if (botHost) {
+    const html = on ? String(cc.htmlBottom || "").trim() : "";
+    botHost.hidden = !html;
+    if (state.lastCustomHtmlBottom !== html) { botHost.innerHTML = html; state.lastCustomHtmlBottom = html; }
+  }
+  window.MDC_API = { state, applyCmsToDom, showToast, openCmsStudio, setLiveEditMode };
+  const jsCode = on ? String(cc.js || "").trim() : "";
+  if (jsCode && (forceRun || jsCode !== state.lastCustomJs)) {
+    state.lastCustomJs = jsCode;
+    try { new Function("api", jsCode)(window.MDC_API); }
+    catch (err) { showToast(`⚠️ שגיאת JS מותאם: ${err.message}`, "error"); }
+  } else if (!jsCode) state.lastCustomJs = "";
+}
+
+function applyCmsToDom() {
+  const cms = state.cms || DEFAULT_CMS_CONFIG;
+  registerInlineCmsTargets();
+  applyCmsTheme(cms);
+
+  if (cms.pageTitle) document.title = cms.pageTitle;
+  document.querySelectorAll(".brand-cut-pill, .brand-cut-pill-lg").forEach(el => { if (cms.brandName) el.textContent = cms.brandName; });
+  const logoSrc = cms.brandLogo || "./icon.png";
+  document.querySelectorAll(".header-logo, .auth-logo, .pwa-banner-icon").forEach(im => { im.src = logoSrc; });
+  document.getElementById("appFavicon")?.setAttribute("href", logoSrc);
+  document.getElementById("appAppleIcon")?.setAttribute("href", logoSrc);
+
+  const ann = document.getElementById("siteAnnouncementBar");
+  if (ann) {
+    const show = Boolean(cms.announcement?.enabled && String(cms.announcement?.text || "").trim());
+    ann.hidden = !show;
+    ann.className = `site-announcement-bar tone-${cms.announcement?.tone || "gold"}`;
+    const aTxt = document.getElementById("siteAnnouncementText");
+    if (aTxt) aTxt.textContent = cms.announcement?.text || "";
+  }
+
+  let visibleTabs = 0;
+  document.querySelectorAll(".bottom-nav .nav-item").forEach(btn => {
+    const cfg = cms.navTabs?.[btn.getAttribute("data-view")];
+    if (!cfg) return;
+    btn.hidden = cfg.visible === false;
+    if (cfg.visible !== false) visibleTabs++;
+    const ic = btn.querySelector(".nav-icon"), tx = btn.querySelector(".nav-text");
+    if (ic && cfg.icon) ic.textContent = cfg.icon;
+    if (tx && cfg.label) tx.textContent = cfg.label;
+  });
+  const navBar = document.querySelector(".bottom-nav");
+  if (navBar && visibleTabs > 0) navBar.style.gridTemplateColumns = `repeat(${visibleTabs}, 1fr)`;
+
+  if (cms.swipeActions) {
+    document.querySelectorAll("[data-swipe-action]").forEach(btn => {
+      const cfg = cms.swipeActions[btn.getAttribute("data-swipe-action")];
+      if (!cfg) return;
+      const ic = btn.querySelector(".fab-icon"), lb = btn.querySelector(".fab-label");
+      if (ic && cfg.icon) ic.textContent = cfg.icon;
+      if (lb && cfg.label) lb.textContent = cfg.label;
+    });
+  }
+
+  const chipsWrap = document.querySelector("#view-recs .ai-chips");
+  if (chipsWrap && Array.isArray(cms.aiQuickChips) && cms.aiQuickChips.length) {
+    chipsWrap.innerHTML = cms.aiQuickChips.map(c =>
+      `<button type="button" class="chip-btn" data-ai-preset="${escapeHtml(c.prompt || c.label)}">${escapeHtml(c.label)}</button>`
+    ).join("");
+    chipsWrap.querySelectorAll("[data-ai-preset]").forEach(chip => {
+      chip.addEventListener("click", () => {
+        if (state.liveEditMode) return;
+        const inp = document.getElementById("aiAskInput");
+        if (inp) inp.value = chip.getAttribute("data-ai-preset") || "";
+        runAiDirectorQuery();
+      });
+    });
+  }
+
+  const v = cms.visibility || {};
+  document.getElementById("btnQuickTonight")?.classList.toggle("hidden", v.showTonightBtn === false);
+  document.getElementById("btnQuickNotif")?.classList.toggle("hidden", v.showNotifBtn === false);
+  document.getElementById("syncBadge")?.classList.toggle("hidden", v.showSyncBadge === false);
+  document.querySelector(".swipe-hints")?.classList.toggle("hidden", v.showSwipeHints === false);
+  document.querySelector(".swipe-actions")?.classList.toggle("hidden", v.showSwipeActions === false);
+  document.querySelector(".ai-ask-box")?.classList.toggle("hidden", v.showAiBox === false);
+  if (v.showContinueWatching === false) document.getElementById("continueWatchingSection")?.classList.add("hidden");
+  document.getElementById("settingsCopyrightFooter")?.classList.toggle("hidden", v.showFooter === false);
+
+  if (cms.authGate?.subtitle) { const s = document.querySelector("#authGate .auth-subtitle"); if (s) s.textContent = cms.authGate.subtitle; }
+  if (cms.authGate?.loginBtn) { const b = document.querySelector("#btnGoogleLoginGate [data-i18n]"); if (b) b.textContent = cms.authGate.loginBtn; }
+  if (cms.authGate?.localBtn) { const b = document.querySelector("#btnContinueLocal [data-i18n]"); if (b) b.textContent = cms.authGate.localBtn; }
+
+  renderLegalCopyrightUI();
+
+  const ov = cms.textOverrides || {};
+  document.querySelectorAll("[data-cms-text]").forEach(el => {
+    const val = ov[el.dataset.cmsText];
+    if (val !== undefined && val !== "") el.textContent = val;
+  });
+  document.querySelectorAll("[data-cms-ph-key]").forEach(inp => {
+    const val = ov[inp.dataset.cmsPhKey];
+    inp.placeholder = (val !== undefined && val !== "") ? val : (inp.dataset.cmsDefaultPh || "");
+  });
+
+  applyCmsCustomCode(false);
+  if (state.liveEditMode) mountLiveEditPencils();
+}
+
+function setLiveEditMode(on) {
+  const next = Boolean(on && canEditCms());
+  if (next && !state.liveEditMode) {
+    state.liveSessionSnapshot = JSON.parse(JSON.stringify(state.cms));
+    state.liveSessionDirty = false;
+    state.clickTextEditEnabled = true;
+  } else if (!next) {
+    state.liveSessionSnapshot = null; state.liveSessionDirty = false;
+    closeCmsContextMenu(); closeLiveEditDrawer(true);
+  }
+  state.liveEditMode = next;
+  document.body.classList.toggle("live-edit-mode", next);
+  document.body.classList.toggle("cms-text-edit-mode", next && state.clickTextEditEnabled);
+  const dock = document.getElementById("floatingEditDock");
+  if (dock) dock.hidden = !next;
+  const btn = document.getElementById("btnToggleLiveEdit");
+  if (btn) btn.textContent = next ? "✅ שמור וצא מעריכה" : "🪄 מצב עריכה חי בדף";
+  const accBtn = document.getElementById("btnAccountLiveEdit");
+  if (accBtn) accBtn.textContent = next ? "✅ שמור וצא מעריכה" : "🪄 הפעל מצב עריכה חי בדף";
+  document.getElementById("btnHeaderCmsMenu")?.classList.toggle("is-editing", next);
+  closeCmsQuickMenu();
+
+  if (next) {
+    mountLiveEditPencils();
+    showToast("✏️ מצב עריכה חי פעיל — לחץ על עיפרון, טקסט או לחיצה ארוכה/קליק ימני על כל אלמנט!", "success");
+  } else {
+    document.querySelectorAll(".live-edit-pencil").forEach(p => p.remove());
+    document.querySelectorAll("[data-live-editable]").forEach(e => e.removeAttribute("data-live-editable"));
+  }
+}
+
+function attachLivePencil(el, label, onClick) {
+  if (!el) return;
+  el.setAttribute("data-live-editable", "1");
+  el.querySelector(":scope > .live-edit-pencil")?.remove();
+  const pen = document.createElement("span");
+  pen.className = "live-edit-pencil"; pen.title = `ערוך: ${label}`; pen.textContent = "✏️";
+  pen.onclick = (e) => { e.preventDefault(); e.stopPropagation(); onClick(el); };
+  el.appendChild(pen);
+}
+
+function openQuickMediaLiveEditor(el, item) {
+  openLiveEditDrawer({
+    el, title: `עריכת כותר: ${item.title || ""}`,
+    fields: [
+      { label: "שם הסרט/סדרה", get: () => item.title || "", set: v => item.title = v },
+      { label: "שנה", get: () => item.release_year || "", set: v => item.release_year = v },
+      { label: "תקציר", type: "textarea", get: () => item.overview || "", set: v => item.overview = v },
+      { label: "פוסטר (קישור או העלאה)", type: "image", get: () => item.poster_path || "", set: v => item.poster_path = v },
+      { label: "מזהה טריילר YouTube (או קישור מלא)", dir: "ltr", get: () => item.trailer_key || "", set: v => {
+        const m = String(v || "").match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|shorts\/))([A-Za-z0-9_-]{6,20})/);
+        item.trailer_key = m ? m[1] : String(v || "").trim();
+      }}
+    ],
+    onSave: async () => {
+      const starters = getActiveStarterCatalog();
+      const sIdx = starters.findIndex(x => itemKey(x.media_type, x.id) === item.key || (x.id === item.id && x.media_type === item.media_type));
+      if (sIdx >= 0) {
+        const nextStarters = JSON.parse(JSON.stringify(starters));
+        nextStarters[sIdx] = { ...nextStarters[sIdx], ...item };
+        state.cms.starterCatalog = nextStarters;
+        await saveCmsConfig(state.cms, "✅ הכותר עודכן בקטלוג הפתיחה!");
+      }
+      if (state.library[item.key]) await saveItemToCloud(item);
+      const dIdx = state.deck.findIndex(x => (x.key || itemKey(x.media_type, x.id)) === item.key);
+      if (dIdx >= 0) state.deck[dIdx] = { ...state.deck[dIdx], ...item };
+      renderDeck(); renderLibrary();
+    }
+  });
+}
+
+function mountLiveEditPencils() {
+  if (!state.liveEditMode) return;
+  attachLivePencil(document.getElementById("btnHeaderHome"), "לוגו ושם האתר", (el) => openLiveEditDrawer({
+    el, title: "עריכת זהות ולוגו האתר",
+    fields: [
+      { label: "שם המותג בכותרת", get: () => state.cms.brandName, set: v => state.cms.brandName = v },
+      { label: "כותרת דף הדפדפן", get: () => state.cms.pageTitle, set: v => state.cms.pageTitle = v },
+      { label: "לוגו האתר", type: "image", get: () => state.cms.brandLogo, set: v => state.cms.brandLogo = v }
+    ]
+  }));
+  document.querySelectorAll(".bottom-nav .nav-item").forEach(btn => {
+    const k = btn.getAttribute("data-view");
+    if (!state.cms.navTabs?.[k]) return;
+    attachLivePencil(btn, `לשונית ${state.cms.navTabs[k].label}`, (el) => openLiveEditDrawer({
+      el, title: `עריכת לשונית תפריט (${k})`,
+      fields: [
+        { label: "אייקון", get: () => state.cms.navTabs[k].icon, set: v => state.cms.navTabs[k].icon = v },
+        { label: "שם הלשונית", get: () => state.cms.navTabs[k].label, set: v => state.cms.navTabs[k].label = v },
+        { label: "הצג לשונית", type: "checkbox", get: () => state.cms.navTabs[k].visible !== false, set: v => state.cms.navTabs[k].visible = v }
+      ]
+    }));
+  });
+  const topSwipe = document.querySelector("#cardStack .tinder-card.top-card");
+  if (topSwipe && state.deck[0]) {
+    attachLivePencil(topSwipe, "עריכת כותר זה", () => openQuickMediaLiveEditor(topSwipe, state.deck[0]));
+  }
+  document.querySelectorAll("#libraryGrid .media-card").forEach(card => {
+    const k = card.querySelector("[data-open-key]")?.getAttribute("data-open-key");
+    if (k && state.library[k]) {
+      attachLivePencil(card, "עריכת כותר, פוסטר וטריילר", () => openQuickMediaLiveEditor(card, state.library[k]));
+    }
+  });
+  attachLivePencil(document.getElementById("siteAnnouncementBar"), "פס הודעה עליון", () => openCmsStudio("identity"));
+  attachLivePencil(document.getElementById("settingsCopyrightFooter"), "פוטר וזכויות יוצרים", () => openCmsStudio("identity"));
+
+  document.querySelectorAll("main input[data-cms-ph-key], main textarea[data-cms-ph-key]").forEach(inp => {
+    const phKey = inp.dataset.cmsPhKey;
+    inp.oncontextmenu = (e) => {
+      if (!state.liveEditMode) return;
+      e.preventDefault();
+      openLiveEditDrawer({
+        el: inp, title: "עריכת טקסט רמז (Placeholder)",
+        fields: [{
+          label: "טקסט רמז חדש (ריק = ברירת מחדל)",
+          get: () => state.cms.textOverrides?.[phKey] ?? inp.placeholder ?? "",
+          set: v => { if (v.trim()) state.cms.textOverrides[phKey] = v.trim(); else delete state.cms.textOverrides[phKey]; }
+        }]
+      });
+    };
+  });
+}
+
+function openLiveEditDrawer(spec) {
+  if (state.liveEditSession) closeLiveEditDrawer(true);
+  state.liveEditSession = { spec, snapCms: JSON.parse(JSON.stringify(state.cms)) };
+  spec.el?.classList.add("live-editing-active");
+  document.getElementById("liveEditTitle").textContent = `✏️ ${spec.title}`;
+  const body = document.getElementById("liveEditFields");
+  body.innerHTML = "";
+
+  spec.fields.forEach(f => {
+    const wrap = document.createElement("div");
+    if (f.type === "checkbox") {
+      wrap.innerHTML = `<label class="toggle-row"><input type="checkbox" ${f.get() ? "checked" : ""} /><span>${escapeHtml(f.label)}</span></label>`;
+      wrap.querySelector("input").onchange = (e) => { f.set(e.target.checked); applyCmsToDom(); };
+    } else if (f.type === "image") {
+      wrap.innerHTML = `<label class="muted-text">${escapeHtml(f.label)}</label><div class="btn-row"><input class="input-glass" dir="ltr" style="flex:1;" value="${escapeHtml(f.get() || "")}" /><label class="btn btn-sm btn-primary" style="cursor:pointer;">📷 העלה<input type="file" accept="image/*" hidden /></label></div>`;
+      const txt = wrap.querySelector('input:not([type="file"])');
+      txt.oninput = () => { f.set(txt.value); applyCmsToDom(); };
+      wrap.querySelector('input[type="file"]').onchange = async (e) => {
+        const file = e.target.files?.[0]; if (!file) return;
+        const dataUrl = await compressCmsImage(file, 800, 220000);
+        f.set(dataUrl); txt.value = dataUrl; applyCmsToDom();
+      };
+    } else {
+      wrap.innerHTML = `<label class="muted-text">${escapeHtml(f.label)}</label>${f.type === "textarea" ? `<textarea rows="3" class="input-glass"></textarea>` : `<input class="input-glass" />`}`;
+      const inp = wrap.querySelector("input, textarea");
+      if (f.dir) inp.dir = f.dir;
+      inp.value = f.get() ?? "";
+      inp.oninput = () => { f.set(inp.value); applyCmsToDom(); };
+    }
+    body.appendChild(wrap);
+  });
+
+  document.getElementById("btnLiveEditSave").onclick = async () => {
+    if (spec.onSave) await spec.onSave();
+    else await saveCmsConfig(state.cms);
+    state.liveSessionDirty = true;
+    state.liveEditSession = null;
+    closeLiveEditDrawer(false);
+  };
+  document.getElementById("liveEditDrawer").hidden = false;
+}
+
+function closeLiveEditDrawer(revert = false) {
+  if (revert && state.liveEditSession) {
+    state.cms = mergeCmsConfig(state.liveEditSession.snapCms);
+    applyCmsToDom();
+  }
+  state.liveEditSession = null;
+  document.querySelectorAll(".live-editing-active").forEach(e => e.classList.remove("live-editing-active"));
+  const d = document.getElementById("liveEditDrawer");
+  if (d) d.hidden = true;
+}
+
+function openDirectTextEditor(el) {
+  const key = el?.dataset?.cmsText;
+  if (!key) return;
+  openLiveEditDrawer({
+    el, title: "עריכת טקסט ישירה",
+    fields: [{
+      label: "טקסט חדש (השאר ריק לאיפוס)", type: "textarea",
+      get: () => state.cms.textOverrides?.[key] ?? el.textContent.trim(),
+      set: (v) => { if (v.trim()) state.cms.textOverrides[key] = v.trim(); else delete state.cms.textOverrides[key]; }
+    }]
+  });
+}
+
+let activeInspectedCmsEl = null;
+function closeCmsContextMenu() {
+  const b = document.getElementById("cmsCtxBackdrop");
+  if (b) b.hidden = true;
+  if (activeInspectedCmsEl) { activeInspectedCmsEl.classList.remove("cms-inspected-target"); activeInspectedCmsEl = null; }
+}
+
+function openCmsContextMenu(target, x, y) {
+  if (!target || target.closest("#cmsStudioModal, #liveEditDrawer, #cmsCtxBackdrop, #floatingEditDock, #cmsQuickMenu")) return;
+  closeCmsContextMenu();
+  const card = target.closest(".media-card, .tinder-card.top-card");
+  const txt = target.closest("[data-cms-text]");
+  const actions = [];
+
+  if (txt) actions.push({ icon: "✏️", label: `ערוך טקסט: "${txt.textContent.trim().slice(0, 28)}"`, primary: true, run: () => openDirectTextEditor(txt) });
+  if (card) {
+    const k = card.dataset.key || card.querySelector("[data-open-key]")?.getAttribute("data-open-key");
+    const it = (k && state.library[k]) || (k && state.deck.find(d => (d.key || itemKey(d.media_type, d.id)) === k));
+    if (it) actions.push({ icon: "🎬", label: "ערוך כותר, פוסטר וטריילר", primary: !txt, run: () => openQuickMediaLiveEditor(card, it) });
+  }
+  actions.push(
+    { sep: true },
+    { icon: "🎨", label: "צבעים, פריסה ו-CSS חי", run: () => openCmsStudio("design") },
+    { icon: "🧭", label: "תפריטים, כפתורי החלקה ו-AI", run: () => openCmsStudio("layout") },
+    { icon: "🎛️", label: "פתח סטודיו עריכת הכל", run: () => openCmsStudio("identity") }
+  );
+
+  const el = txt || card || target;
+  activeInspectedCmsEl = el; el.classList.add("cms-inspected-target");
+  document.getElementById("cmsCtxTitle").textContent = card ? "🎬 כרטיס סרט/סדרה" : (txt ? "✏️ אלמנט טקסט" : "🛠️ עריכת אלמנט");
+  document.getElementById("cmsCtxSub").textContent = (txt?.textContent || card?.querySelector(".media-title, .card-big-title")?.textContent || "שליטה מלאה ללא קוד").trim().slice(0, 48);
+  const host = document.getElementById("cmsCtxActions");
+  host.innerHTML = "";
+  actions.forEach(a => {
+    if (a.sep) { host.insertAdjacentHTML("beforeend", `<div class="cms-ctx-sep"></div>`); return; }
+    const b = document.createElement("button");
+    b.type = "button"; b.className = `cms-ctx-btn ${a.primary ? "is-primary" : ""}`;
+    b.innerHTML = `<span>${a.icon}</span><span>${escapeHtml(a.label)}</span>`;
+    b.onclick = () => { closeCmsContextMenu(); a.run(); };
+    host.appendChild(b);
+  });
+
+  const backdrop = document.getElementById("cmsCtxBackdrop");
+  const menu = document.getElementById("cmsCtxMenu");
+  backdrop.hidden = false;
+  if (window.innerWidth > 640) {
+    menu.style.left = `${Math.max(12, Math.min(window.innerWidth - 332, x))}px`;
+    menu.style.top = `${Math.max(12, Math.min(window.innerHeight - 280, y))}px`;
+  }
+}
+
+function openCmsStudio(tab = "identity") {
+  if (!canEditCms()) return;
+  closeCmsQuickMenu();
+  state.cmsDraft = JSON.parse(JSON.stringify(state.cms));
+  state.cmsStudioTab = tab;
+  state.cmsStudioDirty = false;
+  document.getElementById("cmsStudioModal").classList.remove("hidden");
+  renderCmsStudioTab(tab);
+}
+
+function renderCmsStudioTab(tab) {
+  state.cmsStudioTab = tab;
+  document.querySelectorAll("#cmsStudioTabsBar [data-cms-tab]").forEach(b => b.classList.toggle("active", b.dataset.cmsTab === tab));
+  const body = document.getElementById("cmsStudioBody");
+  const d = state.cmsDraft;
+  const markDirty = () => {
+    state.cmsStudioDirty = true;
+    const st = document.getElementById("cmsStudioStatus");
+    if (st) { st.textContent = "🟡 יש שינויים שטרם נשמרו"; st.style.color = "#fbbf24"; }
+  };
+
+  if (tab === "identity") {
+    body.innerHTML = `
+      <div class="cms-sub-card">
+        <h4>🏷️ זהות, לוגו והגנת וידאו</h4>
+        <div class="cms-form-row">
+          <div><label class="muted-text">שם האתר בכותרת</label><input id="cmsBrandName" class="input-glass" value="${escapeHtml(d.brandName)}" /></div>
+          <div><label class="muted-text">כותרת בלשונית הדפדפן</label><input id="cmsPageTitle" class="input-glass" value="${escapeHtml(d.pageTitle)}" /></div>
+        </div>
+        <div class="btn-row">
+          <img id="cmsLogoPrev" src="${escapeHtml(d.brandLogo)}" style="width:46px;height:46px;border-radius:10px;object-fit:cover;border:1px solid rgba(251,191,36,0.5);" />
+          <input id="cmsBrandLogo" dir="ltr" class="input-glass" style="flex:1;" value="${escapeHtml(d.brandLogo)}" />
+          <button type="button" id="cmsPickLogoBtn" class="btn btn-sm btn-primary">📷 העלה לוגו</button>
+        </div>
+        <div>
+          <label class="muted-text">🛡️ מצב נגן טריילרים וחסימת פרסומות</label>
+          <select id="cmsVidAdMode" class="input-glass">
+            <option value="adfree" ${d.videoAdBlockMode !== "nocookie" ? "selected" : ""}>🛡️ מקסימלי: זרם ישיר ללא פרסומות (Piped/Invidious) + גיבוי No-Cookie</option>
+            <option value="nocookie" ${d.videoAdBlockMode === "nocookie" ? "selected" : ""}>🎬 נגן YouTube No-Cookie מאובטח בלבד</option>
+          </select>
+        </div>
+      </div>
+      <div class="cms-sub-card">
+        <h4>📢 פס הודעה עליון</h4>
+        <label class="toggle-row"><input type="checkbox" id="cmsAnnOn" ${d.announcement?.enabled ? "checked" : ""} /><span>הצג פס הודעה בראש האתר</span></label>
+        <div class="cms-form-row">
+          <input id="cmsAnnTxt" class="input-glass" placeholder="טקסט ההודעה..." value="${escapeHtml(d.announcement?.text || "")}" />
+          <select id="cmsAnnTone" class="input-glass">
+            <option value="gold" ${d.announcement?.tone === "gold" ? "selected" : ""}>✨ זהב</option>
+            <option value="success" ${d.announcement?.tone === "success" ? "selected" : ""}>✅ ירוק</option>
+            <option value="danger" ${d.announcement?.tone === "danger" ? "selected" : ""}>⚠️ אדום</option>
+          </select>
+        </div>
+      </div>
+      <div class="cms-sub-card">
+        <h4>⚖️ פוטר וחלון זכויות יוצרים (ריק = ברירת מחדל לפי שפה)</h4>
+        <div class="cms-form-row">
+          <input id="cmsFooterTxt" class="input-glass" placeholder="טקסט פוטר ({year} לשנה)" value="${escapeHtml(d.legal?.footerText || "")}" />
+          <input id="cmsLegalLink" class="input-glass" placeholder="כיתוב קישור זכויות" value="${escapeHtml(d.legal?.footerLink || "")}" />
+        </div>
+        <div class="cms-form-row">
+          <input id="cmsLegalTitle" class="input-glass" placeholder="כותרת חלון זכויות" value="${escapeHtml(d.legal?.modalTitle || "")}" />
+          <input id="cmsLegalAccept" class="input-glass" placeholder="כיתוב כפתור אישור" value="${escapeHtml(d.legal?.acceptBtn || "")}" />
+        </div>
+        <textarea id="cmsLegalBody1" rows="2" class="input-glass" placeholder="טקסט זכויות יוצרים">${escapeHtml(d.legal?.body1 || "")}</textarea>
+        <textarea id="cmsLegalDisc" rows="2" class="input-glass" placeholder="הבהרת אחריות">${escapeHtml(d.legal?.disclaimer || "")}</textarea>
+        <label class="toggle-row"><input type="checkbox" id="cmsLegalPopup" ${d.legal?.showPopupToGuests !== false ? "checked" : ""} /><span>הצג חלון זכויות אוטומטית בכניסה ראשונה לאורח</span></label>
+      </div>
+      <div class="cms-sub-card">
+        <h4>🔐 מסך התחברות (ריק = ברירת מחדל לפי שפה)</h4>
+        <input id="cmsAuthSub" class="input-glass" placeholder="תיאור מתחת ללוגו במסך הכניסה" value="${escapeHtml(d.authGate?.subtitle || "")}" />
+        <div class="cms-form-row">
+          <input id="cmsAuthLogin" class="input-glass" placeholder="טקסט כפתור Google" value="${escapeHtml(d.authGate?.loginBtn || "")}" />
+          <input id="cmsAuthLocal" class="input-glass" placeholder="טקסט כפתור מצב מקומי" value="${escapeHtml(d.authGate?.localBtn || "")}" />
+        </div>
+      </div>`;
+    const sync = () => {
+      d.brandName = document.getElementById("cmsBrandName").value;
+      d.pageTitle = document.getElementById("cmsPageTitle").value;
+      d.brandLogo = document.getElementById("cmsBrandLogo").value || "./icon.png";
+      document.getElementById("cmsLogoPrev").src = d.brandLogo;
+      d.videoAdBlockMode = document.getElementById("cmsVidAdMode").value;
+      d.announcement = { enabled: document.getElementById("cmsAnnOn").checked, text: document.getElementById("cmsAnnTxt").value, tone: document.getElementById("cmsAnnTone").value };
+      d.legal = {
+        ...d.legal,
+        footerText: document.getElementById("cmsFooterTxt").value.trim(),
+        footerLink: document.getElementById("cmsLegalLink").value.trim(),
+        modalTitle: document.getElementById("cmsLegalTitle").value.trim(),
+        acceptBtn: document.getElementById("cmsLegalAccept").value.trim(),
+        body1: document.getElementById("cmsLegalBody1").value.trim(),
+        disclaimer: document.getElementById("cmsLegalDisc").value.trim(),
+        showPopupToGuests: document.getElementById("cmsLegalPopup").checked
+      };
+      d.authGate = {
+        subtitle: document.getElementById("cmsAuthSub").value.trim(),
+        loginBtn: document.getElementById("cmsAuthLogin").value.trim(),
+        localBtn: document.getElementById("cmsAuthLocal").value.trim()
+      };
+      markDirty();
+    };
+    body.querySelectorAll("input, select, textarea").forEach(el => { el.oninput = sync; el.onchange = sync; });
+    document.getElementById("cmsPickLogoBtn").onclick = () => document.getElementById("cmsLogoUploadInput").click();
+  }
+
+  else if (tab === "catalog") {
+    const list = Array.isArray(d.starterCatalog) && d.starterCatalog.length ? d.starterCatalog : JSON.parse(JSON.stringify(STARTER_CATALOG));
+    d.starterCatalog = list;
+    body.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
+        <span class="muted-text">ערוך ישירות את כותרי הפתיחה, הפוסטרים והטריילרים (ללא קוד):</span>
+        <button type="button" id="cmsAddStarterItem" class="btn btn-sm btn-accent">➕ הוסף כותר חדש</button>
+      </div>
+      ${list.map((it, i) => `
+        <div class="cms-sub-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong>#${i + 1} ${escapeHtml(it.title)}</strong>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm btn-glass" data-ci-mv="${i}:-1">↑</button>
+              <button type="button" class="btn btn-sm btn-glass" data-ci-mv="${i}:1">↓</button>
+              <button type="button" class="btn btn-sm btn-glass" data-ci-dup="${i}">📑</button>
+              <button type="button" class="btn btn-sm btn-danger" data-ci-del="${i}">🗑️</button>
+            </div>
+          </div>
+          <div class="cms-form-row">
+            <input class="input-glass" data-ci-i="${i}" data-ci-f="title" value="${escapeHtml(it.title || "")}" placeholder="שם הכותר" />
+            <input class="input-glass" dir="ltr" data-ci-i="${i}" data-ci-f="trailer_key" value="${escapeHtml(it.trailer_key || "")}" placeholder="מזהה/קישור YouTube" />
+          </div>
+          <div class="btn-row">
+            <input class="input-glass" dir="ltr" style="flex:1;" data-ci-i="${i}" data-ci-f="poster_path" value="${escapeHtml(it.poster_path || "")}" placeholder="קישור פוסטר..." />
+            <button type="button" class="btn btn-sm btn-primary" data-ci-up="${i}">📷 העלה פוסטר</button>
+          </div>
+          <textarea rows="2" class="input-glass" data-ci-i="${i}" data-ci-f="overview" placeholder="תקציר...">${escapeHtml(it.overview || "")}</textarea>
+        </div>`).join("")}`;
+    body.querySelectorAll("[data-ci-i]").forEach(inp => {
+      inp.oninput = () => {
+        const idx = Number(inp.dataset.ciI), f = inp.dataset.ciF;
+        let val = inp.value;
+        if (f === "trailer_key") {
+          const m = String(val || "").match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|shorts\/))([A-Za-z0-9_-]{6,20})/);
+          if (m) val = m[1];
+        }
+        d.starterCatalog[idx][f] = val;
+        markDirty();
+      };
+    });
+    body.querySelectorAll("[data-ci-mv]").forEach(b => b.onclick = () => {
+      const [iStr, dStr] = b.dataset.ciMv.split(":");
+      const i = Number(iStr), tIdx = i + Number(dStr);
+      if (tIdx < 0 || tIdx >= d.starterCatalog.length) return;
+      [d.starterCatalog[i], d.starterCatalog[tIdx]] = [d.starterCatalog[tIdx], d.starterCatalog[i]];
+      markDirty(); renderCmsStudioTab("catalog");
+    });
+    body.querySelectorAll("[data-ci-dup]").forEach(b => b.onclick = () => {
+      const i = Number(b.dataset.ciDup);
+      const copy = JSON.parse(JSON.stringify(d.starterCatalog[i]));
+      copy.id = Date.now(); copy.title += " (עותק)";
+      d.starterCatalog.splice(i + 1, 0, copy);
+      markDirty(); renderCmsStudioTab("catalog");
+    });
+    body.querySelectorAll("[data-ci-del]").forEach(b => b.onclick = () => { d.starterCatalog.splice(Number(b.dataset.ciDel), 1); markDirty(); renderCmsStudioTab("catalog"); });
+    body.querySelectorAll("[data-ci-up]").forEach(b => b.onclick = () => {
+      const inp = document.getElementById("cmsItemPosterUploadInput");
+      inp.dataset.targetIdx = b.dataset.ciUp;
+      inp.click();
+    });
+    document.getElementById("cmsAddStarterItem").onclick = () => {
+      d.starterCatalog.unshift({
+        id: Date.now(), media_type: "movie", title: "כותר חדש", original_title: "New Title",
+        release_year: String(new Date().getFullYear()), vote_average: 8.0, ratings: { tmdb: "8.0" },
+        poster_path: "./icon.png", backdrop_path: "", overview: "", genres: [], status: "Released",
+        collection_count: 1, total_runtime_mins: 120, providers: [], trailer_key: "", cast: []
+      });
+      markDirty(); renderCmsStudioTab("catalog");
+    };
+  }
+
+  else if (tab === "layout") {
+    const v = d.visibility || {}, ly = d.layout || {};
+    body.innerHTML = `
+      <div class="cms-sub-card">
+        <h4>🧭 תפריט ניווט תחתון (6 לשוניות)</h4>
+        ${Object.keys(d.navTabs).map(k => `
+          <div class="btn-row">
+            <label class="toggle-row" style="padding:5px 9px;"><input type="checkbox" data-nt-vis="${k}" ${d.navTabs[k].visible !== false ? "checked" : ""} /><span>הצג</span></label>
+            <input class="input-glass" style="width:62px;text-align:center;" data-nt-ic="${k}" value="${escapeHtml(d.navTabs[k].icon)}" />
+            <input class="input-glass" style="flex:1;" data-nt-lb="${k}" value="${escapeHtml(d.navTabs[k].label)}" />
+          </div>`).join("")}
+      </div>
+      <div class="cms-sub-card">
+        <h4>🔥 כפתורי ההחלקה (אייקון ותווית)</h4>
+        ${["like","watched","hide","nope"].map(k => `
+          <div class="btn-row">
+            <span class="badge" style="min-width:74px;justify-content:center;">${k.toUpperCase()}</span>
+            <input class="input-glass" style="width:62px;text-align:center;" data-sa-ic="${k}" value="${escapeHtml(d.swipeActions?.[k]?.icon || "")}" />
+            <input class="input-glass" style="flex:1;" data-sa-lb="${k}" value="${escapeHtml(d.swipeActions?.[k]?.label || "")}" />
+          </div>`).join("")}
+      </div>
+      <div class="cms-sub-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <h4>🧠 כפתורים מהירים של במאי Gemini AI</h4>
+          <button type="button" id="cmsAddAiChip" class="btn btn-sm btn-accent">➕ הוסף כפתור</button>
+        </div>
+        ${(d.aiQuickChips || []).map((c, i) => `
+          <div class="btn-row">
+            <input class="input-glass" style="flex:1;min-width:130px;" data-ac-i="${i}" data-ac-f="label" value="${escapeHtml(c.label)}" placeholder="כיתוב" />
+            <input class="input-glass" style="flex:2;min-width:170px;" data-ac-i="${i}" data-ac-f="prompt" value="${escapeHtml(c.prompt)}" placeholder="הנחיה ל-Gemini AI" />
+            <button type="button" class="btn btn-sm btn-danger" data-ac-del="${i}">🗑️</button>
+          </div>`).join("")}
+      </div>
+      <div class="cms-sub-card">
+        <h4>👁️ הצגה/הסתרה ופריסה</h4>
+        <div class="ubo-toggles-grid">
+          <label class="toggle-row"><input type="checkbox" data-vis="showTonightBtn" ${v.showTonightBtn !== false ? "checked" : ""} /><span>🎲 כפתור "מה לראות הערב"</span></label>
+          <label class="toggle-row"><input type="checkbox" data-vis="showNotifBtn" ${v.showNotifBtn !== false ? "checked" : ""} /><span>🔔 פעמון התראות</span></label>
+          <label class="toggle-row"><input type="checkbox" data-vis="showSyncBadge" ${v.showSyncBadge !== false ? "checked" : ""} /><span>🟢 תגית סנכרון בכותרת</span></label>
+          <label class="toggle-row"><input type="checkbox" data-vis="showSwipeHints" ${v.showSwipeHints !== false ? "checked" : ""} /><span>💡 רמזי החלקה</span></label>
+          <label class="toggle-row"><input type="checkbox" data-vis="showSwipeActions" ${v.showSwipeActions !== false ? "checked" : ""} /><span>🎛️ 4 כפתורי החלקה</span></label>
+          <label class="toggle-row"><input type="checkbox" data-vis="showAiBox" ${v.showAiBox !== false ? "checked" : ""} /><span>🧠 תיבת Gemini AI בהמלצות</span></label>
+          <label class="toggle-row"><input type="checkbox" data-vis="showContinueWatching" ${v.showContinueWatching !== false ? "checked" : ""} /><span>▶️ אזור "ממשיך לצפות"</span></label>
+          <label class="toggle-row"><input type="checkbox" data-vis="showFooter" ${v.showFooter !== false ? "checked" : ""} /><span>📄 שורת זכויות יוצרים</span></label>
+        </div>
+        <div class="cms-form-row" style="margin-top:8px;">
+          <div><label class="muted-text">רוחב מינ׳ לכרטיס: <b id="vCardW">${ly.cardMinWidth || 175}px</b></label><input type="range" id="cmsCardW" min="130" max="260" value="${ly.cardMinWidth || 175}" style="width:100%;" /></div>
+          <div><label class="muted-text">עיגול פינות: <b id="vRad">${ly.radius || 20}px</b></label><input type="range" id="cmsRad" min="8" max="32" value="${ly.radius || 20}" style="width:100%;" /></div>
+          <div><label class="muted-text">גודל גופן: <b id="vFnt">${ly.fontScale || 100}%</b></label><input type="range" id="cmsFnt" min="85" max="120" value="${ly.fontScale || 100}" style="width:100%;" /></div>
+        </div>
+        <button type="button" id="cmsClearTextOv" class="btn btn-sm btn-danger" style="align-self:flex-start;">↩️ אפס טקסטים שנערכו בלחיצה (${Object.keys(d.textOverrides || {}).length})</button>
+      </div>`;
+    const sync = () => {
+      Object.keys(d.navTabs).forEach(k => {
+        d.navTabs[k] = {
+          visible: body.querySelector(`[data-nt-vis="${k}"]`).checked,
+          icon: body.querySelector(`[data-nt-ic="${k}"]`).value,
+          label: body.querySelector(`[data-nt-lb="${k}"]`).value
+        };
+      });
+      ["like","watched","hide","nope"].forEach(k => {
+        d.swipeActions[k] = {
+          icon: body.querySelector(`[data-sa-ic="${k}"]`).value,
+          label: body.querySelector(`[data-sa-lb="${k}"]`).value
+        };
+      });
+      body.querySelectorAll("[data-ac-i]").forEach(inp => {
+        const idx = Number(inp.dataset.acI);
+        if (d.aiQuickChips[idx]) d.aiQuickChips[idx][inp.dataset.acF] = inp.value;
+      });
+      body.querySelectorAll("[data-vis]").forEach(cb => d.visibility[cb.dataset.vis] = cb.checked);
+      d.layout = { cardMinWidth: Number(document.getElementById("cmsCardW").value), radius: Number(document.getElementById("cmsRad").value), fontScale: Number(document.getElementById("cmsFnt").value) };
+      document.getElementById("vCardW").textContent = `${d.layout.cardMinWidth}px`;
+      document.getElementById("vRad").textContent = `${d.layout.radius}px`;
+      document.getElementById("vFnt").textContent = `${d.layout.fontScale}%`;
+      applyCmsTheme(d); markDirty();
+    };
+    body.querySelectorAll("input").forEach(el => { el.oninput = sync; el.onchange = sync; });
+    body.querySelectorAll("[data-ac-del]").forEach(b => b.onclick = () => { d.aiQuickChips.splice(Number(b.dataset.acDel), 1); markDirty(); renderCmsStudioTab("layout"); });
+    document.getElementById("cmsAddAiChip").onclick = () => { d.aiQuickChips.push({ label: "🎬 רעיון חדש", prompt: "המלצה לסרט מעולה" }); markDirty(); renderCmsStudioTab("layout"); };
+    document.getElementById("cmsClearTextOv").onclick = () => { d.textOverrides = {}; markDirty(); applyLanguage(); renderCmsStudioTab("layout"); };
+  }
+
+  else if (tab === "design") {
+    const th = d.theme || {};
+    const cols = [["bg","רקע ראשי"],["bgCard","רקע כרטיסים"],["primary","צבע ראשי"],["accent","צבע הדגשה (זהב)"],["text","צבע טקסט"],["like","צבע LIKE"],["watched","צבע WATCHED"],["nope","צבע NOPE"],["hide","צבע HIDE"]];
+    body.innerHTML = `
+      <div class="cms-sub-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;"><h4>🎨 צבעי האתר ו-CSS חי</h4><button type="button" id="cmsResetTheme" class="btn btn-sm btn-danger">↩️ אפס עיצוב</button></div>
+        <div class="cms-color-grid">
+          ${cols.map(([k, lbl]) => `<label class="cms-color-box"><span>${lbl}</span><input type="color" data-th="${k}" value="${escapeHtml(th[k] || "#6366f1")}" /></label>`).join("")}
+        </div>
+        <label class="muted-text">CSS מותאם אישית (חל מיידית על כל האתר)</label>
+        <textarea id="cmsCustomCss" class="input-glass cms-code-area">${escapeHtml(th.customCss || "")}</textarea>
+      </div>`;
+    const sync = () => {
+      body.querySelectorAll("[data-th]").forEach(c => d.theme[c.dataset.th] = c.value);
+      d.theme.customCss = document.getElementById("cmsCustomCss").value;
+      applyCmsTheme(d); markDirty();
+    };
+    body.querySelectorAll("input, textarea").forEach(el => el.oninput = sync);
+    document.getElementById("cmsResetTheme").onclick = () => { d.theme = JSON.parse(JSON.stringify(DEFAULT_CMS_CONFIG.theme)); applyCmsTheme(d); markDirty(); renderCmsStudioTab("design"); };
+  }
+
+  else if (tab === "firebase") {
+    const cc = d.customCode || { enabled: true, htmlTop: "", htmlBottom: "", js: "" };
+    const cfg = getActiveFirebaseConfig() || DEFAULT_FIREBASE_CONFIG;
+    const projId = cfg?.projectId || "meirdirectorscut";
+    const snippetRules = `    // הגדרות עריכת האתר המלאה (CMS) — כולם קוראים, רק אדמין עורך\n    match /siteConfig/{docId} {\n      allow read: if true;\n      allow write: if isAdmin();\n    }`;
+
+    body.innerHTML = `
+      <div class="cms-sub-card">
+        <h4>🔥 עורך מסמכי Firebase Firestore חי</h4>
+        <div class="btn-row">
+          <select id="cmsFbDocSel" class="input-glass" style="flex:1;min-width:200px;">
+            <option value="siteConfig::main">🌐 siteConfig / main (הגדרות ה-CMS של האתר)</option>
+            ${state.user ? `<option value="users::${escapeHtml(state.user.uid)}">👤 users / ${escapeHtml(state.user.email)} (הגדרות ומפתחות)</option>` : ""}
+          </select>
+          <button type="button" id="cmsFbLoadBtn" class="btn btn-sm btn-glass">⬇️ טען מ-Firebase</button>
+        </div>
+        <div id="cmsFbDocMeta" class="small-status"></div>
+        <textarea id="cmsFbDocArea" class="input-glass cms-code-area" placeholder="לחץ 'טען מ-Firebase'..."></textarea>
+        <div class="btn-row">
+          <button type="button" id="cmsFbSaveBtn" class="btn btn-sm btn-accent">🔥 שמור ישירות ל-Firebase</button>
+          <button type="button" id="cmsFbFmtBtn" class="btn btn-sm btn-glass">✨ סדר פורמט</button>
+        </div>
+      </div>
+
+      <div class="cms-sub-card">
+        <h4>⚡ קוד חי בענן (HTML / JS — חירום: הוסף <code>?safemode=1</code> לכתובת)</h4>
+        <label class="toggle-row"><input type="checkbox" id="cmsCcOn" ${cc.enabled !== false ? "checked" : ""} /><span>הפעל קוד HTML / JS מותאם</span></label>
+        <label class="muted-text">HTML בראש הדף</label><textarea id="cmsCcTop" class="input-glass cms-code-area" style="min-height:70px;">${escapeHtml(cc.htmlTop || "")}</textarea>
+        <label class="muted-text">HTML בתחתית הדף</label><textarea id="cmsCcBot" class="input-glass cms-code-area" style="min-height:70px;">${escapeHtml(cc.htmlBottom || "")}</textarea>
+        <label class="muted-text">JavaScript חי (מקבל <code>api</code>)</label><textarea id="cmsCcJs" class="input-glass cms-code-area" style="min-height:95px;">${escapeHtml(cc.js || "")}</textarea>
+      </div>
+
+      <div class="cms-sub-card">
+        <h4>🛡️ שורת הרשאה ל-<code>firestore.rules</code> (להוספה חד-פעמית ב-Firebase Console לשמירת CMS)</h4>
+        <textarea id="cmsRulesArea" class="input-glass cms-code-area" style="min-height:95px;">${escapeHtml(snippetRules)}</textarea>
+        <div class="btn-row">
+          <button type="button" id="cmsCopyRulesBtn" class="btn btn-sm btn-glass">📋 העתק שורת Rules</button>
+          <a href="https://console.firebase.google.com/project/${encodeURIComponent(projId)}/firestore/rules" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary">🔗 פתח Rules ב-Firebase Console ↗</a>
+        </div>
+      </div>`;
+
+    const sync = () => {
+      d.customCode = { enabled: document.getElementById("cmsCcOn").checked, htmlTop: document.getElementById("cmsCcTop").value, htmlBottom: document.getElementById("cmsCcBot").value, js: document.getElementById("cmsCcJs").value };
+      markDirty();
+    };
+    ["cmsCcOn", "cmsCcTop", "cmsCcBot", "cmsCcJs"].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) { el.oninput = sync; el.onchange = sync; }
+    });
+
+    const loadFbDoc = async () => {
+      if (!state.db) return showToast("⚠️ אין חיבור Firebase פעיל", "error");
+      const [col, docId] = (document.getElementById("cmsFbDocSel").value || "").split("::");
+      document.getElementById("cmsFbDocMeta").textContent = "⏳ טוען...";
+      try {
+        const snap = await getDoc(doc(state.db, col, docId));
+        const txt = snap.exists() ? JSON.stringify(snap.data(), null, 2) : "{}";
+        document.getElementById("cmsFbDocArea").value = txt;
+        document.getElementById("cmsFbDocMeta").textContent = `✅ ${col}/${docId} • ${(new Blob([txt]).size / 1024).toFixed(1)} KB`;
+      } catch (err) { document.getElementById("cmsFbDocMeta").textContent = `❌ ${err.message}`; }
+    };
+    document.getElementById("cmsFbLoadBtn").onclick = loadFbDoc;
+    document.getElementById("cmsFbDocSel").onchange = loadFbDoc;
+    document.getElementById("cmsFbFmtBtn").onclick = () => {
+      try { document.getElementById("cmsFbDocArea").value = JSON.stringify(JSON.parse(document.getElementById("cmsFbDocArea").value), null, 2); }
+      catch (err) { showToast(`❌ ${err.message}`, "error"); }
+    };
+    document.getElementById("cmsFbSaveBtn").onclick = async () => {
+      if (!state.db || !isCurrentUserAdmin()) return showToast("⚠️ שמירה ישירה ל-Firebase זמינה לאדמין מחובר", "error");
+      const [col, docId] = (document.getElementById("cmsFbDocSel").value || "").split("::");
+      try {
+        const parsed = JSON.parse(document.getElementById("cmsFbDocArea").value);
+        if (!confirm(`לשמור ישירות למסמך ${col}/${docId} ב-Firebase?`)) return;
+        await setDoc(doc(state.db, col, docId), parsed);
+        showToast(`🔥 ${col}/${docId} נשמר ישירות ב-Firebase!`, "success");
+      } catch (err) { showToast(`❌ ${err.message}`, "error"); }
+    };
+    document.getElementById("cmsCopyRulesBtn").onclick = () => navigator.clipboard.writeText(document.getElementById("cmsRulesArea").value).then(() => showToast("📋 הועתק!", "success"));
+    setTimeout(loadFbDoc, 60);
+  }
+
+  else if (tab === "json") {
+    body.innerHTML = `
+      <div class="cms-sub-card">
+        <h4>🧬 עורך JSON מלא (שליטה ב-100% בכל הגדרות האתר)</h4>
+        <textarea id="cmsRawJson" class="input-glass cms-code-area" style="min-height:280px;">${escapeHtml(JSON.stringify(d, null, 2))}</textarea>
+        <div class="btn-row">
+          <button type="button" id="cmsApplyJson" class="btn btn-sm btn-accent">✅ החל JSON לטיוטה</button>
+          <button type="button" id="cmsFmtJson" class="btn btn-sm btn-glass">✨ סדר פורמט</button>
+          ${state.lastJsonRollback ? `<button type="button" id="cmsRollJson" class="btn btn-sm btn-danger">↩️ שחזר קודם</button>` : ""}
+        </div>
+      </div>`;
+    document.getElementById("cmsFmtJson").onclick = () => { try { document.getElementById("cmsRawJson").value = JSON.stringify(JSON.parse(document.getElementById("cmsRawJson").value), null, 2); } catch (e) { showToast(`❌ ${e.message}`, "error"); } };
+    document.getElementById("cmsApplyJson").onclick = () => {
+      try {
+        state.lastJsonRollback = JSON.parse(JSON.stringify(state.cmsDraft));
+        state.cmsDraft = mergeCmsConfig(JSON.parse(document.getElementById("cmsRawJson").value));
+        applyCmsTheme(state.cmsDraft); markDirty(); showToast("✅ JSON הוחל לטיוטה — לחץ שמור ופרסם", "success");
+      } catch (e) { showToast(`❌ ${e.message}`, "error"); }
+    };
+    document.getElementById("cmsRollJson")?.addEventListener("click", () => { state.cmsDraft = state.lastJsonRollback; state.lastJsonRollback = null; renderCmsStudioTab("json"); });
+  }
+}
+
+function initFullCmsEngine() {
+  updateCmsAdminVisibility();
+  applyCmsToDom();
+
+  const quickMenu = document.getElementById("cmsQuickMenu");
+  document.getElementById("btnHeaderCmsMenu")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    quickMenu?.classList.toggle("hidden");
+  });
+  document.addEventListener("click", (e) => {
+    if (quickMenu && !quickMenu.classList.contains("hidden") && !e.target.closest("#cmsQuickMenu, #btnHeaderCmsMenu")) {
+      closeCmsQuickMenu();
+    }
+  });
+
+  const toggleLive = async () => {
+    closeCmsQuickMenu();
+    if (state.liveEditMode) { await saveCmsConfig(state.cms, "✅ שינויי העריכה החיה נשמרו!"); setLiveEditMode(false); }
+    else setLiveEditMode(true);
+  };
+  document.getElementById("btnToggleLiveEdit")?.addEventListener("click", toggleLive);
+  document.getElementById("btnAccountLiveEdit")?.addEventListener("click", toggleLive);
+  document.getElementById("btnOpenCmsStudio")?.addEventListener("click", () => openCmsStudio("identity"));
+  document.getElementById("btnAccountCmsStudio")?.addEventListener("click", () => openCmsStudio("identity"));
+  document.getElementById("btnQuickCmsCatalog")?.addEventListener("click", () => openCmsStudio("catalog"));
+  document.getElementById("btnQuickCmsLayout")?.addEventListener("click", () => openCmsStudio("layout"));
+  document.getElementById("btnQuickCmsDesign")?.addEventListener("click", () => openCmsStudio("design"));
+  document.getElementById("btnQuickCmsFirebase")?.addEventListener("click", () => openCmsStudio("firebase"));
+
+  document.getElementById("dockStudioBtn")?.addEventListener("click", () => openCmsStudio("identity"));
+  document.getElementById("dockSaveExitBtn")?.addEventListener("click", async () => {
+    if (!document.getElementById("liveEditDrawer").hidden) await document.getElementById("btnLiveEditSave").onclick?.();
+    await saveCmsConfig(state.cms, "✅ כל השינויים נשמרו ויצאת ממצב עריכה!");
+    setLiveEditMode(false);
+  });
+  document.getElementById("dockDiscardBtn")?.addEventListener("click", async () => {
+    if (state.liveSessionDirty && !confirm("לבטל את כל השינויים ולצאת ללא שמירה?")) return;
+    if (state.liveSessionSnapshot) {
+      if (state.liveSessionDirty) await saveCmsConfig(state.liveSessionSnapshot, "");
+      else { state.cms = mergeCmsConfig(state.liveSessionSnapshot); safeStorageSet(STORAGE_KEYS.CMS, JSON.stringify(state.cms)); applyCmsToDom(); }
+    }
+    setLiveEditMode(false); showToast("↩️ יצאת ללא שמירה — האתר חזר למצב הקודם", "info");
+  });
+  document.getElementById("dockClickTextBtn")?.addEventListener("click", (e) => {
+    state.clickTextEditEnabled = !state.clickTextEditEnabled;
+    document.body.classList.toggle("cms-text-edit-mode", state.liveEditMode && state.clickTextEditEnabled);
+    e.currentTarget.classList.toggle("active-cms-btn", state.clickTextEditEnabled);
+  });
+  document.getElementById("btnLiveEditCancel")?.addEventListener("click", () => closeLiveEditDrawer(true));
+  document.getElementById("btnLiveEditCancelX")?.addEventListener("click", () => closeLiveEditDrawer(true));
+  document.getElementById("btnCmsCtxClose")?.addEventListener("click", closeCmsContextMenu);
+  document.getElementById("cmsCtxBackdrop")?.addEventListener("click", (e) => { if (e.target.id === "cmsCtxBackdrop") closeCmsContextMenu(); });
+
+  document.querySelectorAll("#cmsStudioTabsBar [data-cms-tab]").forEach(b => b.onclick = () => renderCmsStudioTab(b.dataset.cmsTab));
+  const closeStudio = () => {
+    if (state.cmsStudioDirty && !confirm("לצאת ללא שמירה?")) return;
+    applyCmsTheme(state.cms);
+    document.getElementById("cmsStudioModal").classList.add("hidden");
+  };
+  document.getElementById("btnCloseCmsStudio")?.addEventListener("click", closeStudio);
+  document.getElementById("btnDiscardCmsStudio")?.addEventListener("click", closeStudio);
+  document.getElementById("btnSaveCmsStudio")?.addEventListener("click", async () => {
+    state.cmsStudioDirty = false;
+    await saveCmsConfig(state.cmsDraft, "✅ כל שינויי הסטודיו נשמרו ופורסמו!");
+    document.getElementById("cmsStudioModal").classList.add("hidden");
+    renderDeck(); renderLibrary();
+  });
+
+  document.getElementById("cmsLogoUploadInput")?.addEventListener("change", async (e) => {
+    const f = e.target.files?.[0]; if (!f) return;
+    const url = await compressCmsImage(f, 256, 160000);
+    if (state.cmsDraft) { state.cmsDraft.brandLogo = url; renderCmsStudioTab("identity"); state.cmsStudioDirty = true; }
+    e.target.value = "";
+  });
+  document.getElementById("cmsItemPosterUploadInput")?.addEventListener("change", async (e) => {
+    const f = e.target.files?.[0]; const idx = Number(e.target.dataset.targetIdx);
+    if (!f || !state.cmsDraft?.starterCatalog?.[idx]) return;
+    state.cmsDraft.starterCatalog[idx].poster_path = await compressCmsImage(f, 600, 200000);
+    state.cmsStudioDirty = true; renderCmsStudioTab("catalog");
+    e.target.value = "";
+  });
+
+  // עריכה בלחיצה ישירה על טקסט + לחיצה ארוכה / קליק ימני על כל אלמנט
+  let holdTimer = null, sx = 0, sy = 0;
+  const ring = document.getElementById("cmsHoldRing");
+  const clearHold = () => { clearTimeout(holdTimer); holdTimer = null; if (ring) ring.hidden = true; };
+  document.addEventListener("pointerdown", (e) => {
+    if (!state.liveEditMode || (e.pointerType === "mouse" && e.button !== 0)) return;
+    if (e.target.closest("input, textarea, select, #cmsStudioModal, #liveEditDrawer, #cmsCtxBackdrop, #floatingEditDock, #cmsQuickMenu")) return;
+    sx = e.clientX; sy = e.clientY;
+    const target = e.target;
+    if (ring) { ring.style.left = `${sx}px`; ring.style.top = `${sy}px`; ring.hidden = false; }
+    holdTimer = setTimeout(() => { clearHold(); navigator.vibrate?.(20); openCmsContextMenu(target, sx, sy); }, 450);
+  }, { passive: true });
+  document.addEventListener("pointermove", (e) => { if (holdTimer && Math.hypot(e.clientX - sx, e.clientY - sy) > 10) clearHold(); }, { passive: true });
+  document.addEventListener("pointerup", clearHold, { passive: true });
+  document.addEventListener("pointercancel", clearHold, { passive: true });
+  document.addEventListener("contextmenu", (e) => {
+    if (!state.liveEditMode) return;
+    if (e.target.closest("input, textarea, select, #cmsStudioModal, #liveEditDrawer, #cmsCtxBackdrop, #floatingEditDock, #cmsQuickMenu")) return;
+    e.preventDefault(); clearHold(); openCmsContextMenu(e.target, e.clientX, e.clientY);
+  });
+  document.addEventListener("click", (e) => {
+    if (!state.liveEditMode || !state.clickTextEditEnabled) return;
+    if (e.target.closest("#cmsStudioModal, #liveEditDrawer, #cmsCtxBackdrop, #floatingEditDock, #cmsQuickMenu, #btnHeaderCmsMenu, .live-edit-pencil")) return;
+    const txt = e.target.closest("[data-cms-text]");
+    if (txt) { e.preventDefault(); e.stopPropagation(); openDirectTextEditor(txt); }
+  }, true);
 }
 
 // הפעלה ראשית — חוזרת בדיוק למסך, ללשונית, לכרטיס ולגלילה שבהם עצרת!
@@ -8710,6 +9940,7 @@ function initCopyrightAndLegal() {
   bindEvents();
   populateSettingsInputs();
   initCopyrightAndLegal();
+  initFullCmsEngine();
 
   // שחזור סינון הפיד, לשונית הרשימות, חיפוש, מיון ולשונית האדמין
   document.querySelectorAll("[data-deck-type]").forEach(p => {
