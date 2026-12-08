@@ -3041,7 +3041,7 @@ function mountYoutubeIframe(container, videoKey, item = null) {
     const bgUrl = activeItem ? posterUrl(activeItem.backdrop_path || activeItem.poster_path, "w780") : "";
     container.innerHTML = `<div class="trailer-fallback" style="background-image:linear-gradient(to top,#090d16,rgba(9,13,22,0.5)),url('${bgUrl}')">${renderInlineLoader("🛡️ טוען זרם טריילר נקי ללא פרסומות...")}</div>`;
     fetchAdFreeYoutubeStream(videoKey).then(stream => {
-      if (!document.body.contains(container) || modalVideoState.itemKey !== activeItem?.key || modalVideoState.activeMode !== "youtube") return;
+      if (!document.body.contains(container) || modalVideoState.itemKey !== activeItem?.key || modalVideoState.activeMode !== "youtube" || modalVideoState.ytQueue[modalVideoState.ytIdx]?.key !== videoKey) return;
       if (stream?.streamUrl) {
         container.innerHTML = `<video id="adFreeYtVideo" controls autoplay playsinline poster="${escapeHtml(stream.poster)}"><source src="${escapeHtml(stream.streamUrl)}" type="video/mp4" /></video>`;
         const vEl = container.querySelector("#adFreeYtVideo");
@@ -6365,8 +6365,9 @@ async function renderSmartRecommendations() {
   }
 
   if (!state.settings.tmdbKey.trim()) {
-    sectionsEl.innerHTML = renderMediaCardGridBlock("מומלצי פתיחה (הזן מפתח TMDB להמלצות מותאמות אינסופיות)", STARTER_CATALOG);
-    bindStaticGridClicks(sectionsEl, STARTER_CATALOG);
+    const starterList = getActiveStarterCatalog();
+    sectionsEl.innerHTML = renderMediaCardGridBlock("מומלצי פתיחה (הזן מפתח TMDB להמלצות מותאמות אינסופיות)", starterList);
+    bindStaticGridClicks(sectionsEl, starterList);
     return;
   }
 
@@ -6500,7 +6501,7 @@ async function openPersonFilmography(actorId, actorName) {
   const grid = document.getElementById("searchResultsGrid");
 
   if (!state.settings.tmdbKey.trim()) {
-    const hits = STARTER_CATALOG.filter(x =>
+    const hits = getActiveStarterCatalog().filter(x =>
       (x.cast || []).some(c => c.name.toLowerCase() === (actorName || "").toLowerCase())
     );
     statusEl.textContent = `🎭 סרטים וסדרות של ${actorName} (מצב הדגמה — ${hits.length} תוצאות)`;
@@ -6580,7 +6581,7 @@ async function openGenreDiscovery(genreId, genreName, preferredType = "all") {
   const grid = document.getElementById("searchResultsGrid");
 
   if (!state.settings.tmdbKey.trim()) {
-    const hits = STARTER_CATALOG.filter(x =>
+    const hits = getActiveStarterCatalog().filter(x =>
       (x.genres || []).some(g => g.id === Number(genreId) || g.name === genreName)
     );
     statusEl.textContent = `🎭 תוצאות נוספות בז'אנר ${genreName} (מצב הדגמה — ${hits.length})`;
@@ -6656,7 +6657,7 @@ async function openUniverseCollection(item) {
 
   if (!state.settings.tmdbKey.trim()) {
     const root = getBestEnglishTitle(item).split(/[:\-–(]/)[0].trim().toLowerCase();
-    const hits = STARTER_CATALOG.filter(x => (x.title + " " + x.original_title).toLowerCase().includes(root));
+    const hits = getActiveStarterCatalog().filter(x => (x.title + " " + x.original_title).toLowerCase().includes(root));
     statusEl.textContent = `🌌 עולם התוכן של ${displayName} (מצב הדגמה — ${hits.length} תוצאות)`;
     if (hits.length) renderSearchResultCards(grid, hits);
     else grid.innerHTML = `<div class="empty-state">הוסף מפתח TMDB במסך "חשבון" כדי לראות את כל הסרטים והסדרות בעולם זה.</div>`;
@@ -6895,7 +6896,7 @@ async function runKeylessGlobalSearch({ query, type, year, personName, genre, mi
     );
   }
 
-  const localPool = [...Object.values(state.library), ...STARTER_CATALOG].filter(x =>
+  const localPool = [...Object.values(state.library), ...getActiveStarterCatalog()].filter(x =>
     (!rawSearch || fuzzyMatchesQuery(`${x.title} ${x.original_title} ${x.en_title}`, rawSearch)) &&
     (type === "all" || x.media_type === type)
   );
@@ -8078,14 +8079,26 @@ function initAppBackNavigation() {
    // 1) אם יש חלון CMS או בועה פתוחה — סוגר אותם לפי שכבה
     if (!document.getElementById("cmsCtxBackdrop")?.hidden) {
       closeCmsContextMenu();
+      if (history.state?.mdcRoot) {
+        hasUserActivatedGuard = false;
+        try { history.pushState({ mdcGuard: true, seq: ++backNavSeq }, "", location.href); } catch {}
+      }
       return;
     }
     if (!document.getElementById("liveEditDrawer")?.hidden) {
       closeLiveEditDrawer(true);
+      if (history.state?.mdcRoot) {
+        hasUserActivatedGuard = false;
+        try { history.pushState({ mdcGuard: true, seq: ++backNavSeq }, "", location.href); } catch {}
+      }
       return;
     }
     if (!document.getElementById("cmsStudioModal")?.classList.contains("hidden")) {
-      document.getElementById("btnDiscardCmsStudio")?.click();
+      closeCmsStudioModal({ fromBack: true });
+      if (history.state?.mdcRoot) {
+        hasUserActivatedGuard = false;
+        try { history.pushState({ mdcGuard: true, seq: ++backNavSeq }, "", location.href); } catch {}
+      }
       return;
     }
     const legalEl = document.getElementById("legalModalOverlay");
@@ -8801,31 +8814,6 @@ function getLegalCopy() {
   });
 }
 
-function _unusedLegalOld() {
-  if (false) {
-    return {
-      footerText: `© ${year} Meir Hadad — All rights reserved. Copying or use without permission is prohibited.`,
-      footerLink: "Copyright & Terms ⚖️",
-      modalTitle: "⚖️ Copyright & Terms — Meir Director's Cut",
-      ownerLine: `© ${year} All rights reserved to Meir Hadad.`,
-      body1: "Meir Director's Cut, including its design, code, structure, tools, and content, is owned by the site owner and protected by copyright. Copying, duplicating, republishing, distributing, or using any part of this site or its content without prior written permission is strictly prohibited.",
-      disclaimer: "Disclaimer: All use of this application and its tools is at the user's sole responsibility. Data and ratings are provided for personal tracking only, and the site owner bears no liability for any damage, outage, or data loss.",
-      adminBtn: "🔐 Site Owner? Sign in",
-      acceptBtn: "✅ Understood & Agree"
-    };
-  }
-  return {
-    footerText: `© ${year} מאיר חדד — כל הזכויות שמורות. העתקה או שימוש ללא רשות אסורים.`,
-    footerLink: "תנאי שימוש וזכויות ⚖️",
-    modalTitle: "⚖️ זכויות יוצרים ותנאי שימוש — Meir Director's Cut",
-    ownerLine: `© ${year} כל הזכויות שמורות למאיר חדד (Meir Hadad).`,
-    body1: "האתר Meir Director's Cut, לרבות המבנה, העיצוב, הקוד, הכלים והתכנים שבו, שייכים לבעל האתר ומוגנים בזכויות יוצרים. אין להעתיק, לשכפל, לפרסם מחדש, להפיץ או לעשות שימוש מסחרי או ציבורי בכל חלק מהאתר ותוכנו ללא רשות מפורשת מראש.",
-    disclaimer: "הבהרת אחריות: כל שימוש במערכת ובכלים המוצעים בה הוא לשימוש אישי ועל אחריות המשתמש בלבד. בעל האתר אינו נושא בכל אחריות לכל נזק, תקלה, אובדן מידע או תוצאה אחרת שתנבע מהשימוש בו.",
-    adminBtn: "🔐 בעל האתר? התחבר",
-    acceptBtn: "✅ הבנתי ומאשר/ת כניסה"
-  };
-}
-
 function openLegalModal(allowClose = true) {
   const overlay = document.getElementById("legalModalOverlay");
   const closeBtn = document.getElementById("btnCloseLegalModal");
@@ -9069,6 +9057,7 @@ function registerInlineCmsTargets() {
     const txt = el.textContent.trim();
     if (txt.length < 2) return;
     el.dataset.cmsText = el.id ? `id:${el.id}` : `auto:${el.tagName}:${idx++}`;
+    el.dataset.cmsDefaultText = txt;
   });
 
   document.querySelectorAll("main input[placeholder], main textarea[placeholder]").forEach(inp => {
@@ -9125,13 +9114,17 @@ function applyCmsToDom() {
 
   let visibleTabs = 0;
   document.querySelectorAll(".bottom-nav .nav-item").forEach(btn => {
-    const cfg = cms.navTabs?.[btn.getAttribute("data-view")];
+    const viewKey = btn.getAttribute("data-view");
+    const cfg = cms.navTabs?.[viewKey];
     if (!cfg) return;
     btn.hidden = cfg.visible === false;
     if (cfg.visible !== false) visibleTabs++;
     const ic = btn.querySelector(".nav-icon"), tx = btn.querySelector(".nav-text");
     if (ic && cfg.icon) ic.textContent = cfg.icon;
-    if (tx && cfg.label) tx.textContent = cfg.label;
+    const defLbl = DEFAULT_CMS_CONFIG.navTabs[viewKey]?.label;
+    if (tx && cfg.label && (cfg.label !== defLbl || state.settings.lang === "he")) {
+      tx.textContent = cfg.label;
+    }
   });
   const navBar = document.querySelector(".bottom-nav");
   if (navBar && visibleTabs > 0) navBar.style.gridTemplateColumns = `repeat(${visibleTabs}, 1fr)`;
@@ -9180,7 +9173,14 @@ function applyCmsToDom() {
   const ov = cms.textOverrides || {};
   document.querySelectorAll("[data-cms-text]").forEach(el => {
     const val = ov[el.dataset.cmsText];
-    if (val !== undefined && val !== "") el.textContent = val;
+    if (val !== undefined && val !== "") {
+      el.textContent = val;
+    } else if (el.hasAttribute("data-i18n")) {
+      const k = el.getAttribute("data-i18n");
+      if (I18N[state.settings.lang]?.[k]) el.textContent = I18N[state.settings.lang][k];
+    } else if (el.dataset.cmsDefaultText) {
+      el.textContent = el.dataset.cmsDefaultText;
+    }
   });
   document.querySelectorAll("[data-cms-ph-key]").forEach(inp => {
     const val = ov[inp.dataset.cmsPhKey];
@@ -9431,13 +9431,27 @@ function openCmsContextMenu(target, x, y) {
   }
 }
 
+function closeCmsStudioModal(opts = {}) {
+  const modal = document.getElementById("cmsStudioModal");
+  const wasOpen = modal && !modal.classList.contains("hidden");
+  if (!wasOpen) return;
+  if (!opts.skipConfirm && state.cmsStudioDirty && !confirm("לצאת ללא שמירה?")) return;
+  state.cmsStudioDirty = false;
+  applyCmsTheme(state.cms);
+  modal.classList.add("hidden");
+  if (!opts.fromBack && !opts.skipHistoryBack) popModalHistoryIfTop("cmsStudio");
+}
+
 function openCmsStudio(tab = "identity") {
   if (!canEditCms()) return;
   closeCmsQuickMenu();
   state.cmsDraft = JSON.parse(JSON.stringify(state.cms));
   state.cmsStudioTab = tab;
   state.cmsStudioDirty = false;
-  document.getElementById("cmsStudioModal").classList.remove("hidden");
+  const modal = document.getElementById("cmsStudioModal");
+  const wasHidden = modal.classList.contains("hidden");
+  modal.classList.remove("hidden");
+  if (wasHidden) pushNavHistoryEntry("modal", "cmsStudio");
   renderCmsStudioTab(tab);
 }
 
@@ -9785,6 +9799,10 @@ function renderCmsStudioTab(tab) {
         const parsed = JSON.parse(document.getElementById("cmsFbDocArea").value);
         if (!confirm(`לשמור ישירות למסמך ${col}/${docId} ב-Firebase?`)) return;
         await setDoc(doc(state.db, col, docId), parsed);
+        if (col === "siteConfig" && docId === "main") {
+          state.cmsDraft = mergeCmsConfig(parsed);
+          state.cmsStudioDirty = false;
+        }
         showToast(`🔥 ${col}/${docId} נשמר ישירות ב-Firebase!`, "success");
       } catch (err) { showToast(`❌ ${err.message}`, "error"); }
     };
@@ -9869,17 +9887,12 @@ function initFullCmsEngine() {
   document.getElementById("cmsCtxBackdrop")?.addEventListener("click", (e) => { if (e.target.id === "cmsCtxBackdrop") closeCmsContextMenu(); });
 
   document.querySelectorAll("#cmsStudioTabsBar [data-cms-tab]").forEach(b => b.onclick = () => renderCmsStudioTab(b.dataset.cmsTab));
-  const closeStudio = () => {
-    if (state.cmsStudioDirty && !confirm("לצאת ללא שמירה?")) return;
-    applyCmsTheme(state.cms);
-    document.getElementById("cmsStudioModal").classList.add("hidden");
-  };
-  document.getElementById("btnCloseCmsStudio")?.addEventListener("click", closeStudio);
-  document.getElementById("btnDiscardCmsStudio")?.addEventListener("click", closeStudio);
+  document.getElementById("btnCloseCmsStudio")?.addEventListener("click", () => closeCmsStudioModal());
+  document.getElementById("btnDiscardCmsStudio")?.addEventListener("click", () => closeCmsStudioModal());
   document.getElementById("btnSaveCmsStudio")?.addEventListener("click", async () => {
     state.cmsStudioDirty = false;
     await saveCmsConfig(state.cmsDraft, "✅ כל שינויי הסטודיו נשמרו ופורסמו!");
-    document.getElementById("cmsStudioModal").classList.add("hidden");
+    closeCmsStudioModal({ skipConfirm: true });
     renderDeck(); renderLibrary();
   });
 
