@@ -27,7 +27,9 @@ const CORE_ALLOW_HOSTS = [
   'youtube.com', 'youtube-nocookie.com', 'ytimg.com', 'googlevideo.com',
   'vimeo.com', 'player.vimeo.com', 'justwatch.com',
   'adguardteam.github.io', 'raw.githubusercontent.com',
-  'www.wikidata.org', 'apple.com', 'archive.org', 'animethemes.moe', 'sepiasearch.org'
+  'www.wikidata.org', 'apple.com', 'archive.org', 'animethemes.moe', 'sepiasearch.org',
+  'pipedapi.kavin.rocks', 'api.piped.private.coffee', 'pipedapi.adminforge.de',
+  'inv.nadeko.net', 'invidious.nerdvpn.de', 'yewtu.be'
 ];
 
 // פילטרים מובנים בהשראת uBlock Origin (EasyList + EasyPrivacy + Peter Lowe + Popunders/Badware)
@@ -202,7 +204,12 @@ self.addEventListener('install', event => {
   self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then(cache =>
-      Promise.allSettled(urlsToCache.map(url => cache.add(url)))
+      Promise.allSettled(
+        urlsToCache.map(async url => {
+          const res = await fetch(new Request(url, { cache: 'no-cache' }));
+          if (res && res.ok) await cache.put(url, res.clone());
+        })
+      )
     )
   );
 });
@@ -228,8 +235,8 @@ self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
 
   // 🛡️ מנוע חסימת פרסומות וטרקרים בסגנון uBlock Origin (EasyList + EasyPrivacy + My Filters)
-  if (adBlockEnabled && url.origin !== self.location.origin && shouldUboBlock(url)) {
-    event.respondWith(new Response('', { status: 204, statusText: 'Blocked by uBO Ad-Shield' }));
+ if (adBlockEnabled && url.origin !== self.location.origin && shouldUboBlock(url)) {
+    event.respondWith(new Response(null, { status: 204, statusText: 'Blocked by uBO Ad-Shield' }));
     self.clients.matchAll({ type: 'window' }).then(list => {
       list.forEach(c => c.postMessage({ type: 'AD_BLOCKED', host: url.hostname }));
     });
