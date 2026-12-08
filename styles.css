@@ -1433,13 +1433,26 @@ body.live-edit-mode [data-live-editable].live-editing-active {
   outline: 2.5px solid var(--accent);
   box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.2);
 }
-body.live-edit-mode.cms-text-edit-mode [data-cms-text] {
-  outline: 1.5px dashed rgba(251, 191, 36, 0.72);
+body.live-edit-mode.cms-text-edit-mode [data-cms-text],
+body.live-edit-mode.cms-text-edit-mode [data-cms-ph-key],
+body.live-edit-mode.cms-text-edit-mode [data-cms-select-key] {
+  outline: 1.5px dashed rgba(251, 191, 36, 0.75);
   outline-offset: 2px;
-  border-radius: 6px;
+  border-radius: 8px;
   cursor: pointer !important;
 }
-body.live-edit-mode.cms-text-edit-mode [data-cms-text]:hover { background: rgba(245, 158, 11, 0.2); }
+body.live-edit-mode.cms-text-edit-mode [data-cms-text]:hover,
+body.live-edit-mode.cms-text-edit-mode [data-cms-ph-key]:hover,
+body.live-edit-mode.cms-text-edit-mode [data-cms-select-key]:hover {
+  background: rgba(245, 158, 11, 0.2);
+}
+.cms-text-slot { display: inline; }
+.cms-panel-hidden { display: none !important; }
+body.live-edit-mode .cms-panel-hidden {
+  display: flex !important;
+  opacity: 0.42;
+  outline: 2px dashed #f43f5e !important;
+}
 
 .live-edit-pencil {
   display: none;
@@ -1451,6 +1464,8 @@ body.live-edit-mode.cms-text-edit-mode [data-cms-text]:hover { background: rgba(
 }
 body.live-edit-mode .live-edit-pencil { display: inline-flex; }
 .live-edit-pencil:hover { transform: scale(1.12); }
+#btnHeaderHome > .live-edit-pencil { top: -8px; inset-inline-end: -10px; }
+[data-cms-panel-key] > .live-edit-pencil { top: -10px; inset-inline-end: -8px; }
 .tinder-card > .live-edit-pencil { top: 12px; inset-inline-end: 12px; width: 34px; height: 34px; font-size: 0.95rem; }
 
 .floating-edit-dock {
