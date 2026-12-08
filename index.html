@@ -67,6 +67,7 @@
       </div>
     </div>
     <div class="header-actions">
+      <button type="button" id="btnHeaderCmsMenu" class="icon-btn cms-admin-btn hidden" title="ניהול ועריכת האתר (CMS)" aria-label="ניהול ועריכת האתר">🛠️</button>
       <button id="btnQuickTonight" class="icon-btn" title="מה לראות הערב?">🎲</button>
       <button id="btnInstallPwa" class="icon-btn hidden" title="התקן אפליקציה">📲</button>
       <button id="btnQuickNotif" class="icon-btn notif-bell-btn" title="מרכז התראות ועדכונים">🔔<span id="notifBellBadge" class="notif-bell-badge hidden">0</span></button>
@@ -77,6 +78,31 @@
     </div>
   </header>
 
+  <!-- תפריט ניהול ועריכה צף (נפתח מ-🛠️ בכותרת — אפס הפרעה למסך ההחלקות) -->
+  <div id="cmsQuickMenu" class="cms-quick-menu glass hidden" role="menu" aria-label="תפריט עריכת האתר">
+    <div class="cms-quick-head">
+      <div style="display:flex;align-items:center;gap:7px;">
+        <span id="cmsSyncDot" class="cms-dot"></span>
+        <strong id="cmsAdminLabel" style="font-size:0.84rem;">👑 ניהול האתר</strong>
+      </div>
+      <span id="cmsSyncStatusLabel" style="font-size:0.73rem;color:#94a3b8;">מוכן</span>
+    </div>
+    <div class="cms-quick-actions">
+      <button type="button" id="btnToggleLiveEdit" class="cms-ctx-btn is-primary">🪄 מצב עריכה חי בדף</button>
+      <button type="button" id="btnOpenCmsStudio" class="cms-ctx-btn">🎛️ סטודיו עריכת הכל</button>
+      <div class="cms-ctx-sep"></div>
+      <button type="button" id="btnQuickCmsCatalog" class="cms-ctx-btn">🎬 קטלוג פתיחה וטריילרים</button>
+      <button type="button" id="btnQuickCmsLayout" class="cms-ctx-btn">🧭 תפריטים, כפתורים ו-AI</button>
+      <button type="button" id="btnQuickCmsDesign" class="cms-ctx-btn">🎨 צבעים, פריסה ו-CSS חי</button>
+      <button type="button" id="btnQuickCmsFirebase" class="cms-ctx-btn">🔥 Firebase וקוד חי</button>
+    </div>
+  </div>
+
+  <!-- פס הודעה עליון (מוצג רק אם מופעל בסטודיו) -->
+  <div id="siteAnnouncementBar" class="site-announcement-bar" hidden>
+    <span id="siteAnnouncementText"></span>
+  </div>
+
   <!-- באנר הגדרת TMDB -->
   <div id="apiNoticeBanner" class="api-banner hidden">
     <span data-i18n="apiBannerText">מוצג קטלוג הדגמה. הוסף מפתח TMDB חינמי במסך "חשבון" לקטלוג אינסופי חי!</span>
@@ -85,6 +111,7 @@
 
   <!-- תוכן ראשי -->
   <main class="main-container">
+    <div id="cmsCustomHtmlTop" hidden></div>
     <!-- דף 1: דף הבית - טינדר אינסופי -->
     <section id="view-discover" class="view active">
       <div class="discover-controls-top">
@@ -405,6 +432,19 @@
           <div id="apiTestOutput" class="small-status"></div>
         </div>
 
+       <!-- כרטיס עריכה וניהול מלא של האתר (ללא קוד) -->
+        <div id="accountCmsCard" class="glass panel-box full-span hidden" style="border-color:rgba(251,191,36,0.5);">
+          <div class="label-with-link">
+            <h3>🛠️ עריכה וניהול מלא של האתר (ללא קוד)</h3>
+            <span id="accountCmsStatusBadge" class="badge badge-ongoing">מוכן</span>
+          </div>
+          <p class="muted-text">שליטה מלאה בטקסטים, לוגו, קטלוג פתיחה, טריילרים, לשוניות ניווט, כפתורי החלקה, צ׳יפים של Gemini AI, צבעים, פריסה, חלון זכויות, CSS/HTML/JS חי ו-Firebase.</p>
+          <div class="btn-row">
+            <button type="button" id="btnAccountLiveEdit" class="btn btn-sm btn-primary">🪄 הפעל מצב עריכה חי בדף</button>
+            <button type="button" id="btnAccountCmsStudio" class="btn btn-sm btn-accent">🎛️ פתח סטודיו עריכת הכל</button>
+          </div>
+        </div>
+
         <!-- פאנל ניהול משתמשים והרשאות (מוצג למנהלים בלבד) -->
         <div id="adminUsersPanel" class="glass panel-box full-span hidden">
           <div class="label-with-link">
@@ -570,6 +610,79 @@
     </div>
     <div class="pwa-banner-progress"><div id="pwaBannerBar" class="pwa-banner-bar"></div></div>
   </div>
+
+  <!-- סטודיו עריכת האתר המלא (Full CMS) -->
+  <div id="cmsStudioModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="סטודיו עריכת האתר המלא">
+    <div class="modal-bubble glass" style="max-width:960px;">
+      <button type="button" id="btnCloseCmsStudio" class="modal-close-btn">✕</button>
+      <div class="cms-studio-header">
+        <div>
+          <h3 style="font-size:1.1rem;font-weight:900;">🎛️ סטודיו עריכת האתר המלא — Meir Director's Cut</h3>
+          <div id="cmsStudioStatus" style="font-size:0.78rem;color:#34d399;margin-top:2px;">☁️ הכל מעודכן</div>
+        </div>
+      </div>
+      <div id="cmsStudioTabsBar" class="cms-studio-tabs">
+        <button type="button" class="cat-tab active" data-cms-tab="identity">🏷️ זהות, לוגו והודעה</button>
+        <button type="button" class="cat-tab" data-cms-tab="catalog">🎬 קטלוג פתיחה וטריילרים</button>
+        <button type="button" class="cat-tab" data-cms-tab="layout">🧭 תפריטים, כפתורים ו-AI</button>
+        <button type="button" class="cat-tab" data-cms-tab="design">🎨 צבעים, פריסה ו-CSS חי</button>
+        <button type="button" class="cat-tab" data-cms-tab="firebase">🔥 Firebase וקוד חי</button>
+        <button type="button" class="cat-tab" data-cms-tab="json">🧬 JSON מלא</button>
+      </div>
+      <div id="cmsStudioBody" class="modal-content" style="padding:16px 18px;"></div>
+      <div class="cms-studio-footer">
+        <button type="button" id="btnDiscardCmsStudio" class="btn btn-sm btn-danger">↩️ צא ללא שמירה</button>
+        <div class="btn-row">
+          <button type="button" id="btnSaveCmsStudio" class="btn btn-sm btn-accent">💾 שמור ופרסם שינויים</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- מגירת עריכה חיה בזמן אמת -->
+  <div id="liveEditDrawer" class="live-edit-drawer glass" hidden role="dialog" aria-label="עריכה חיה בזמן אמת">
+    <div class="live-edit-drawer-head">
+      <strong id="liveEditTitle">✏️ עריכה חיה</strong>
+      <button type="button" id="btnLiveEditCancelX" class="btn btn-sm btn-glass">✕</button>
+    </div>
+    <div id="liveEditFields" class="live-edit-drawer-body"></div>
+    <div class="live-edit-drawer-foot">
+      <button type="button" id="btnLiveEditCancel" class="btn btn-sm btn-glass">↩️ בטל שינוי</button>
+      <button type="button" id="btnLiveEditSave" class="btn btn-sm btn-accent">💾 שמור ופרסם</button>
+    </div>
+  </div>
+
+  <!-- סרגל עריכה צף במצב עריכה חי -->
+  <div id="floatingEditDock" class="floating-edit-dock" hidden>
+    <div class="floating-edit-info">
+      <span class="badge badge-next-ep">🪄 מצב עריכה חי</span>
+      <span style="font-size:0.75rem;color:#cbd5e1;">לחיצה על טקסט או לחיצה ארוכה / קליק ימני על כל אלמנט</span>
+    </div>
+    <div class="btn-row" style="gap:6px;justify-content:center;">
+      <button type="button" id="dockClickTextBtn" class="btn btn-sm btn-glass active-cms-btn">🎯 עריכה בלחיצה</button>
+      <button type="button" id="dockStudioBtn" class="btn btn-sm btn-glass">🎛️ סטודיו</button>
+      <button type="button" id="dockDiscardBtn" class="btn btn-sm btn-danger">↩️ ללא שמירה</button>
+      <button type="button" id="dockSaveExitBtn" class="btn btn-sm btn-accent">✅ שמור וצא</button>
+    </div>
+  </div>
+
+  <!-- תפריט עריכת אובייקט בלחיצה ארוכה / קליק ימני -->
+  <div id="cmsHoldRing" class="cms-hold-ring" hidden aria-hidden="true"></div>
+  <div id="cmsCtxBackdrop" class="cms-ctx-backdrop" hidden>
+    <div id="cmsCtxMenu" class="cms-ctx-menu" role="menu" aria-label="תפריט עריכת אובייקט">
+      <div class="cms-ctx-head">
+        <div style="min-width:0;">
+          <div id="cmsCtxTitle" class="cms-ctx-title">עריכת אובייקט</div>
+          <div id="cmsCtxSub" class="cms-ctx-sub"></div>
+        </div>
+        <button type="button" id="btnCmsCtxClose" class="btn btn-sm btn-glass">✕</button>
+      </div>
+      <div id="cmsCtxActions" class="cms-ctx-actions"></div>
+    </div>
+  </div>
+
+  <input type="file" id="cmsLogoUploadInput" accept="image/*" hidden />
+  <input type="file" id="cmsItemPosterUploadInput" accept="image/*" hidden />
 
   <!-- התראות צפות (Toasts) -->
   <div id="toastContainer" class="toast-container"></div>
