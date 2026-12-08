@@ -183,6 +183,11 @@ html.adblock-active.ubo-strict [data-google-query-id] {
   overflow: hidden;
 }
 .icon-btn:hover, .avatar-btn:hover { background: rgba(255,255,255,0.14); transform: translateY(-1px); }
+.avatar-btn.active-nav {
+  border-color: var(--accent);
+  background: rgba(245, 158, 11, 0.22);
+  box-shadow: 0 0 14px rgba(245, 158, 11, 0.55);
+}
 .avatar-btn img { width: 100%; height: 100%; object-fit: cover; }
 
 .api-banner {
@@ -709,7 +714,7 @@ a.provider-chip:hover {
 /* Bottom Nav */
 .bottom-nav {
   position: fixed; bottom: 0; inset-inline: 0; z-index: 70;
-  display: grid; grid-template-columns: repeat(6, 1fr);
+  display: grid; grid-template-columns: repeat(5, 1fr);
   padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
   border-inline: none; border-bottom: none;
 }
