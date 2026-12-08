@@ -1221,10 +1221,12 @@ html[dir="ltr"] .pwa-banner-bar { transform-origin: left center; }
 }
 
 @media (max-width: 640px) {
-  .top-header { padding: 8px 12px; }
+  .top-header { padding: 8px 10px; gap: 6px; }
+  .header-left { min-width: 0; gap: 7px; }
   .header-logo { width: 34px; height: 34px; }
   .header-title { font-size: 0.95rem; }
-  .icon-btn, .avatar-btn { width: 34px; height: 34px; }
+  .header-actions { gap: 5px; flex-shrink: 0; }
+  .icon-btn, .avatar-btn { width: 32px; height: 32px; flex-shrink: 0; }
   .api-banner { padding: 6px 10px; font-size: 0.78rem; }
 
   body.is-discover-view .main-container { padding: 6px 10px calc(68px + env(safe-area-inset-bottom)); }
