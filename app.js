@@ -60,8 +60,7 @@ const DEFAULT_CMS_CONFIG = {
     library: { icon: "🎬", label: "הרשימות", visible: true },
     recs: { icon: "✨", label: "המלצות", visible: true },
     search: { icon: "🔍", label: "חיפוש", visible: true },
-    stats: { icon: "📊", label: "סטטיסטיקות", visible: true },
-    account: { icon: "⚙️", label: "חשבון", visible: true }
+    stats: { icon: "📊", label: "סטטיסטיקות", visible: true }
   },
   swipeActions: {
     nope: { icon: "✕", label: "NOPE" },
@@ -8213,6 +8212,7 @@ function switchView(viewName, opts = {}) {
   document.querySelectorAll(".nav-item").forEach(btn => {
     btn.classList.toggle("active", btn.getAttribute("data-view") === viewName);
   });
+  document.getElementById("btnHeaderAccount")?.classList.toggle("active-nav", viewName === "account");
 
   if (viewName !== "discover" && !opts.preserveScroll) window.scrollTo({ top: 0 });
   if (viewName === "library") {
@@ -8258,7 +8258,14 @@ function bindEvents() {
   document.querySelectorAll(".nav-item").forEach(btn => {
     btn.addEventListener("click", () => switchView(btn.getAttribute("data-view")));
   });
-  document.getElementById("btnHeaderAccount").addEventListener("click", () => switchView("account"));
+  document.getElementById("btnHeaderAccount").addEventListener("click", () => {
+    closeCmsQuickMenu();
+    closeDetailModal({ skipHistoryBack: true });
+    closeTonightModal({ skipHistoryBack: true });
+    closeNotifModal({ skipHistoryBack: true });
+    closeShareModal({ skipHistoryBack: true });
+    switchView("account");
+  });
   document.getElementById("btnGoToApiSettings").addEventListener("click", () => switchView("account"));
 
   // פילטר סוג בחפיסת טינדר (לא מאפס את היסטוריית הפריטים שכבר ראית!)
@@ -9625,7 +9632,7 @@ function renderCmsStudioTab(tab) {
     const v = d.visibility || {}, ly = d.layout || {};
     body.innerHTML = `
       <div class="cms-sub-card">
-        <h4>🧭 תפריט ניווט תחתון (6 לשוניות)</h4>
+        <h4>🧭 תפריט ניווט תחתון (5 לשוניות)</h4>
         ${Object.keys(d.navTabs).map(k => `
           <div class="btn-row">
             <label class="toggle-row" style="padding:5px 9px;"><input type="checkbox" data-nt-vis="${k}" ${d.navTabs[k].visible !== false ? "checked" : ""} /><span>הצג</span></label>
