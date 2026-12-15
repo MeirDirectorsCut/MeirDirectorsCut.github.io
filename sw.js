@@ -1,5 +1,5 @@
-// גרסה 5.7 — Meir Director's Cut (Full CMS, Ad-Free Trailer Stream & Fixed uBO Ad-Shield)
-const CACHE_NAME = 'MeirDirectorsCut-v5.7';
+// גרסה 5.8 — Meir Director's Cut (Full CMS, Ad-Free Trailer Stream & Fixed uBO Ad-Shield)
+const CACHE_NAME = 'MeirDirectorsCut-v5.8';
 const ADLIST_CACHE_NAME = 'MeirDirectorsCut-AdLists-v1';
 let adBlockEnabled = true;
 let uboStrictMode = true;
@@ -179,15 +179,8 @@ function shouldUboBlock(url) {
   return false;
 }
 
-const urlsToCache = [
-  '/',
-  '/index.html',
-  '/styles.css',
-  '/app.js',
-  '/site-studio.js',
-  '/manifest.json',
-  '/icon.png'
-];
+const scopedUrl = path => new URL(path, self.registration.scope).href;
+const urlsToCache = ['', 'index.html', 'styles.css', 'app.js', 'site-studio.js', 'visual-studio.js', 'manifest.json', 'icon.png', 'icon.svg'].map(scopedUrl);
 
 self.addEventListener('message', event => {
   if (!event.data) return;
@@ -220,7 +213,7 @@ self.addEventListener('activate', event => {
     caches.keys().then(cacheNames =>
       Promise.all(
         cacheNames.map(cacheName => {
-          if (cacheName !== CACHE_NAME) {
+          if (cacheName.startsWith('MeirDirectorsCut-v') && cacheName !== CACHE_NAME) {
             return caches.delete(cacheName);
           }
         })
@@ -268,7 +261,7 @@ self.addEventListener('fetch', event => {
           }
           return response;
         })
-        .catch(() => caches.match(event.request).then(cached => cached || (event.request.mode === 'navigate' ? (caches.match('/index.html') || caches.match('/')) : undefined)))
+        .catch(async () => (await caches.match(event.request)) || (event.request.mode === 'navigate' ? (await caches.match(scopedUrl('index.html'))) || (await caches.match(scopedUrl(''))) || Response.error() : Response.error()))
     );
     return;
   }

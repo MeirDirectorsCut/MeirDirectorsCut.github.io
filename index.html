@@ -12,13 +12,13 @@
   <link rel="preconnect" href="https://api.themoviedb.org" crossorigin />
   <link rel="preconnect" href="https://image.tmdb.org" crossorigin />
   <link rel="preconnect" href="https://www.gstatic.com" crossorigin />
-  <link id="appManifestLink" rel="manifest" href="/manifest.json" />
+  <link id="appManifestLink" rel="manifest" href="./manifest.json" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <link id="appFavicon" rel="icon" type="image/png" href="/icon.png" />
-  <link id="appAppleIcon" rel="apple-touch-icon" href="/icon.png" />
-  <link rel="preload" href="/icon.png" as="image" />
+  <link id="appFavicon" rel="icon" type="image/png" href="./icon.png" />
+  <link id="appAppleIcon" rel="apple-touch-icon" href="./icon.png" />
+  <link rel="preload" href="./icon.png" as="image" />
   <link rel="stylesheet" href="./styles.css" />
   <script>
     window.__deferredPwaPrompt = null;
@@ -30,25 +30,36 @@
   </script>
 </head>
 <body>
+  <aside id="visualStudioBar" class="director-visual-bar" dir="rtl" lang="he" aria-label="כלי עריכה חזותית" hidden>
+    <div class="director-visual-meta"><strong>עריכת האתר המשותף</strong><span>טיוטה בלבד · לחץ על מסגרת כתומה</span></div>
+    <div class="director-visual-actions">
+      <label>מסך <select id="visualView" aria-label="מסך לעריכה"></select></label>
+      <label>תצוגה <select id="visualLang" aria-label="שפת התצוגה"><option value="he">עברית</option><option value="en">English</option></select></label>
+      <button type="button" id="visualTheme" class="btn btn-sm btn-glass">עיצוב כללי</button>
+      <button type="button" id="visualAnnouncement" class="btn btn-sm btn-glass">פס הודעה</button>
+      <button type="button" id="visualReturn" class="btn btn-sm btn-accent">חזרה ל־Studio</button>
+    </div>
+  </aside>
+
   <!-- מסך כניסה ראשוני / חיבור לענן -->
-  <div id="authGate" class="auth-gate hidden">
-    <div class="auth-card glass">
+  <div id="authGate" class="auth-gate hidden" data-v-key="auth-gate" data-v-title="מסך התחברות Google">
+    <div class="auth-card glass" data-v-key="surface-authgate-auth-card" data-v-title="כרטיס התחברות">
       <img src="./icon.png" onerror="this.onerror=null;this.src='./icon.svg'" alt="Meir Director's Cut" class="auth-logo" />
       <h1 class="brand-title" dir="ltr">
         <span class="brand-cut-pill-lg">MEIR DIRECTOR’S CUT</span>
       </h1>
-      <p class="auth-subtitle" data-i18n="authSubtitle">מעקב סרטים וסדרות אינסופי, המלצות חכמות וסנכרון מאובטח בענן של גוגל</p>
+      <p class="auth-subtitle" data-i18n="authSubtitle" data-v-key="copy-auth-subtitle" data-v-copy>מעקב סרטים וסדרות אינסופי, המלצות חכמות וסנכרון מאובטח בענן של גוגל</p>
       <div id="authStatusMsg" class="auth-status-msg hidden"></div>
       <button id="btnGoogleLoginGate" class="btn btn-primary btn-lg full-width">
-        <span>🔐</span> <span data-i18n="loginWithGoogle">התחבר עם Google (שמירה בענן)</span>
+        <span>🔐</span> <span data-i18n="loginWithGoogle" data-v-key="copy-login-with-google" data-v-copy>התחבר עם Google (שמירה בענן)</span>
       </button>
       <button id="btnGateSignOut" class="btn btn-danger full-width hidden">
         🚪 <span>התנתק / החלף חשבון Google</span>
       </button>
       <button id="btnContinueLocal" class="btn btn-ghost full-width">
-        <span data-i18n="continueLocal">המשך במצב מקומי (ללא ענן כרגע)</span>
+        <span data-i18n="continueLocal" data-v-key="copy-continue-local" data-v-copy>המשך במצב מקומי (ללא ענן כרגע)</span>
       </button>
-      <p class="auth-hint" data-i18n="authHint">ניתן להתחבר או להחליף חשבון בכל עת ממסך "חשבון".</p>
+      <p class="auth-hint" data-i18n="authHint" data-v-key="copy-auth-hint" data-v-copy>ניתן להתחבר או להחליף חשבון בכל עת ממסך "חשבון".</p>
     </div>
   </div>
 
@@ -56,21 +67,21 @@
   <div id="globalTopLoader" class="global-top-loader hidden" aria-hidden="true"></div>
 
   <!-- כותרת עליונה -->
-  <header class="top-header glass">
+  <header class="top-header glass" data-v-key="surface-top-header" data-v-title="כותרת עליונה">
     <div id="btnHeaderHome" class="header-left" role="button" tabindex="0" title="חזור לפיד הראשי">
-      <img src="./icon.png" onerror="this.onerror=null;this.src='./icon.svg'" alt="Logo" class="header-logo" />
+      <img src="./icon.png" onerror="this.onerror=null;this.src='./icon.svg'" alt="Logo" class="header-logo"  data-v-key="logo" data-v-title="לוגו האתר"/>
       <div class="brand-stack">
         <div class="header-title" dir="ltr">
-          <span class="brand-cut-pill">MEIR DIRECTOR’S CUT</span>
+          <span class="brand-cut-pill" data-v-key="brand" data-v-title="שם ומיתוג האתר">MEIR DIRECTOR’S CUT</span>
         </div>
         <div id="syncBadge" class="sync-badge local">🟠 מצב מקומי</div>
       </div>
     </div>
     <div class="header-actions">
       <button type="button" id="btnHeaderCmsMenu" class="icon-btn cms-admin-btn hidden" title="ניהול ועריכת האתר (CMS)" aria-label="ניהול ועריכת האתר">🛠️</button>
-      <button id="btnQuickTonight" class="icon-btn" title="מה לראות הערב?">🎲</button>
+      <button id="btnQuickTonight" class="icon-btn" title="מה לראות הערב?" data-v-key="quick-tonight" data-v-title="מה לראות הערב" data-v-hide>🎲</button>
       <button id="btnInstallPwa" class="icon-btn hidden" title="התקן אפליקציה">📲</button>
-      <button id="btnQuickNotif" class="icon-btn notif-bell-btn" title="מרכז התראות ועדכונים">🔔<span id="notifBellBadge" class="notif-bell-badge hidden">0</span></button>
+      <button id="btnQuickNotif" class="icon-btn notif-bell-btn" title="מרכז התראות ועדכונים" data-v-key="quick-notif" data-v-title="מרכז התראות" data-v-hide>🔔<span id="notifBellBadge" class="notif-bell-badge hidden">0</span></button>
       <button id="btnHeaderAccount" class="avatar-btn" title="חשבון והגדרות">
         <span id="headerAvatarFallback">👤</span>
         <img id="headerAvatarImg" class="hidden" alt="Profile" />
@@ -79,71 +90,71 @@
   </header>
 
   <!-- פס הודעה עליון (מוצג רק אם מופעל בסטודיו) -->
-  <div id="siteAnnouncementBar" class="site-announcement-bar" hidden>
+  <div id="siteAnnouncementBar" class="site-announcement-bar" hidden data-v-key="announcement" data-v-title="פס הודעה">
     <span id="siteAnnouncementText"></span>
   </div>
 
   <!-- באנר הגדרת TMDB -->
-  <div id="apiNoticeBanner" class="api-banner hidden">
-    <span data-i18n="apiBannerText">מוצג קטלוג הדגמה. הוסף מפתח TMDB חינמי במסך "חשבון" לקטלוג אינסופי חי!</span>
-    <button id="btnGoToApiSettings" class="btn btn-sm btn-accent" data-i18n="openSettings">הגדר עכשיו</button>
+  <div id="apiNoticeBanner" class="api-banner hidden" data-v-key="api-notice" data-v-title="באנר הגדרות TMDB" data-v-hide>
+    <span data-i18n="apiBannerText" data-v-key="copy-api-banner-text" data-v-copy>מוצג קטלוג הדגמה. הוסף מפתח TMDB חינמי במסך "חשבון" לקטלוג אינסופי חי!</span>
+    <button id="btnGoToApiSettings" class="btn btn-sm btn-accent" data-i18n="openSettings" data-v-key="copy-open-settings" data-v-copy>הגדר עכשיו</button>
   </div>
 
   <!-- תוכן ראשי -->
   <main class="main-container">
     <!-- דף 1: דף הבית - טינדר אינסופי -->
-    <section id="view-discover" class="view active">
-      <div class="discover-controls-top">
+    <section id="view-discover" class="view active" data-v-key="view-discover" data-v-title="מבנה מדור">
+      <div class="discover-controls-top" data-v-key="surface-view-discover-discover-controls-top" data-v-title="מסנני גילוי">
         <div class="discover-filter-pills">
-          <button class="pill active" data-deck-type="all" data-i18n="filterAll">הכל</button>
-          <button class="pill" data-deck-type="movie" data-i18n="filterMovies">סרטים</button>
-          <button class="pill" data-deck-type="tv" data-i18n="filterSeries">סדרות</button>
+          <button class="pill active" data-deck-type="all" data-i18n="filterAll" data-v-key="copy-filter-all" data-v-copy>הכל</button>
+          <button class="pill" data-deck-type="movie" data-i18n="filterMovies" data-v-key="copy-filter-movies" data-v-copy>סרטים</button>
+          <button class="pill" data-deck-type="tv" data-i18n="filterSeries" data-v-key="copy-filter-series" data-v-copy>סדרות</button>
         </div>
-        <button id="btnUndoSwipe" class="btn btn-sm btn-glass" disabled title="בטל החלקה אחרונה">↩️ <span data-i18n="undo">חזור</span></button>
+        <button id="btnUndoSwipe" class="btn btn-sm btn-glass" disabled title="בטל החלקה אחרונה">↩️ <span data-i18n="undo" data-v-key="copy-undo" data-v-copy>חזור</span></button>
       </div>
 
-      <div id="swipeStage" class="swipe-stage">
+      <div id="swipeStage" class="swipe-stage" data-v-key="discover-stage" data-v-title="אזור כרטיסים">
         <div id="deckLoader" class="deck-loader">
           <div class="spinner"></div>
-          <p data-i18n="loadingRecommendations">טוען המלצות מותאמות אישית...</p>
+          <p data-i18n="loadingRecommendations" data-v-key="copy-loading-recommendations" data-v-copy>טוען המלצות מותאמות אישית...</p>
         </div>
         <div id="cardStack" class="card-stack"></div>
       </div>
 
       <!-- כפתורי פעולה זוהרים מתחת לכרטיס -->
-      <div class="swipe-actions">
+      <div class="swipe-actions" data-v-key="surface-view-discover-swipe-actions" data-v-title="כפתורי החלקה" data-v-hide>
         <button class="action-fab fab-nope" data-swipe-action="nope" title="NOPE (שמאלה)">
-          <span class="fab-icon">✕</span>
-          <span class="fab-label">NOPE</span>
+          <span class="fab-icon" data-v-key="copy-view-discover-fab-icon" data-v-copy>✕</span>
+          <span class="fab-label" data-v-key="copy-view-discover-fab-label" data-v-copy>NOPE</span>
         </button>
         <button class="action-fab fab-hide" data-swipe-action="hide" title="HIDE (למטה)">
-          <span class="fab-icon">🚫</span>
-          <span class="fab-label">HIDE</span>
+          <span class="fab-icon" data-v-key="copy-view-discover-fab-icon-2" data-v-copy>🚫</span>
+          <span class="fab-label" data-v-key="copy-view-discover-fab-label-2" data-v-copy>HIDE</span>
         </button>
         <button class="action-fab fab-watched" data-swipe-action="watched" title="WATCHED (למעלה)">
-          <span class="fab-icon">👁️</span>
-          <span class="fab-label">WATCHED</span>
+          <span class="fab-icon" data-v-key="copy-view-discover-fab-icon-3" data-v-copy>👁️</span>
+          <span class="fab-label" data-v-key="copy-view-discover-fab-label-3" data-v-copy>WATCHED</span>
         </button>
         <button class="action-fab fab-like" data-swipe-action="like" title="LIKE (ימינה)">
-          <span class="fab-icon">♥</span>
-          <span class="fab-label">LIKE</span>
+          <span class="fab-icon" data-v-key="copy-view-discover-fab-icon-4" data-v-copy>♥</span>
+          <span class="fab-label" data-v-key="copy-view-discover-fab-label-4" data-v-copy>LIKE</span>
         </button>
       </div>
-      <div class="swipe-hints" data-i18n="swipeHints">ימינה: LIKE • שמאלה: NOPE • למעלה: WATCHED • למטה: HIDE • לחיצה: פרטים מלאים וטריילר</div>
+      <div class="swipe-hints" data-i18n="swipeHints" data-v-key="copy-swipe-hints" data-v-copy>ימינה: LIKE • שמאלה: NOPE • למעלה: WATCHED • למטה: HIDE • לחיצה: פרטים מלאים וטריילר</div>
     </section>
 
     <!-- דף 2: הבחירות שלי לפי קטגוריות (עם עריכה מלאה + בורר "מה לראות הערב") -->
-    <section id="view-library" class="view">
+    <section id="view-library" class="view" data-v-key="view-library" data-v-title="מבנה מדור">
       <div class="section-header">
         <div class="header-title-row">
-          <h2 data-i18n="navLibrary">הרשימות שלי</h2>
-          <button id="btnOpenTonightPicker" class="btn btn-sm btn-accent">🎲 <span data-i18n="tonightBtn">מה לראות הערב?</span></button>
+          <h2 data-i18n="navLibrary" data-v-key="copy-nav-library" data-v-copy>הרשימות שלי</h2>
+          <button id="btnOpenTonightPicker" class="btn btn-sm btn-accent">🎲 <span data-i18n="tonightBtn" data-v-key="copy-tonight-btn" data-v-copy>מה לראות הערב?</span></button>
         </div>
         <div class="library-tools">
-          <input aria-labelledby="librarySearchLabel" id="librarySearchInput" type="search" class="input-glass" placeholder="חפש ברשימות, הערות או קישורים..." data-i18n-placeholder="searchLibraryPlaceholder" />
-          <span id="librarySearchLabel" hidden data-i18n="searchLibraryPlaceholder">חפש ברשימות, הערות או קישורים...</span>
-          <span id="librarySortLabel" hidden data-i18n="librarySort">מיון</span>
-          <select id="librarySortSelect" class="input-glass" aria-labelledby="librarySortLabel">
+          <input aria-labelledby="librarySearchLabel" id="librarySearchInput" data-v-key="library-search-field" data-v-title="חיפוש ברשימות" data-v-placeholder type="search" class="input-glass" placeholder="חפש ברשימות, הערות או קישורים..." data-i18n-placeholder="searchLibraryPlaceholder" />
+          <span id="librarySearchLabel" hidden data-i18n="searchLibraryPlaceholder" data-v-key="copy-search-library-placeholder" data-v-copy>חפש ברשימות, הערות או קישורים...</span>
+          <span id="librarySortLabel" hidden data-i18n="librarySort" data-v-key="copy-library-sort" data-v-copy>מיון</span>
+          <select id="librarySortSelect" data-v-key="library-sort-field" data-v-title="מיון רשימות" class="input-glass" aria-labelledby="librarySortLabel">
             <option value="updated" data-i18n="sortNewest">עודכן לאחרונה</option>
             <option value="myrating" data-i18n="sortMyRating">הדירוג שלי</option>
             <option value="rating" data-i18n="sortRating">ציון הבמאי / דירוג</option>
@@ -155,16 +166,16 @@
 
       <div class="library-options">
         <label class="library-layout-label" for="libraryLayoutSelect">
-          <span data-i18n="libraryLayout">גודל הכרטיסים</span>
+          <span data-i18n="libraryLayout" data-v-key="copy-library-layout" data-v-copy>גודל הכרטיסים</span>
           <select id="libraryLayoutSelect" class="input-glass">
             <option value="compact" data-i18n="libraryCompact">קומפקטי</option>
             <option value="large" data-i18n="libraryLarge">גדול</option>
           </select>
         </label>
         <details id="libraryRatingPanel" class="library-rating-panel glass">
-          <summary><span data-i18n="libraryRatings">סינון לפי דירוג</span><span id="libraryRatingActive" class="badge badge-match" hidden></span></summary>
+          <summary><span data-i18n="libraryRatings" data-v-key="copy-library-ratings" data-v-copy>סינון לפי דירוג</span><span id="libraryRatingActive" class="badge badge-match" hidden></span></summary>
           <div class="library-rating-fields">
-            <label for="libraryRatingSource"><span data-i18n="libraryRatingSource">מקור הדירוג</span>
+            <label for="libraryRatingSource"><span data-i18n="libraryRatingSource" data-v-key="copy-library-rating-source" data-v-copy>מקור הדירוג</span>
               <select id="libraryRatingSource" class="input-glass" aria-describedby="libraryRatingNote">
                 <option value="unified" data-i18n="libraryCombined">ציון משוקלל מהאתרים</option>
                 <option value="own" data-i18n="sortMyRating">הדירוג שלי</option>
@@ -178,19 +189,19 @@
                 <option value="mal">MyAnimeList</option>
               </select>
             </label>
-            <label for="libraryMinRating"><span data-i18n="libraryMinRating">ציון מינימלי</span>
+            <label for="libraryMinRating"><span data-i18n="libraryMinRating" data-v-key="copy-library-min-rating" data-v-copy>ציון מינימלי</span>
               <select id="libraryMinRating" class="input-glass" aria-describedby="libraryRatingNote">
                 <option value="" data-i18n="libraryRatingAny">ללא סף</option>
               </select>
             </label>
           </div>
-          <p id="libraryRatingNote" data-i18n="libraryRatingNote">הציון המשוקלל כולל רק אתרי דירוג שיש מהם ציון. הדירוג האישי נשאר בנפרד.</p>
-          <button type="button" id="libraryClearRating" class="btn btn-sm btn-glass" data-i18n="libraryClearRating">נקה סינון דירוג</button>
+          <p id="libraryRatingNote" data-i18n="libraryRatingNote" data-v-key="copy-library-rating-note" data-v-copy>הציון המשוקלל כולל רק אתרי דירוג שיש מהם ציון. הדירוג האישי נשאר בנפרד.</p>
+          <button type="button" id="libraryClearRating" class="btn btn-sm btn-glass" data-i18n="libraryClearRating" data-v-key="copy-library-clear-rating" data-v-copy>נקה סינון דירוג</button>
         </details>
       </div>
 
       <!-- אזור ייעודי להמשך צפייה בסדרות שסימנת בהן פרקים -->
-      <div id="continueWatchingSection" class="continue-watching-box glass hidden">
+      <div id="continueWatchingSection" class="continue-watching-box glass hidden" data-v-key="continue-watching" data-v-title="המשך צפייה" data-v-hide>
         <div class="cw-header">
           <strong>▶️ ממשיך לצפות (הסדרות הפעילות שלך)</strong>
           <span id="cwSummaryBadge" class="badge badge-ongoing">0 סדרות</span>
@@ -199,13 +210,13 @@
       </div>
 
       <div class="category-tabs" id="libraryCategoryTabs">
-        <button class="cat-tab" data-cat="watching">▶️ <span data-i18n="catWatching">בצפייה כעת</span> <span class="count-badge" id="cnt-watching">0</span></button>
-        <button class="cat-tab active" data-cat="like">💚 <span data-i18n="catLike">LIKE</span> <span class="count-badge" id="cnt-like">0</span></button>
-        <button class="cat-tab" data-cat="watched">👁️ <span data-i18n="catWatched">WATCHED</span> <span class="count-badge" id="cnt-watched">0</span></button>
-        <button class="cat-tab" data-cat="nope">❌ <span data-i18n="catNope">NOPE</span> <span class="count-badge" id="cnt-nope">0</span></button>
-        <button class="cat-tab" data-cat="hide">🚫 <span data-i18n="catHide">HIDE</span> <span class="count-badge" id="cnt-hide">0</span></button>
-        <button class="cat-tab" data-cat="tracked">🔔 <span data-i18n="catTracked">במעקב</span> <span class="count-badge" id="cnt-tracked">0</span></button>
-        <button class="cat-tab" data-cat="all">📚 <span data-i18n="catAll">הכל</span> <span class="count-badge" id="cnt-all">0</span></button>
+        <button class="cat-tab" data-cat="watching">▶️ <span data-i18n="catWatching" data-v-key="copy-cat-watching" data-v-copy>בצפייה כעת</span> <span class="count-badge" id="cnt-watching">0</span></button>
+        <button class="cat-tab active" data-cat="like">💚 <span data-i18n="catLike" data-v-key="copy-cat-like" data-v-copy>LIKE</span> <span class="count-badge" id="cnt-like">0</span></button>
+        <button class="cat-tab" data-cat="watched">👁️ <span data-i18n="catWatched" data-v-key="copy-cat-watched" data-v-copy>WATCHED</span> <span class="count-badge" id="cnt-watched">0</span></button>
+        <button class="cat-tab" data-cat="nope">❌ <span data-i18n="catNope" data-v-key="copy-cat-nope" data-v-copy>NOPE</span> <span class="count-badge" id="cnt-nope">0</span></button>
+        <button class="cat-tab" data-cat="hide">🚫 <span data-i18n="catHide" data-v-key="copy-cat-hide" data-v-copy>HIDE</span> <span class="count-badge" id="cnt-hide">0</span></button>
+        <button class="cat-tab" data-cat="tracked">🔔 <span data-i18n="catTracked" data-v-key="copy-cat-tracked" data-v-copy>במעקב</span> <span class="count-badge" id="cnt-tracked">0</span></button>
+        <button class="cat-tab" data-cat="all">📚 <span data-i18n="catAll" data-v-key="copy-cat-all" data-v-copy>הכל</span> <span class="count-badge" id="cnt-all">0</span></button>
       </div>
 
       <p id="libraryResultCount" class="library-result-count" role="status"></p>
@@ -213,24 +224,24 @@
     </section>
 
     <!-- דף 3: מנוע המלצות חכם + עוזר AI חופשי (Gemini) -->
-    <section id="view-recs" class="view">
+    <section id="view-recs" class="view" data-v-key="view-recs" data-v-title="מבנה מדור">
       <div class="section-header">
         <div>
-          <h2 data-i18n="navRecs">מנוע המלצות חכם</h2>
-          <p class="section-sub" data-i18n="recsSubtitle">מותאם אוטומטית על בסיס הטעם, הדירוגים האישיים והתכנים שלך</p>
+          <h2 data-i18n="navRecs" data-v-key="copy-nav-recs" data-v-copy>מנוע המלצות חכם</h2>
+          <p class="section-sub" data-i18n="recsSubtitle" data-v-key="copy-recs-subtitle" data-v-copy>מותאם אוטומטית על בסיס הטעם, הדירוגים האישיים והתכנים שלך</p>
         </div>
-        <button id="btnRefreshRecs" class="btn btn-glass">🔄 <span data-i18n="refresh">רענן המלצות</span></button>
+        <button id="btnRefreshRecs" class="btn btn-glass">🔄 <span data-i18n="refresh" data-v-key="copy-refresh" data-v-copy>רענן המלצות</span></button>
       </div>
 
       <!-- תיבת בקשה חופשית ל-AI -->
-      <div class="glass panel-box ai-ask-box">
+      <div class="glass panel-box ai-ask-box" data-v-key="surface-view-recs-panel-box" data-v-title="כרטיס הגדרות / תוכן">
         <div class="label-with-link">
-          <h3 data-i18n="aiRecsTitle">🧠 שאל את עוזר הקולנוע החכם (Gemini AI)</h3>
-          <span class="badge badge-match" data-i18n="aiTag">מותאם אישית</span>
+          <h3 data-i18n="aiRecsTitle" data-v-key="copy-ai-recs-title" data-v-copy>🧠 שאל את עוזר הקולנוע החכם (Gemini AI)</h3>
+          <span class="badge badge-match" data-i18n="aiTag" data-v-key="copy-ai-tag" data-v-copy>מותאם אישית</span>
         </div>
         <form id="aiAskForm" class="ai-ask-row">
-          <input id="aiAskInput" type="text" class="input-glass" placeholder="למשל: 5 מיני-סדרות מתח חכמות שאפשר לסיים בסופ״ש, או סרט בסגנון Inception..." data-i18n-placeholder="aiPromptPlaceholder" />
-          <button type="submit" id="btnAiAskSubmit" class="btn btn-primary">✨ <span data-i18n="askAiBtn">המלץ לי</span></button>
+          <input id="aiAskInput" data-v-key="ai-ask-input" data-v-title="שאלה למנוע AI" data-v-placeholder type="text" class="input-glass" placeholder="למשל: 5 מיני-סדרות מתח חכמות שאפשר לסיים בסופ״ש, או סרט בסגנון Inception..." data-i18n-placeholder="aiPromptPlaceholder" />
+          <button type="submit" id="btnAiAskSubmit" class="btn btn-primary">✨ <span data-i18n="askAiBtn" data-v-key="copy-ask-ai-btn" data-v-copy>המלץ לי</span></button>
         </form>
         <div class="ai-chips">
           <button type="button" class="chip-btn" data-ai-preset="5 מיני-סדרות מתח חכמות וממכרות שאפשר לסיים בסופ״ש">⚡ מיני-סדרות מתח</button>
@@ -247,23 +258,23 @@
     </section>
 
     <!-- דף 4: חיפוש גלובלי מתקדם -->
-    <section id="view-search" class="view">
+    <section id="view-search" class="view" data-v-key="view-search" data-v-title="מבנה מדור">
       <div class="section-header">
-        <h2 data-i18n="navSearch">חיפוש גלובלי מתקדם</h2>
+        <h2 data-i18n="navSearch" data-v-key="copy-nav-search" data-v-copy>חיפוש גלובלי מתקדם</h2>
       </div>
-      <form id="advancedSearchForm" class="search-panel glass">
+      <form id="advancedSearchForm" data-v-key="search-form" data-v-title="טופס חיפוש" class="search-panel glass">
         <div class="search-row">
-          <input id="searchQuery" type="text" class="input-glass" placeholder="שם סרט או סדרה..." data-i18n-placeholder="searchTitlePlaceholder" />
-          <select id="searchType" class="input-glass">
+          <input id="searchQuery" data-v-key="search-title" data-v-title="שם כותר" data-v-placeholder type="text" class="input-glass" placeholder="שם סרט או סדרה..." data-i18n-placeholder="searchTitlePlaceholder" />
+          <select id="searchType" data-v-key="search-type" data-v-title="סוג כותר" class="input-glass">
             <option value="all" data-i18n="filterAll">הכל (סרטים וסדרות)</option>
             <option value="movie" data-i18n="filterMovies">סרטים בלבד</option>
             <option value="tv" data-i18n="filterSeries">סדרות בלבד</option>
           </select>
         </div>
         <div class="search-filters-grid">
-          <input id="searchYear" type="number" min="1900" max="2030" class="input-glass" placeholder="שנה (למשל 2024)" data-i18n-placeholder="filterYearPlaceholder" />
-          <input id="searchPerson" type="text" class="input-glass" placeholder="שחקן או במאי..." data-i18n-placeholder="filterPersonPlaceholder" />
-          <select id="searchProvider" class="input-glass">
+          <input id="searchYear" data-v-key="search-year" data-v-title="שנת יציאה" data-v-placeholder type="number" min="1900" max="2030" class="input-glass" placeholder="שנה (למשל 2024)" data-i18n-placeholder="filterYearPlaceholder" />
+          <input id="searchPerson" data-v-key="search-person" data-v-title="שחקן או במאי" data-v-placeholder type="text" class="input-glass" placeholder="שחקן או במאי..." data-i18n-placeholder="filterPersonPlaceholder" />
+          <select id="searchProvider" data-v-key="search-provider" data-v-title="שירות סטרימינג" class="input-glass">
             <option value="" data-i18n="allProviders">כל שירותי הסטרימינג</option>
             <option value="8">Netflix</option>
             <option value="337">Disney+</option>
@@ -273,7 +284,7 @@
             <option value="531">Paramount+</option>
             <option value="15">Hulu</option>
           </select>
-          <select id="searchGenre" class="input-glass">
+          <select id="searchGenre" data-v-key="search-genre" data-v-title="ז׳אנר" class="input-glass">
             <option value="" data-i18n="allGenres">כל הז'אנרים</option>
             <option value="28">Action / אקשן</option>
             <option value="12">Adventure / הרפתקאות</option>
@@ -289,23 +300,30 @@
           </select>
         </div>
         <div class="search-origin-row">
-          <label for="searchOriginalLanguage">
-            <span>שפת מקור</span>
-            <select id="searchOriginalLanguage" class="input-glass">
-              <option value="">כל השפות</option>
-            </select>
-          </label>
+          <div class="search-language-field">
+            <span id="searchOriginalLanguageLabel" data-v-key="copy-search-original-language" data-v-copy>שפות מקור</span>
+            <details id="searchOriginalLanguage" class="search-language-picker">
+              <summary class="input-glass" aria-labelledby="searchOriginalLanguageLabel searchLanguageSummary" data-v-key="search-original-language" data-v-title="בחירת שפות מקור"><span id="searchLanguageSummary">כל השפות</span></summary>
+              <div class="search-language-panel">
+                <label class="sr-language-label" for="searchLanguageFind" id="searchLanguageFindLabel">חפש שפה</label>
+                <input id="searchLanguageFind" type="search" class="input-glass" autocomplete="off" placeholder="חפש שפה" />
+                <div id="searchLanguageOptions" class="search-language-options" role="group" aria-labelledby="searchOriginalLanguageLabel"></div>
+                <button id="searchLanguagesClear" type="button" class="btn btn-glass btn-sm">נקה בחירת שפות</button>
+              </div>
+            </details>
+            <div id="searchLanguageChips" class="search-language-chips" aria-live="polite"></div>
+          </div>
           <label for="searchOriginCountry">
-            <span>ארץ מקור</span>
-            <select id="searchOriginCountry" class="input-glass">
+            <span data-v-key="copy-search-origin-country" data-v-copy>ארץ מקור</span>
+            <select id="searchOriginCountry" data-v-key="search-origin-country" data-v-title="בחירת ארץ מקור" class="input-glass">
               <option value="">כל המדינות</option>
             </select>
           </label>
         </div>
         <div class="search-rating-row">
           <label for="searchRatingSource">
-            <span data-i18n="libraryRatingSource">מקור הדירוג</span>
-            <select id="searchRatingSource" class="input-glass" aria-describedby="searchRatingHelp">
+            <span data-i18n="libraryRatingSource" data-v-key="copy-library-rating-source-2" data-v-copy>מקור הדירוג</span>
+            <select id="searchRatingSource" data-v-key="search-rating-source" data-v-title="בחירת אתר דירוג" class="input-glass" aria-describedby="searchRatingHelp">
               <option value="unified" data-i18n="searchCombined">ציון משוקלל</option>
               <option value="any" data-i18n="searchAnySource">ציון מכל אתר (מספיק אחד)</option>
               <option value="tmdb">TMDB</option>
@@ -319,76 +337,77 @@
             </select>
           </label>
           <label for="searchMinRating">
-            <span data-i18n="libraryMinRating">ציון מינימלי</span>
-            <select id="searchMinRating" class="input-glass" aria-describedby="searchRatingHelp">
+            <span data-i18n="libraryMinRating" data-v-key="copy-library-min-rating-2" data-v-copy>ציון מינימלי</span>
+            <select id="searchMinRating" data-v-key="search-minimum" data-v-title="בחירת ציון מינימלי" class="input-glass" aria-describedby="searchRatingHelp">
               <option value="" data-i18n="anyRating">כל דירוג</option>
             </select>
           </label>
-          <button type="submit" class="btn btn-primary">🔍 <span data-i18n="searchBtn">חפש</span></button>
+          <button type="submit" class="btn btn-primary">🔍 <span data-i18n="searchBtn" data-v-key="copy-search-btn" data-v-copy>חפש</span></button>
         </div>
         <p class="search-rating-help" id="searchRatingHelp"></p>
       </form>
       <div id="searchResultsStatus" class="search-status" role="status" aria-atomic="true"></div>
       <div id="searchResultsGrid" class="media-grid"></div>
       <div id="searchMoreRow" class="search-more" hidden>
-        <button type="button" id="searchMoreButton" class="btn btn-glass" data-i18n="searchMore">בדוק עוד כותרים</button>
+        <button type="button" id="searchMoreButton" class="btn btn-glass" data-i18n="searchMore" data-v-key="copy-search-more" data-v-copy>בדוק עוד כותרים</button>
       </div>
     </section>
 
     <!-- דף 5: סטטיסטיקות צפייה ולוח בקרה -->
-    <section id="view-stats" class="view">
+    <section id="view-stats" class="view" data-v-key="view-stats" data-v-title="מבנה מדור">
       <div class="section-header">
-        <h2 data-i18n="navStats">סטטיסטיקות צפייה והישגים</h2>
+        <h2 data-i18n="navStats" data-v-key="copy-nav-stats" data-v-copy>סטטיסטיקות צפייה והישגים</h2>
       </div>
       <div id="statsKpiGrid" class="stats-kpi-grid"></div>
 
       <div class="stats-two-col">
-        <div class="glass panel-box">
-          <h3 data-i18n="favGenresTitle">🎭 הז'אנרים המועדפים עליך</h3>
+        <div class="glass panel-box" data-v-key="surface-view-stats-panel-box" data-v-title="כרטיס הגדרות / תוכן">
+          <h3 data-i18n="favGenresTitle" data-v-key="copy-fav-genres-title" data-v-copy>🎭 הז'אנרים המועדפים עליך</h3>
           <div id="statsGenresChart" class="genres-chart"></div>
         </div>
-        <div class="glass panel-box">
-          <h3 data-i18n="upcomingEpisodesTitle">📅 פרקים קרובים בסדרות שלך</h3>
+        <div class="glass panel-box" data-v-key="surface-view-stats-panel-box-2" data-v-title="כרטיס הגדרות / תוכן">
+          <h3 data-i18n="upcomingEpisodesTitle" data-v-key="copy-upcoming-episodes-title" data-v-copy>📅 פרקים קרובים בסדרות שלך</h3>
           <div id="statsUpcomingList" class="upcoming-list"></div>
         </div>
       </div>
 
-      <div class="glass panel-box">
-        <h3 data-i18n="badgesTitle">🏆 הישגים (Badges)</h3>
+      <div class="glass panel-box" data-v-key="surface-view-stats-panel-box-3" data-v-title="כרטיס הגדרות / תוכן">
+        <h3 data-i18n="badgesTitle" data-v-key="copy-badges-title" data-v-copy>🏆 הישגים (Badges)</h3>
         <div id="statsBadgesGrid" class="badges-grid"></div>
       </div>
     </section>
 
     <!-- דף 6: חשבון והגדרות -->
-    <section id="view-account" class="view">
+    <section id="view-account" class="view" data-v-key="view-account" data-v-title="מבנה מדור">
       <div class="section-header">
-        <h2 data-i18n="navAccount">חשבון והגדרות</h2>
+        <h2 data-i18n="navAccount" data-v-key="copy-nav-account" data-v-copy>חשבון והגדרות</h2>
       </div>
 
       <div class="settings-grid">
         <!-- כרטיס חשבון גוגל וענן -->
-        <div class="glass panel-box">
-          <h3 data-i18n="cloudAccountTitle">☁️ חשבון גוגל וסנכרון ענן</h3>
+        <div class="glass panel-box" data-v-key="surface-view-account-panel-box" data-v-title="כרטיס הגדרות / תוכן">
+          <h3 data-i18n="cloudAccountTitle" data-v-key="copy-cloud-account-title" data-v-copy>☁️ חשבון גוגל וסנכרון ענן</h3>
+          <p class="muted-text" data-i18n="cloudBackupScope" data-v-key="copy-cloud-backup-scope" data-v-copy>חשבון Google מחבר אותך לגיבוי פרטי ב-Firebase: רשימות, הערות, פרקים, ציונים והגדרות. ייצוא קבצים נשאר מקומי.</p>
           <div id="accountUserCard" class="account-user-card"></div>
           <div class="btn-row">
-            <button id="btnGoogleSignIn" class="btn btn-primary">🔐 <span data-i18n="loginWithGoogle">התחבר עם Google</span></button>
-            <button id="btnGoogleSignOut" class="btn btn-danger hidden">🚪 <span data-i18n="signOut">התנתק ונקה מטמון</span></button>
-            <button id="btnForceCloudSync" class="btn btn-glass hidden">🔄 <span data-i18n="syncNow">סנכרן עכשיו</span></button>
+            <button id="btnGoogleSignIn" class="btn btn-primary">🔐 <span data-i18n="loginWithGoogle" data-v-key="copy-login-with-google-2" data-v-copy>התחבר עם Google</span></button>
+            <button id="btnGoogleSignOut" class="btn btn-danger hidden">🚪 <span data-i18n="signOut" data-v-key="copy-sign-out" data-v-copy>התנתק ונקה מטמון</span></button>
+            <button id="btnForceCloudSync" class="btn btn-glass hidden">🔄 <span data-i18n="syncNow" data-v-key="copy-sync-now" data-v-copy>סנכרן עכשיו</span></button>
           </div>
         </div>
 
         <!-- שפה ואזור -->
-        <div class="glass panel-box">
-          <h3 data-i18n="languageRegionTitle">🌐 שפה ואזור סטרימינג</h3>
+        <div class="glass panel-box" data-v-key="surface-view-account-panel-box-2" data-v-title="כרטיס הגדרות / תוכן">
+          <h3 data-i18n="languageRegionTitle" data-v-key="copy-language-region-title" data-v-copy>🌐 שפה ואזור סטרימינג</h3>
           <div class="form-group">
-            <label for="settingLang" data-i18n="appLanguageLabel">שפת האפליקציה והתוכן</label>
+            <label for="settingLang" data-i18n="appLanguageLabel" data-v-key="copy-app-language-label" data-v-copy>שפת האפליקציה והתוכן</label>
             <select id="settingLang" class="input-glass">
               <option value="he">עברית (RTL)</option>
               <option value="en">English (LTR)</option>
             </select>
           </div>
           <div class="form-group">
-            <label for="settingRegion" data-i18n="streamingRegionLabel">אזור בדיקת שירותי סטרימינג</label>
+            <label for="settingRegion" data-i18n="streamingRegionLabel" data-v-key="copy-streaming-region-label" data-v-copy>אזור בדיקת שירותי סטרימינג</label>
             <select id="settingRegion" class="input-glass">
               <option value="IL">🇮🇱 ישראל (IL)</option>
               <option value="US">🇺🇸 ארצות הברית (US)</option>
@@ -398,29 +417,29 @@
         </div>
 
         <!-- התראות פרקים חדשים -->
-        <div class="glass panel-box">
-          <h3 data-i18n="notificationsTitle">🔔 התראות פרקים חדשים</h3>
-          <p class="muted-text" data-i18n="notificationsDesc">קבל התראה לטלפון/דפדפן ברגע שיוצא פרק חדש בסדרות שסימנת כ-LIKE או WATCHED (משולב עם TVMaze לזמני שידור מדויקים).</p>
+        <div class="glass panel-box" data-v-key="surface-view-account-panel-box-3" data-v-title="כרטיס הגדרות / תוכן">
+          <h3 data-i18n="notificationsTitle" data-v-key="copy-notifications-title" data-v-copy>🔔 התראות פרקים חדשים</h3>
+          <p class="muted-text" data-i18n="notificationsDesc" data-v-key="copy-notifications-desc" data-v-copy>קבל התראה לטלפון/דפדפן ברגע שיוצא פרק חדש בסדרות שסימנת כ-LIKE או WATCHED (משולב עם TVMaze לזמני שידור מדויקים).</p>
           <div class="btn-row">
-            <button id="btnEnableNotifs" class="btn btn-accent">🔔 <span data-i18n="enableNotifications">הפעל התראות</span></button>
-            <button id="btnTestNotif" class="btn btn-glass">🧪 <span data-i18n="testNotification">בדוק התראה עכשיו</span></button>
+            <button id="btnEnableNotifs" class="btn btn-accent">🔔 <span data-i18n="enableNotifications" data-v-key="copy-enable-notifications" data-v-copy>הפעל התראות</span></button>
+            <button id="btnTestNotif" class="btn btn-glass">🧪 <span data-i18n="testNotification" data-v-key="copy-test-notification" data-v-copy>בדוק התראה עכשיו</span></button>
           </div>
           <div id="notifStatusLabel" class="small-status"></div>
         </div>
 
         <!-- מקורות חינמיים אוטומטיים -->
-        <div class="glass panel-box">
-          <h3>⚡ מקורות חכמים פעילים אוטומטית (ללא צורך במפתח)</h3>
-          <p class="muted-text">• <strong>TVMaze API</strong> — תאריך ושעת שידור מדויקים לפרק הבא בסדרות רצות.<br>• <strong>Jikan / MyAnimeList API</strong> — דירוג MAL אמיתי אוטומטי לכל תוכן אנימה.<br>• <strong>ציון הבמאי המשוקלל</strong> — שקלול אוטומטי של כל אתרי הדירוג הפעילים.</p>
+        <div class="glass panel-box" data-v-key="surface-view-account-panel-box-4" data-v-title="כרטיס הגדרות / תוכן">
+          <h3 data-v-key="copy-view-account-h3" data-v-copy>⚡ מקורות חכמים פעילים אוטומטית (ללא צורך במפתח)</h3>
+          <p class="muted-text" data-v-key="copy-view-account-p" data-v-copy>• <strong>TVMaze API</strong> — תאריך ושעת שידור מדויקים לפרק הבא בסדרות רצות.<br>• <strong>Jikan / MyAnimeList API</strong> — דירוג MAL אמיתי אוטומטי לכל תוכן אנימה.<br>• <strong>ציון הבמאי המשוקלל</strong> — שקלול אוטומטי של כל אתרי הדירוג הפעילים.</p>
         </div>
 
         <!-- חוסם פרסומות מובנה (נקי ופשוט) -->
-        <div class="glass panel-box">
+        <div class="glass panel-box" data-v-key="surface-view-account-panel-box-5" data-v-title="כרטיס הגדרות / תוכן">
           <div class="label-with-link">
-            <h3>🛡️ הגנת פרטיות ופרסומות</h3>
+            <h3 data-v-key="copy-view-account-h3-2" data-v-copy>🛡️ הגנת פרטיות ופרסומות</h3>
             <span id="adShieldCounterBadge" class="badge badge-ongoing">🛡️ פעיל • 0 נחסמו</span>
           </div>
-          <p class="muted-text">חוסם טרקרים ופרסומות לפי רשימות AdGuard + uBlock Origin, מנקה קישורים, ומעדיף נגני טריילר ללא פרסומות.</p>
+          <p class="muted-text" data-v-key="copy-view-account-p-2" data-v-copy>חוסם טרקרים ופרסומות לפי רשימות AdGuard + uBlock Origin, מנקה קישורים, ומעדיף נגני טריילר ללא פרסומות.</p>
           <label class="toggle-row">
             <input id="settingAdBlock" type="checkbox" checked />
             <span>הפעל חסימת פרסומות ונגן נקי</span>
@@ -434,71 +453,63 @@
         </div>
 
         <!-- מפתחות API -->
-        <div class="glass panel-box full-span">
-          <h3 data-i18n="apiKeysTitle">🔑 מפתחות API והגדרות (נשמרים ומסונכרנים בחשבון הענן שלך)</h3>
-          <p class="muted-text" data-i18n="apiKeysDesc">כל המפתחות, ההגדרות וההיסטוריה נשמרים בצורה מאובטחת ומבודדת בחשבון ה-Google שלך ומסתנכרנים אוטומטית בין כל המכשירים.</p>
+        <div class="glass panel-box full-span" data-v-key="surface-view-account-panel-box-6" data-v-title="כרטיס הגדרות / תוכן">
+          <h3 data-i18n="apiKeysTitle" data-v-key="copy-api-keys-title" data-v-copy>🔑 מפתחות API והגדרות (נשמרים ומסונכרנים בחשבון הענן שלך)</h3>
+          <p class="muted-text" data-i18n="apiKeysDesc" data-v-key="copy-api-keys-desc" data-v-copy>כל המפתחות, ההגדרות וההיסטוריה נשמרים בצורה מאובטחת ומבודדת בחשבון ה-Google שלך ומסתנכרנים אוטומטית בין כל המכשירים.</p>
 
           <div class="api-fields-grid">
             <div class="form-group">
               <div class="label-with-link">
                 <label for="inputTmdbKey">TMDB API Key (חינמי — חובה לפיד אינסופי, טריילרים וסטרימינג)</label>
-                <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener noreferrer" class="api-direct-link">🔗 השג מפתח TMDB ↗</a>
+                <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener noreferrer" class="api-direct-link" data-v-key="surface-view-account-api-direct-link" data-v-title="קישור מידע">🔗 השג מפתח TMDB ↗</a>
               </div>
               <input id="inputTmdbKey" type="password" class="input-glass" placeholder="הדבק כאן את ה-API Key (v3 auth) מ-TMDB..." />
             </div>
             <div class="form-group">
               <div class="label-with-link">
                 <label for="inputMdblistKey">MDBList API Key (מומלץ! IMDb, RT מבקרים+קהל, MC, Letterboxd ו-Trakt)</label>
-                <a href="https://mdblist.com/preferences/" target="_blank" rel="noopener noreferrer" class="api-direct-link">🔗 השג מפתח MDBList ↗</a>
+                <a href="https://mdblist.com/preferences/" target="_blank" rel="noopener noreferrer" class="api-direct-link" data-v-key="surface-view-account-api-direct-link-2" data-v-title="קישור מידע">🔗 השג מפתח MDBList ↗</a>
               </div>
               <input id="inputMdblistKey" type="password" class="input-glass" placeholder="הדבק כאן מפתח MDBList חינמי..." />
             </div>
             <div class="form-group">
               <div class="label-with-link">
                 <label for="inputOmdbKey">OMDb API Key (גיבוי לדירוגי IMDb, RT ו-Metacritic)</label>
-                <a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener noreferrer" class="api-direct-link">🔗 השג מפתח OMDb ↗</a>
+                <a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener noreferrer" class="api-direct-link" data-v-key="surface-view-account-api-direct-link-3" data-v-title="קישור מידע">🔗 השג מפתח OMDb ↗</a>
               </div>
               <input id="inputOmdbKey" type="password" class="input-glass" placeholder="הדבק כאן מפתח OMDb..." />
             </div>
             <div class="form-group">
               <div class="label-with-link">
                 <label for="inputGeminiKey">Google Gemini API Key (אופציונלי — במאי AI ורענון זיכרון ללא ספוילרים)</label>
-                <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer" class="api-direct-link">✨ השג מפתח Gemini ↗</a>
+                <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer" class="api-direct-link" data-v-key="surface-view-account-api-direct-link-4" data-v-title="קישור מידע">✨ השג מפתח Gemini ↗</a>
               </div>
               <input id="inputGeminiKey" type="password" class="input-glass" placeholder="הדבק כאן מפתח Gemini (AIza...)..." />
             </div>
           </div>
-          <p class="small-status">✅ מקורות חינמיים פעילים אוטומטית ללא צורך במפתח: <strong>TVMaze</strong> (תאריך ושעת פרק הבא) + <strong>MyAnimeList / Jikan</strong> (דירוג אנימה).</p>
-
-          <div class="form-group">
-            <div class="label-with-link">
-              <label for="inputFirebaseJson" data-i18n="firebaseConfigLabel">הגדרות Firebase Config (אופציונלי — כבר מוטמע מוכן ב-app.js)</label>
-              <a href="https://console.firebase.google.com/" target="_blank" rel="noopener noreferrer" class="api-direct-link">☁️ פתח Firebase Console ↗</a>
-            </div>
-            <textarea id="inputFirebaseJson" rows="4" class="input-glass code-input" placeholder='הדבק רק אם ברצונך להחליף פרויקט Firebase...'></textarea>
-          </div>
+          <p class="small-status" data-v-key="copy-view-account-p-3" data-v-copy>✅ מקורות חינמיים פעילים אוטומטית ללא צורך במפתח: <strong>TVMaze</strong> (תאריך ושעת פרק הבא) + <strong>MyAnimeList / Jikan</strong> (דירוג אנימה).</p>
 
           <div class="btn-row">
-            <button id="btnSaveApiSettings" class="btn btn-primary">💾 <span data-i18n="saveSettings">שמור הגדרות</span></button>
-            <button id="btnTestApis" class="btn btn-glass">🔍 <span data-i18n="testApis">בדוק מפתחות</span></button>
+            <button id="btnSaveApiSettings" class="btn btn-primary">💾 <span data-i18n="saveSettings" data-v-key="copy-save-settings" data-v-copy>שמור הגדרות</span></button>
+            <button id="btnTestApis" class="btn btn-glass">🔍 <span data-i18n="testApis" data-v-key="copy-test-apis" data-v-copy>בדוק מפתחות</span></button>
           </div>
           <div id="apiTestOutput" class="small-status"></div>
         </div>
 
        <!-- כרטיס עריכה וניהול מלא של האתר (ללא קוד) -->
-        <div id="accountCmsCard" class="glass panel-box full-span hidden">
-          <h3>ניהול האתר האישי</h3>
-          <p class="muted-text">עיצוב, הודעה וקטלוג פתיחה פרטיים. רק בעל החשבון ומנהלים מאומתים יכולים לגשת לעריכה.</p>
+        <div id="accountCmsCard" class="glass panel-box full-span hidden" data-v-key="surface-accountcmscard" data-v-title="כרטיס הגדרות / תוכן">
+          <h3 data-v-key="copy-view-account-h3-3" data-v-copy>Studio: עריכת האתר</h3>
+          <p class="muted-text" data-v-key="copy-view-account-p-4" data-v-copy>כאן עורכים את האתר האישי שלך. מנהלים מורשים יכולים לערוך גם את התצוגה המשותפת, בלי גישה לעיצובים ולרשימות הפרטיות של אחרים.</p>
           <button type="button" id="btnAccountCmsStudio" class="btn btn-sm btn-accent">פתח Studio</button>
         </div>
 
         <!-- פאנל ניהול משתמשים והרשאות (מוצג למנהלים בלבד) -->
-        <div id="adminUsersPanel" class="glass panel-box full-span hidden">
+        <div id="adminUsersPanel" class="glass panel-box full-span hidden" data-v-key="surface-adminuserspanel" data-v-title="כרטיס הגדרות / תוכן">
           <div class="label-with-link">
-            <h3>🛡️ ניהול משתמשים והרשאות (אדמין)</h3>
+            <h3 data-v-key="copy-view-account-h3-4" data-v-copy>🛡️ ניהול משתמשים והרשאות (אדמין)</h3>
             <span id="adminUsersSummary" class="badge badge-next-ep">טוען משתמשים...</span>
           </div>
-          <p class="muted-text">רק משתמשים שתאשר כאן יוכלו להצטרף לענן ולצפות בהערות והקישורים הכלליים. המפתחות ורשימות הצפייה של כל משתמש נשארים פרטיים לחשבונו בלבד.</p>
+          <p class="muted-text" data-v-key="copy-view-account-p-5" data-v-copy>רק משתמשים שתאשר כאן יוכלו להצטרף לענן ולצפות בהערות והקישורים הכלליים. המפתחות ורשימות הצפייה של כל משתמש נשארים פרטיים לחשבונו בלבד.</p>
 
           <form id="adminAddUserForm" class="admin-add-row">
             <input id="adminNewEmailInput" type="email" class="input-glass" placeholder="הוסף ואשר כתובת Gmail מראש (example@gmail.com)..." required />
@@ -516,18 +527,18 @@
         </div>
 
         <!-- גיבוי וייבוא -->
-        <div class="glass panel-box full-span">
-          <h3 data-i18n="backupTitle">📦 גיבוי וייבוא נתונים (JSON / TXT)</h3>
-          <p class="muted-text">קובץ הטקסט (TXT) מציג בצורה ברורה ומסודרת את כל הרשימות, ההערות, הקישורים, המפתחות וההגדרות, וניתן לייבא אותו חזרה במלואו.</p>
+        <div class="glass panel-box full-span" data-v-key="surface-view-account-panel-box-7" data-v-title="כרטיס הגדרות / תוכן">
+          <h3 data-i18n="backupTitle" data-v-key="copy-backup-title" data-v-copy>📦 גיבוי וייבוא נתונים (JSON / TXT)</h3>
+          <p class="muted-text" data-v-key="copy-view-account-p-6" data-v-copy>קובץ הטקסט (TXT) מציג בצורה ברורה ומסודרת את כל הרשימות, ההערות, הקישורים, המפתחות וההגדרות, וניתן לייבא אותו חזרה במלואו.</p>
           <div class="btn-row">
-            <button id="btnExportTxt" class="btn btn-accent">📄 <span data-i18n="exportTxt">ייצוא קובץ טקסט (TXT)</span></button>
+            <button id="btnExportTxt" class="btn btn-accent">📄 <span data-i18n="exportTxt" data-v-key="copy-export-txt" data-v-copy>ייצוא קובץ טקסט (TXT)</span></button>
             <label class="btn btn-primary file-label">
-              📥 <span data-i18n="importTxt">ייבוא קובץ טקסט (TXT)</span>
+              📥 <span data-i18n="importTxt" data-v-key="copy-import-txt" data-v-copy>ייבוא קובץ טקסט (TXT)</span>
               <input id="inputImportTxt" type="file" accept=".txt,text/plain" hidden />
             </label>
-            <button id="btnExportJson" class="btn btn-glass">⬇️ <span data-i18n="exportJson">ייצוא גיבוי JSON</span></button>
+            <button id="btnExportJson" class="btn btn-glass">⬇️ <span data-i18n="exportJson" data-v-key="copy-export-json" data-v-copy>ייצוא גיבוי JSON</span></button>
             <label class="btn btn-glass file-label">
-              ⬆️ <span data-i18n="importJson">ייבוא גיבוי JSON</span>
+              ⬆️ <span data-i18n="importJson" data-v-key="copy-import-json" data-v-copy>ייבוא גיבוי JSON</span>
               <input id="inputImportJson" type="file" accept=".json" hidden />
             </label>
           </div>
@@ -538,32 +549,32 @@
   </main>
 
   <!-- ניווט תחתון -->
-  <nav class="bottom-nav glass">
-    <button class="nav-item active" data-view="discover">
-      <span class="nav-icon">🔥</span>
-      <span class="nav-text" data-i18n="navDiscover">גלה</span>
+  <nav class="bottom-nav glass" data-v-key="surface-bottom-nav" data-v-title="תפריט תחתון">
+    <button class="nav-item active" data-view="discover" data-v-key="nav-discover" data-v-title="פריט תפריט">
+      <span class="nav-icon" data-v-key="copy--nav-icon" data-v-copy>🔥</span>
+      <span class="nav-text" data-i18n="navDiscover" data-v-key="copy-nav-discover" data-v-copy>גלה</span>
     </button>
-    <button class="nav-item" data-view="library">
-      <span class="nav-icon">🎬</span>
-      <span class="nav-text" data-i18n="navLibrary">הרשימות</span>
+    <button class="nav-item" data-view="library" data-v-key="nav-library" data-v-title="פריט תפריט">
+      <span class="nav-icon" data-v-key="copy--nav-icon-2" data-v-copy>🎬</span>
+      <span class="nav-text" data-i18n="navLibrary" data-v-key="copy-nav-library-2" data-v-copy>הרשימות</span>
     </button>
-    <button class="nav-item" data-view="recs">
-      <span class="nav-icon">✨</span>
-      <span class="nav-text" data-i18n="navRecs">המלצות</span>
+    <button class="nav-item" data-view="recs" data-v-key="nav-recs" data-v-title="פריט תפריט" data-v-nav="recommendations">
+      <span class="nav-icon" data-v-key="copy--nav-icon-3" data-v-copy>✨</span>
+      <span class="nav-text" data-i18n="navRecs" data-v-key="copy-nav-recs-2" data-v-copy>המלצות</span>
     </button>
-    <button class="nav-item" data-view="search">
-      <span class="nav-icon">🔍</span>
-      <span class="nav-text" data-i18n="navSearch">חיפוש</span>
+    <button class="nav-item" data-view="search" data-v-key="nav-search" data-v-title="פריט תפריט" data-v-nav="search">
+      <span class="nav-icon" data-v-key="copy--nav-icon-4" data-v-copy>🔍</span>
+      <span class="nav-text" data-i18n="navSearch" data-v-key="copy-nav-search-2" data-v-copy>חיפוש</span>
     </button>
-    <button class="nav-item" data-view="stats">
-      <span class="nav-icon">📊</span>
-      <span class="nav-text" data-i18n="navStats">סטטיסטיקות</span>
+    <button class="nav-item" data-view="stats" data-v-key="nav-stats" data-v-title="פריט תפריט" data-v-nav="stats">
+      <span class="nav-icon" data-v-key="copy--nav-icon-5" data-v-copy>📊</span>
+      <span class="nav-text" data-i18n="navStats" data-v-key="copy-nav-stats-2" data-v-copy>סטטיסטיקות</span>
     </button>
   </nav>
 
   <!-- בועת פרטים מלאה (לחיצה בחוץ סוגרת אוטומטית) -->
   <div id="detailModalOverlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
-    <div id="detailModalBox" class="modal-bubble glass">
+    <div id="detailModalBox" class="modal-bubble glass" data-v-key="surface-detailmodalbox" data-v-title="מבנה חלון">
       <button id="btnCloseDetailModal" class="modal-close-btn" aria-label="סגור">✕</button>
       <div id="detailModalContent" class="modal-content"></div>
     </div>
@@ -571,26 +582,26 @@
 
   <!-- בועת שיתוף כרטיס סרט מעוצב -->
   <div id="shareModalOverlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
-    <div class="modal-bubble share-bubble glass">
+    <div class="modal-bubble share-bubble glass" data-v-key="surface-sharemodal-modal-bubble" data-v-title="מבנה חלון">
       <button id="btnCloseShareModal" class="modal-close-btn" aria-label="סגור">✕</button>
-      <h3 data-i18n="shareCardTitle">🎬 כרטיס שיתוף מעוצב</h3>
+      <h3 data-i18n="shareCardTitle" data-v-key="copy-share-card-title" data-v-copy>🎬 כרטיס שיתוף מעוצב</h3>
       <div class="share-canvas-wrap">
         <canvas id="shareCardCanvas" width="900" height="1200"></canvas>
       </div>
       <div class="btn-row center-row">
-        <button id="btnNativeShareCard" class="btn btn-primary">📤 <span data-i18n="shareNow">שתף עם חברים</span></button>
-        <button id="btnDownloadShareCard" class="btn btn-accent">⬇️ <span data-i18n="downloadPng">הורד כתמונה</span></button>
-        <button id="btnCopyShareText" class="btn btn-glass">📋 <span data-i18n="copyText">העתק טקסט וקישורים</span></button>
+        <button id="btnNativeShareCard" class="btn btn-primary">📤 <span data-i18n="shareNow" data-v-key="copy-share-now" data-v-copy>שתף עם חברים</span></button>
+        <button id="btnDownloadShareCard" class="btn btn-accent">⬇️ <span data-i18n="downloadPng" data-v-key="copy-download-png" data-v-copy>הורד כתמונה</span></button>
+        <button id="btnCopyShareText" class="btn btn-glass">📋 <span data-i18n="copyText" data-v-key="copy-copy-text" data-v-copy>העתק טקסט וקישורים</span></button>
       </div>
     </div>
   </div>
 
   <!-- בועת "מה לראות הערב?" (Tonight Picker) -->
   <div id="tonightModalOverlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
-    <div class="modal-bubble tonight-bubble glass">
+    <div class="modal-bubble tonight-bubble glass" data-v-key="surface-tonightmodal-modal-bubble" data-v-title="מבנה חלון">
       <button id="btnCloseTonightModal" class="modal-close-btn" aria-label="סגור">✕</button>
-      <h3 data-i18n="tonightTitle">🎲 מה לראות הערב?</h3>
-      <p class="muted-text" data-i18n="tonightDesc">בחר כמה זמן פנוי יש לך ומה בא לך — והאפליקציה תבחר עבורך את ההתאמה הכי טובה.</p>
+      <h3 data-i18n="tonightTitle" data-v-key="copy-tonight-title" data-v-copy>🎲 מה לראות הערב?</h3>
+      <p class="muted-text" data-i18n="tonightDesc" data-v-key="copy-tonight-desc" data-v-copy>בחר כמה זמן פנוי יש לך ומה בא לך — והאפליקציה תבחר עבורך את ההתאמה הכי טובה.</p>
       <div class="tonight-filters">
         <select id="tonightSource" class="input-glass">
           <option value="like">💚 מרשימת ה-LIKE שלי</option>
@@ -627,10 +638,10 @@
 
  <!-- בועת מרכז התראות ועדכונים (נפתחת בלחיצה על הפעמון העליון) -->
   <div id="notifModalOverlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
-    <div class="modal-bubble notif-bubble glass">
+    <div class="modal-bubble notif-bubble glass" data-v-key="surface-notifmodal-modal-bubble" data-v-title="מבנה חלון">
       <button id="btnCloseNotifModal" class="modal-close-btn" aria-label="סגור">✕</button>
       <div class="notif-modal-header">
-        <h3>🔔 התראות ועדכונים</h3>
+        <h3 data-v-key="copy-notifmodal-h3" data-v-copy>🔔 התראות ועדכונים</h3>
         <button id="btnRefreshNotifCenter" type="button" class="btn btn-sm btn-glass">🔄 בדוק עכשיו</button>
       </div>
       <div id="notifInstallSlot"></div>
@@ -658,12 +669,12 @@
   <div id="cmsStudioModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="siteStudioTitle" dir="rtl" lang="he">
     <div class="modal-bubble glass site-studio">
       <div class="site-studio-header">
-        <div><h3 id="siteStudioTitle">ניהול האתר האישי</h3><p id="siteStudioScope" class="site-studio-scope"></p></div>
+        <div><h3 id="siteStudioTitle">Studio: עריכת האתר</h3><p id="siteStudioScope" class="site-studio-scope"></p></div>
         <button type="button" id="siteStudioClose" class="btn btn-glass btn-sm" aria-label="סגור">✕</button>
       </div>
       <div class="modal-content site-studio-body">
         <label id="siteStudioTargetLabel" class="site-studio-field" hidden>האתר לעריכה<select id="siteStudioTarget" class="input-glass"></select></label>
-        <p class="muted-text">טיוטה לא משנה את מה שמוצג. ״החל״ מעדכן רק את האתר הפרטי שבחרת, ללא קישור שיתוף.</p>
+        <p class="muted-text">טיוטה נשמרת בנפרד. בדוק למעלה אם אתה עורך את האתר המשותף או את התצוגה הפרטית שלך לפני החלה.</p>
         <fieldset id="siteStudioForm">
           <legend>זהות, עיצוב ותפריט</legend><div id="siteStudioFields" class="site-studio-grid"></div>
           <div class="site-studio-section"><h3>קטלוג פתיחה</h3><button id="siteStudioAdd" type="button" class="btn btn-sm btn-accent">הוסף כותר</button></div>
@@ -673,7 +684,7 @@
           <div class="site-studio-actions site-studio-transfer">
             <button type="button" id="siteStudioReset" class="btn btn-glass btn-sm">טען ברירת מחדל לטיוטה</button>
             <button type="button" id="siteStudioLegacy" class="btn btn-glass btn-sm">טען עיצוב ישן מהמכשיר</button>
-            <label class="site-studio-field">ייבוא Studio ישן (JSON)<input id="siteStudioImport" type="file" accept=".json,application/json"></label>
+            <label id="siteStudioImportLabel" class="site-studio-field">ייבוא Studio ישן (JSON)<input id="siteStudioImport" type="file" accept=".json,application/json"></label>
           </div>
         </fieldset>
         <section id="siteStudioPreview" class="site-studio-preview" hidden aria-label="תצוגה מקדימה"></section>
@@ -682,6 +693,7 @@
         <div id="siteStudioStatus" role="status"></div>
         <div class="site-studio-actions">
            <button type="button" id="siteStudioSave" class="btn btn-glass btn-sm">שמור טיוטה</button>
+           <button type="button" id="siteStudioLive" class="btn btn-glass btn-sm" hidden>עריכה על גבי האתר</button>
            <button type="button" id="siteStudioShow" class="btn btn-glass btn-sm">תצוגה מקדימה</button>
            <button type="button" id="siteStudioApply" class="btn btn-accent btn-sm">החל באתר הפרטי</button>
            <button type="button" id="siteStudioRollback" class="btn btn-glass btn-sm">שחזר גרסה קודמת</button>
@@ -689,6 +701,11 @@
       </div>
     </div>
   </div>
+
+  <dialog id="visualInspector" class="director-inspector glass" dir="rtl" lang="he" aria-labelledby="visualInspectedName">
+    <div class="director-inspector-head"><h3 id="visualInspectedName"></h3><button type="button" id="visualInspectClose" class="btn btn-sm btn-glass" aria-label="סגור עריכת אובייקט">סגור</button></div>
+    <div id="visualInspectFields" class="director-inspector-fields"></div>
+  </dialog>
 
   <!-- התראות צפות (Toasts) -->
   <div id="toastContainer" class="toast-container"></div>

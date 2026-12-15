@@ -1,7 +1,8 @@
 import { createSiteStudio, clean as cleanSite } from "./site-studio.js";
+import { createVisualStudio, paintVisual } from './visual-studio.js';
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
 import {
-  getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, signOut, onAuthStateChanged
+  getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
 import {
   initializeFirestore, persistentLocalCache, memoryLocalCache,
@@ -11,8 +12,7 @@ import {
 
 // =========================================================================
 // ☁️ הגדרות Firebase לפרויקט החדש של Meir Director's Cut
-// החלף את הערכים כאן לאחר יצירת הפרויקט החדש לפי המדריך,
-// או הזן אותם ישירות במסך "חשבון" באפליקציה.
+// בעל הפרויקט בלבד: שמור את הגדרות הפרויקט הקיים. אין צורך להזין דבר במסך החשבון.
 // =========================================================================
 const DEFAULT_FIREBASE_CONFIG = {
   apiKey: "AIzaSyDFCsC4xvo0BAo_5dFVAi5UML8tOE4WBj4",
@@ -23,15 +23,13 @@ const DEFAULT_FIREBASE_CONFIG = {
   appId: "1:67021846339:web:d473c9a7cd1cc76639e1f6"
 };
 
-// כתובות מנהל (עוברות אישור אוטומטי גם מול חוקי Firestore)
-const ADMIN_EMAILS = [
-  "meirhadad74@gmail.com",
-  "meirhadad75@gmail.com"
-];
+const ADMIN_COLLECTION = "directorAdminsV1";
 
 const TMDB_IMG = "https://image.tmdb.org/t/p/";
 const STORAGE_KEYS = {
   LIBRARY: "mdc_library_v1",
+  CACHE_ACTOR: "mdc_cache_actor_v1",
+  GUEST_SEARCH_LANGUAGES: "mdc_guest_origin_languages_v1",
   LIBRARY_LAYOUT: "mdc_library_layout_v1",
   SETTINGS: "mdc_settings_v1",
   NOTIFIED_EPS: "mdc_notified_eps_v1",
@@ -237,7 +235,7 @@ const I18N = {
     testNotification: "בדוק התראה עכשיו",
     apiKeysTitle: "🔑 מפתחות API והגדרות (מסונכרן לענן)",
     apiKeysDesc: "כל המפתחות, ההגדרות וההיסטוריה נשמרים בצורה מאובטחת ומבודדת בחשבון ה-Google שלך ומסתנכרנים אוטומטית בין כל המכשירים.",
-    firebaseConfigLabel: "הגדרות Firebase Config (JSON — אופציונלי אם כבר הוטמע ב-app.js)",
+    cloudBackupScope: "Google מחבר אותך לסנכרון פרטי ב-Firebase: רשימות, הערות, פרקים, ציונים והגדרות. ייצוא קבצים נשאר מקומי.",
     saveSettings: "שמור הגדרות",
     testApis: "בדוק מפתחות",
     backupTitle: "📦 גיבוי וייבוא נתונים (JSON / TXT)",
@@ -365,7 +363,7 @@ const I18N = {
     testNotification: "Test Alert Now",
     apiKeysTitle: "🔑 API Keys & Settings (Cloud Synced)",
     apiKeysDesc: "All API keys, preferences, and feed history are securely stored in your private Google Cloud account and synced across all devices.",
-    firebaseConfigLabel: "Firebase Config (JSON — optional if already embedded in app.js)",
+    cloudBackupScope: "Google signs you in to private Firebase sync for lists, notes, episodes, ratings and settings. File exports stay local.",
     saveSettings: "Save Settings",
     testApis: "Test Keys",
     backupTitle: "📦 Backup & Restore (JSON / TXT)",
@@ -595,6 +593,15 @@ function saveKeysVault(settingsObj, allowExplicitEmpty = false) {
   try { localStorage.setItem(STORAGE_KEYS.KEYS_VAULT, JSON.stringify(next)); } catch {}
 }
 
+function cleanSearchLanguagePref(pref){
+  const codes=Array.isArray(pref?.codes)?[...new Set(pref.codes.filter(x=>typeof x==='string' && /^[a-z]{2}$/.test(x)))].slice(0,184):[];
+  const updatedAt=typeof pref?.updatedAt==='string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(pref.updatedAt)?pref.updatedAt:'';
+  return {codes,updatedAt};
+}
+function mergeSearchLanguagePref(local,cloud){
+  const a=cleanSearchLanguagePref(local),b=cleanSearchLanguagePref(cloud);
+  return b.updatedAt && b.updatedAt>=a.updatedAt?b:a;
+}
 function mergeSettingsPreserveKeys(localSet, cloudSet) {
   const localTs = localSet.updatedAt || "";
   const cloudTs = cloudSet.updatedAt || "";
@@ -619,7 +626,8 @@ function mergeSettingsPreserveKeys(localSet, cloudSet) {
       ? (cloudSet.uboStrictMode !== undefined ? cloudSet.uboStrictMode : localSet.uboStrictMode !== false)
       : (localSet.uboStrictMode !== false),
     customAdFilters: (preferCloud ? cloudSet.customAdFilters : localSet.customAdFilters) || localSet.customAdFilters || cloudSet.customAdFilters || "",
-    firebaseConfig: localSet.firebaseConfig || cloudSet.firebaseConfig || null,
+    firebaseConfig: localSet.firebaseConfig || null,
+    searchLanguagePref:mergeSearchLanguagePref(localSet.searchLanguagePref,cloudSet.searchLanguagePref),
     updatedAt: preferCloud ? cloudTs : (localTs || cloudTs || new Date().toISOString())
   };
 }
@@ -639,6 +647,7 @@ function loadSettings() {
       uboStrictMode: raw.uboStrictMode !== false,
       customAdFilters: raw.customAdFilters || "",
       firebaseConfig: raw.firebaseConfig || null,
+      searchLanguagePref:cleanSearchLanguagePref(raw.searchLanguagePref),
       updatedAt: raw.updatedAt || ""
     };
   } catch {
@@ -893,6 +902,7 @@ function loadSessionState() {
 }
 
 function saveSessionState(patch = {}) {
+  if(visualStudio?.active())return;
   const merged = { ...loadSessionState(), ...patch };
   safeStorageSet(STORAGE_KEYS.SESSION_STATE, JSON.stringify(merged));
 }
@@ -1090,6 +1100,7 @@ function showToast(message, type = "info", undoCb = null) {
 }
 
 function applyLanguage() {
+  if(visualStudio?.active())return;
   const lang = state.settings.lang;
   document.documentElement.lang = lang;
   document.documentElement.dir = lang === "he" ? "rtl" : "ltr";
@@ -1151,25 +1162,58 @@ function getActiveFirebaseConfig() {
   return null;
 }
 
-function parseFirebaseConfigInput(rawText) {
-  const text = (rawText || "").trim();
-  if (!text) return null;
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start === -1 || end === -1 || end <= start) {
-    throw new Error("לא נמצא אובייקט הגדרות תקין בתוך הטקסט");
+// On account changes, keep a local copy for the old account and stop it being merged into the new UID.
+// Existing untouched 5.7 caches have no owner stamp; the existing session claims them on first approved sync.
+const actorCacheParts = ['LIBRARY','LIBRARY_LAYOUT','FEED_MEMORY','NOTIFIED_EPS','DISMISSED_NOTIFS','SETTINGS','KEYS_VAULT','SYNC_QUEUE','SESSION_STATE','LAST_TRACK_CHECK'];
+let authEpoch=0, stopAdminRole=null, stopSharedSite=null, privilegedUid=null;
+function claimLocalCache(user){
+  const actor=`${getActiveFirebaseConfig().projectId}:${user.uid}`;
+  const previous=localStorage.getItem(STORAGE_KEYS.CACHE_ACTOR);
+  if(previous && previous!==actor){
+    const projectConfig=state.settings.firebaseConfig;
+    const record={};
+    for(const key of actorCacheParts)record[key]=localStorage.getItem(STORAGE_KEYS[key]);
+    try{
+      localStorage.setItem(`mdc_actor_cache:${previous}`,JSON.stringify(record));
+      const restored=JSON.parse(localStorage.getItem(`mdc_actor_cache:${actor}`)||'{}');
+      for(const key of actorCacheParts) {
+        if(typeof restored[key]==='string')localStorage.setItem(STORAGE_KEYS[key],restored[key]);
+        else localStorage.removeItem(STORAGE_KEYS[key]);
+      }
+      localStorage.removeItem(`mdc_actor_cache:${actor}`);
+    }catch{throw Error('local-cache-migration-failed');}
+    state.library=loadLocalLibrary();state.settings=loadSettings();state.settings.firebaseConfig=projectConfig;
+    const feed=loadFeedMemory();state.discoverPage=feed.discoverPage;state.seenKeys=new Set(feed.seenKeys);state.usedSeedKeys=new Set(feed.usedSeedKeys);
+    state.deck=[];state.syncQueue=loadSyncQueue();state.demoExhausted=false;state.swipeHistory=[];state.publicEntries=[];closeDetailModal({skipHistoryBack:true});
+    renderDeck();renderLibrary();renderStats();applyLanguage();refillDeckIfNeeded();
   }
-  let objStr = text.slice(start, end + 1)
-    .replace(/\/\/.*$/gm, "")
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/(['"])?([a-zA-Z0-9_]+)\1\s*:/g, '"$2":')
-    .replace(/'([^']*)'/g, '"$1"')
-    .replace(/,\s*}/g, "}");
-  const parsed = JSON.parse(objStr);
-  if (!parsed.apiKey || !parsed.authDomain || !parsed.projectId) {
-    throw new Error("חסרים שדות חובה (apiKey, authDomain, projectId)");
+  localStorage.setItem(STORAGE_KEYS.CACHE_ACTOR,actor);
+}
+function clearIdentityWatchers(){
+  stopAdminRole?.();stopAdminRole=null;
+  for(const key of ['unsubSnapshot','unsubUserDoc','unsubAdminUsers','unsubSelfAccess','unsubPublicMedia']){
+    state[key]?.();state[key]=null;
   }
-  return parsed;
+  state.adminUsers=[];document.getElementById('adminUsersList')?.replaceChildren();
+  document.getElementById('adminUsersPanel')?.classList.add('hidden');
+}
+async function resolveAdminRole(user, epoch) {
+  const token=await user.getIdTokenResult().catch(()=>null);
+  if(epoch!==authEpoch||state.user?.uid!==user.uid||token?.signInProvider!=='google.com'||token.claims.email_verified!==true)return;
+  const ref=doc(state.db,ADMIN_COLLECTION,user.uid);
+  const role=await getDocFromServer(ref).catch(()=>null);
+  if(epoch!==authEpoch||state.user?.uid!==user.uid)return;
+  privilegedUid=role?.exists()&&role.data().enabled===true?user.uid:null;
+  stopAdminRole=onSnapshot(ref,{includeMetadataChanges:true},snap=>{
+    if(epoch!==authEpoch||state.user?.uid!==user.uid||snap.metadata?.fromCache)return;
+    const next=snap.exists()&&snap.data().enabled===true?user.uid:null;
+    if(next===privilegedUid)return;
+    privilegedUid=next;
+    resetPersonalStudio();state.unsubAdminUsers?.();state.unsubAdminUsers=null;
+    document.getElementById('adminUsersList')?.replaceChildren();
+    document.getElementById('adminUsersPanel')?.classList.add('hidden');
+    handleSignedInUser(user);
+  },()=>{});
 }
 
 function initFirebaseIfConfigured() {
@@ -1195,20 +1239,18 @@ function initFirebaseIfConfigured() {
       }
 
 
-      getRedirectResult(state.auth).catch((err) => {
-        console.error("Google redirect login error:", err);
-        showToast(`שגיאה בהתחברות Google: ${err.code || err.message}`, "error");
-      });
-
+      stopSharedSite?.();
+      stopSharedSite=onSnapshot(sharedPublishedRef(state.db),snap=>setSharedAppearance(snapshotValue(snap)?.snapshot||null),()=>{});
       onAuthStateChanged(state.auth, async (user) => {
+        const epoch=++authEpoch;
         if ((state.user?.uid || null) !== (user?.uid || null)) resetAdvancedSearch({ clear: true, clearCache: true });
-        resetPersonalStudio();
-        state.isApproved = false;
-        state.user = user;
+        clearIdentityWatchers();
+        privilegedUid=null;state.isApproved=false;state.profileLoadedFromCloud=false;
+        state.user=user;resetPersonalStudio();renderSearchLanguagePicker();
         updateHeaderAvatar();
-        updateCmsAdminVisibility();
         if (user) {
-          await handleSignedInUser(user);
+          await resolveAdminRole(user,epoch);
+          if(epoch===authEpoch&&state.user?.uid===user.uid)await handleSignedInUser(user);
         } else {
           state.isApproved = false;
           if (state.unsubSnapshot) { state.unsubSnapshot(); state.unsubSnapshot = null; }
@@ -1238,12 +1280,21 @@ function initFirebaseIfConfigured() {
 
 async function handleSignedInUser(user) {
   const email = (user.email || "").toLowerCase();
-  const isAdmin = ADMIN_EMAILS.includes(email);
+  const isAdmin = isCurrentUserAdmin();
+  const epoch=authEpoch;
+  const stillHere=()=>epoch===authEpoch&&state.user?.uid===user.uid&&state.auth?.currentUser?.uid===user.uid;
 
   try {
+    if(!stillHere())return;
+    if(!user.emailVerified || !email){
+      document.getElementById("authGate").classList.remove("hidden");
+      const status=document.getElementById("authStatusMsg");status.textContent="נדרשת התחברות עם חשבון Google מאומת.";status.classList.remove("hidden");
+      document.getElementById("btnGateSignOut")?.classList.remove("hidden");return;
+    }
     const accessRef = doc(state.db, "allowedUsers", email);
 
     if (isAdmin) {
+      claimLocalCache(user);
       // מנהל מאושר מיידית — מתחילים סנכרון חי באפס המתנה בלי להיתקע על כתיבות מקדימות!
       state.isApproved = true;
       safeStorageSet(STORAGE_KEYS.ADMIN_KNOWN, "1");
@@ -1271,6 +1322,7 @@ async function handleSignedInUser(user) {
         pullAllMediaFromServer(user.uid, false)
       ]);
       // 2) רק לאחר שהמפתחות והספרייה נמשכו מהענן — מפעילים סנכרון חי ודוחפים שינויים מקומיים
+      if(!stillHere()||!state.isApproved)return;
       startRealtimeSync(user.uid);
       await flushPendingSync(user.uid);
       return;
@@ -1283,9 +1335,11 @@ async function handleSignedInUser(user) {
     } catch {
       accessSnap = await getDoc(accessRef);
     }
+    if(!stillHere())return;
     const status = accessSnap.exists() ? accessSnap.data().status : null;
 
     if (status === "approved") {
+      claimLocalCache(user);
       state.isApproved = true;
       updateCmsAdminVisibility();
       document.getElementById("authGate").classList.add("hidden");
@@ -1309,6 +1363,7 @@ async function handleSignedInUser(user) {
         syncUserProfileWithCloud(user.uid),
         pullAllMediaFromServer(user.uid, false)
       ]);
+      if(!stillHere()||!state.isApproved)return;
       startRealtimeSync(user.uid);
       await flushPendingSync(user.uid);
     } else {
@@ -1368,7 +1423,7 @@ function buildUserProfilePayload() {
       adBlockEnabled: state.settings.adBlockEnabled !== false,
       uboStrictMode: state.settings.uboStrictMode !== false,
       customAdFilters: state.settings.customAdFilters || "",
-      firebaseConfig: state.settings.firebaseConfig || null,
+      searchLanguagePref:cleanSearchLanguagePref(state.settings.searchLanguagePref),
       updatedAt: state.settings.updatedAt || new Date().toISOString()
     },
     feedMemory: {
@@ -1407,10 +1462,10 @@ async function fetchUserProfileViaRestApi(uid) {
   }
 }
 
-async function saveUserProfileToCloud(showErrorToast = false, forceExplicit = false) {
+async function saveUserProfileToCloud(showErrorToast = false) {
   if (!state.user || !state.isApproved || !state.db || !navigator.onLine) return false;
   // הגנת ברזל: לעולם לא כותבים הגדרות לענן לפני שהפרופיל הקיים נמשך ממנו (מונע מחיקת מפתחות!)
-  if (!state.profileLoadedFromCloud && !forceExplicit) return false;
+  if (!state.profileLoadedFromCloud || state.auth?.currentUser?.uid!==state.user.uid) return false;
   try {
     const userRef = doc(state.db, "users", state.user.uid);
     await setDoc(userRef, buildUserProfilePayload(), { merge: true });
@@ -1458,7 +1513,9 @@ async function syncUserProfileWithCloud(uid) {
   const prevTmdb = state.settings.tmdbKey || "";
   const prevLang = state.settings.lang || "he";
   const prevSearchSettings = ["tmdbKey", "mdblistKey", "omdbKey", "geminiKey", "region", "lang"].map(key => state.settings[key]);
+  if(state.auth?.currentUser?.uid!==uid||state.user?.uid!==uid||!state.isApproved)return;
   const cloudSettings = cloudData.settings || {};
+  const prevLanguageFilter=currentSearchLanguages().join(",");
 
   // מיזוג בטוח שמשמר מפתחות לא-ריקים משני הצדדים ולעולם לא דורס מפתח במחרוזת ריקה!
   const mergedSettings = mergeSettingsPreserveKeys(state.settings, cloudSettings);
@@ -1473,6 +1530,8 @@ async function syncUserProfileWithCloud(uid) {
   }
   state.profileLoadedFromCloud = true;
   saveSettingsToLocal(false);
+  if(prevLanguageFilter!==currentSearchLanguages().join(","))searchLanguageFiltersChanged();
+  renderSearchLanguagePicker();
 
   const cloudFeed = cloudData.feedMemory || {};
   state.discoverPage = Math.max(state.discoverPage || 1, Number(cloudFeed.discoverPage) || 1);
@@ -1491,7 +1550,7 @@ async function syncUserProfileWithCloud(uid) {
   safeStorageSet(STORAGE_KEYS.DISMISSED_NOTIFS, JSON.stringify(mergedDismissed));
   updateNotifBellBadge();
   // כותב חזרה לענן רק אם באמת יש מידע חדש/חסר בענן
-  if (!cloudExists || localHadNewerKeys || (state.settings.updatedAt > (cloudSettings.updatedAt || ""))) {
+  if (!cloudExists || localHadNewerKeys || (state.settings.updatedAt > (cloudSettings.updatedAt || "")) || cleanSearchLanguagePref(state.settings.searchLanguagePref).updatedAt > cleanSearchLanguagePref(cloudSettings.searchLanguagePref).updatedAt) {
     saveUserProfileToCloud(false);
   }
 
@@ -1587,6 +1646,7 @@ async function pullAllMediaFromServer(uid, forceRender = true) {
       return null;
     });
 
+    if(state.auth?.currentUser?.uid!==uid||state.user?.uid!==uid||!state.isApproved)return 0;
     if (Array.isArray(restDocs)) {
       state.isCloudSyncingMedia = false;
       applyCloudMediaSnapshot(restDocs, true, true);
@@ -1601,6 +1661,7 @@ async function pullAllMediaFromServer(uid, forceRender = true) {
     } catch {
       snap = await getDocs(colRef);
     }
+    if(state.auth?.currentUser?.uid!==uid||state.user?.uid!==uid||!state.isApproved)return 0;
     const fullDocs = snap.docs.map(d => ({ key: d.id, data: d.data(), removed: false }));
     state.isCloudSyncingMedia = false;
     applyCloudMediaSnapshot(fullDocs, true, true);
@@ -1613,7 +1674,7 @@ async function pullAllMediaFromServer(uid, forceRender = true) {
       showToast("🚫 חסומה גישה ל-Firestore: פרסם את firestore.rules המעודכן וודא שהמייל שלך מאושר", "error");
     }
     if (forceRender) { renderLibrary(); renderStats(); }
-    return 0;
+    return null;
   } finally {
     state.isCloudSyncingMedia = false;
   }
@@ -1691,10 +1752,14 @@ function startRealtimeSync(uid) {
     const cloudData = snap.data() || {};
 
     const cloudSettings = cloudData.settings || {};
-    if (cloudSettings.updatedAt && cloudSettings.updatedAt > (state.settings.updatedAt || "")) {
+    const cloudLanguagePref=cleanSearchLanguagePref(cloudSettings.searchLanguagePref);
+    if ((cloudSettings.updatedAt && cloudSettings.updatedAt > (state.settings.updatedAt || "")) || cloudLanguagePref.updatedAt>cleanSearchLanguagePref(state.settings.searchLanguagePref).updatedAt) {
+      const prevLanguageFilter=currentSearchLanguages().join(",");
       const prevTmdb = state.settings.tmdbKey || "";
       const prevLang = state.settings.lang || "he";
       state.settings = mergeSettingsPreserveKeys(state.settings, cloudSettings);
+      if(prevLanguageFilter!==currentSearchLanguages().join(","))searchLanguageFiltersChanged();
+      renderSearchLanguagePicker();
       saveSettingsToLocal(false);
       populateSettingsInputs();
       updateAdShieldUI();
@@ -1817,7 +1882,9 @@ async function deleteItemFromCloud(key) {
 }
 
 async function flushPendingSync(uid, showSuccessToast = false) {
-  if (!uid || !state.db || !navigator.onLine || state.isFlushingSync) return 0;
+  if (!uid || state.auth?.currentUser?.uid!==uid || !state.db || !navigator.onLine || state.isFlushingSync) return 0;
+  const queue=state.syncQueue;
+  const isCurrent=()=>state.auth?.currentUser?.uid===uid && queue===state.syncQueue && state.isApproved;
   const upsertKeys = Object.keys(state.syncQueue.upserts || {});
   const deleteKeys = Object.keys(state.syncQueue.deletes || {});
   const total = upsertKeys.length + deleteKeys.length;
@@ -1831,9 +1898,10 @@ async function flushPendingSync(uid, showSuccessToast = false) {
     const chunkSize = 8;
     for (let i = 0; i < deleteKeys.length; i += chunkSize) {
       await Promise.all(deleteKeys.slice(i, i + chunkSize).map(async (k) => {
+        if(!isCurrent())return;
         try {
           await deleteDoc(doc(state.db, "users", uid, "media", k));
-          delete state.syncQueue.deletes[k];
+          delete queue.deletes[k];
           syncedCount++;
         } catch (e) { console.warn("Retry delete skipped:", k, e); }
       }));
@@ -1841,8 +1909,9 @@ async function flushPendingSync(uid, showSuccessToast = false) {
 
     for (let i = 0; i < upsertKeys.length; i += chunkSize) {
       await Promise.all(upsertKeys.slice(i, i + chunkSize).map(async (k) => {
+        if(!isCurrent())return;
         const entry = state.library[k];
-        if (!entry) { delete state.syncQueue.upserts[k]; return; }
+        if (!entry) { delete queue.upserts[k]; return; }
         try {
           const clean = sanitizeForFirestore({
             ...entry,
@@ -1850,12 +1919,13 @@ async function flushPendingSync(uid, showSuccessToast = false) {
             updatedAt: entry.updatedAt || new Date().toISOString()
           });
           await setDoc(doc(state.db, "users", uid, "media", k), clean, { merge: true });
-          delete state.syncQueue.upserts[k];
+          delete queue.upserts[k];
           syncedCount++;
         } catch (e) { console.warn("Retry upsert skipped:", k, e); }
       }));
     }
 
+    if(!isCurrent())return syncedCount;
     saveSyncQueue();
     await saveUserProfileToCloud(false);
     if (syncedCount > 0 && showSuccessToast) {
@@ -1881,13 +1951,13 @@ async function pushLocalItemsToCloud(uid) {
 // 🛡️ ניהול משתמשים והרשאות (אדמין בלבד) + פתיחה אוטומטית בזמן אמת באישור
 // =========================================================================
 function isCurrentUserAdmin() {
-  return Boolean(state.user && ADMIN_EMAILS.includes((state.user.email || "").toLowerCase()));
+  return Boolean(state.user && privilegedUid===state.user.uid && state.user.emailVerified);
 }
 
 function watchOwnAccessStatus(user) {
   if (state.unsubSelfAccess) state.unsubSelfAccess();
   const email = (user.email || "").toLowerCase();
-  if (!email || ADMIN_EMAILS.includes(email)) return;
+  if (!email || isCurrentUserAdmin()) return;
 
   state.unsubSelfAccess = onSnapshot(doc(state.db, "allowedUsers", email), (snap) => {
     const newStatus = snap.exists() ? snap.data().status : null;
@@ -1968,7 +2038,7 @@ function renderAdminUsersPanel() {
 
   listEl.innerHTML = filtered.map(u => {
     const email = (u.email || u.emailId || "").toLowerCase();
-    const isAdminRow = ADMIN_EMAILS.includes(email);
+    const isAdminRow = u.uid===state.user?.uid;
     const statusBadge = u.status === "approved"
       ? `<span class="badge badge-ongoing">🟢 מאושר</span>`
       : u.status === "rejected"
@@ -1979,7 +2049,7 @@ function renderAdminUsersPanel() {
     return `
       <div class="admin-user-row">
         <div class="admin-user-info">
-          <img src="${u.photoURL || "./icon.svg"}" alt="User" />
+          <img src="${escapeHtml(u.photoURL || "./icon.svg")}" alt="User" />
           <div style="min-width:0;">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               <strong>${escapeHtml(u.displayName || email)}</strong>
@@ -2012,7 +2082,8 @@ function renderAdminUsersPanel() {
 async function setUserAccessStatus(emailRaw, newStatus) {
   if (!isCurrentUserAdmin() || !state.db) return;
   const email = (emailRaw || "").trim().toLowerCase();
-  if (!email) return;
+  if (!/^[^@/\s]+@[^@/\s]+\.[^@/\s]+$/.test(email)||email.length>254) return showToast("הזן כתובת מייל תקינה", "error");
+  if(newStatus!=="approved"&&email===(state.user?.email||"").toLowerCase())return;
   try {
     await setDoc(doc(state.db, "allowedUsers", email), {
       email,
@@ -2030,7 +2101,7 @@ async function setUserAccessStatus(emailRaw, newStatus) {
 async function deleteUserAccess(emailRaw) {
   if (!isCurrentUserAdmin() || !state.db) return;
   const email = (emailRaw || "").trim().toLowerCase();
-  if (!email || ADMIN_EMAILS.includes(email)) return;
+  if (!email || email===(state.user?.email||"").toLowerCase()) return;
   try {
     await deleteDoc(doc(state.db, "allowedUsers", email));
     showToast(`נמחק מרשימת המשתמשים: ${email}`, "info");
@@ -2041,16 +2112,7 @@ async function deleteUserAccess(emailRaw) {
 
 async function signInWithGoogle() {
   if (!getActiveFirebaseConfig()) {
-    switchView("account");
-    document.getElementById("authGate").classList.add("hidden");
-    const fbBox = document.getElementById("inputFirebaseJson");
-    if (fbBox) {
-      fbBox.scrollIntoView({ behavior: "smooth", block: "center" });
-      fbBox.focus();
-      fbBox.classList.add("input-highlight");
-      setTimeout(() => fbBox.classList.remove("input-highlight"), 3500);
-    }
-    showToast("הדבק כאן את ה-Firebase Config מ-Firebase Console ולחץ 'שמור הגדרות'", "info");
+    showToast("סנכרון ענן עדיין לא הוגדר על ידי בעל האתר.", "info");
     return;
   }
 
@@ -2067,8 +2129,7 @@ async function signInWithGoogle() {
   } catch (err) {
     console.error("Google Sign-In error:", err);
     if (err.code === "auth/popup-blocked" || err.code === "auth/operation-not-supported-in-this-environment") {
-      showToast("החלון הקופץ נחסם — מעביר להתחברות מלאה בדף...", "info");
-      await signInWithRedirect(state.auth, provider);
+      showToast("אפשר חלונות קופצים לאתר או פתח אותו ישירות ב־Chrome/Safari ונסה שוב.", "info");
       return;
     }
     if (err.code === "auth/unauthorized-domain") {
@@ -2076,7 +2137,7 @@ async function signInWithGoogle() {
     } else if (err.code === "auth/operation-not-allowed") {
       showToast("התחברות Google לא מופעלת ב-Firebase! הפעל אותה ב-Authentication -> Sign-in method", "error");
     } else if (err.code === "auth/invalid-api-key") {
-      showToast("מפתח ה-apiKey ב-Firebase Config שגוי — הדבק מחדש מ-Firebase Console", "error");
+      showToast("הגדרות Firebase של האתר אינן תקינות. פנה לבעל האתר", "error");
     } else if (err.code !== "auth/popup-closed-by-user") {
       showToast(`שגיאה בהתחברות: ${err.code || err.message}`, "error");
     }
@@ -2087,24 +2148,32 @@ async function signOutAndClean() {
   if (!state.auth) return;
   resetAdvancedSearch({ clear: true, clearCache: true });
   const approvedAccount = state.isApproved;
+  const configBeforeSignOut=state.settings.firebaseConfig;
   resetPersonalStudio();
   try {
     if (approvedAccount && state.user) {
       await flushPendingSync(state.user.uid, false);
-      await saveUserProfileToCloud(false);
+      const profileSaved=await saveUserProfileToCloud(false);
+      if(getPendingSyncCount()||!profileSaved){
+        const proceed=confirm("סנכרון הענן לא הושלם. ההתנתקות תנקה את העותק המקומי של החשבון. אפשר לבטל, להוריד גיבוי JSON מהחשבון ואז להתנתק. להתנתק בכל זאת?");
+        if(!proceed){updateCmsAdminVisibility();return;}
+      }
     }
    if (state.unsubSnapshot) { state.unsubSnapshot(); state.unsubSnapshot = null; }
     if (state.unsubUserDoc) { state.unsubUserDoc(); state.unsubUserDoc = null; }
     if (state.unsubAdminUsers) { state.unsubAdminUsers(); state.unsubAdminUsers = null; }
     if (state.unsubSelfAccess) { state.unsubSelfAccess(); state.unsubSelfAccess = null; }
     if (state.unsubPublicMedia) { state.unsubPublicMedia(); state.unsubPublicMedia = null; }
+    stopSharedSite?.();stopSharedSite=null;
     await signOut(state.auth);
     if (approvedAccount) {
+      localStorage.removeItem(STORAGE_KEYS.CACHE_ACTOR);
       localStorage.removeItem(STORAGE_KEYS.LIBRARY);
       localStorage.removeItem(STORAGE_KEYS.FEED_MEMORY);
       localStorage.removeItem(STORAGE_KEYS.NOTIFIED_EPS);
       localStorage.removeItem(STORAGE_KEYS.DISMISSED_NOTIFS);
       localStorage.removeItem(STORAGE_KEYS.SETTINGS);
+      if(configBeforeSignOut)safeStorageSet(STORAGE_KEYS.SETTINGS,JSON.stringify({firebaseConfig:configBeforeSignOut}));
       localStorage.removeItem(STORAGE_KEYS.KEYS_VAULT);
       localStorage.removeItem(STORAGE_KEYS.SYNC_QUEUE);
       localStorage.removeItem(STORAGE_KEYS.SESSION_STATE);
@@ -6621,6 +6690,7 @@ function renderSearchResultCards(grid, results, { append = false, ratings, searc
     const scale = ratingSource === "tvmaze" ? 10 : searchRatingMax(ratingSource);
     const sources = checked?.sources || [];
     const details = sources.map(key => search?.sourceLabels[key]).filter(Boolean).join(", ");
+    const languageLabel=it._searchVerifiedLanguage?new Intl.DisplayNames([state.settings.lang],{type:"language"}).of(it._searchVerifiedLanguage):"";
     const display = score != null ? `${score}/${scale}` : "";
     const badgeTitle = [label, display, details].filter(Boolean).join(" · ");
     const sourceLine = details && ratingSource === "any" ? details
@@ -6636,7 +6706,7 @@ function renderSearchResultCards(grid, results, { append = false, ratings, searc
         </div>
         <div class="media-body">
           <div class="media-title" data-pick-key="${escapeHtml(k)}">${escapeHtml(it.title || it.name)}</div>
-          <div class="media-sub">${escapeHtml(yr)}</div>
+          <div class="media-sub">${escapeHtml([yr,languageLabel].filter(Boolean).join(" · "))}</div>
           ${sourceLine && display ? `<div class="media-sub" title="${escapeHtml(badgeTitle)}">${escapeHtml(sourceLine)}</div>` : ""}
         </div>
       </div>
@@ -6663,7 +6733,6 @@ async function openPersonFilmography(actorId, actorName) {
   document.getElementById("searchPerson").value = actorName || "";
   document.getElementById("searchProvider").value = "";
   document.getElementById("searchGenre").value = "";
-  document.getElementById("searchOriginalLanguage").value = "";
   document.getElementById("searchOriginCountry").value = "";
   document.getElementById("searchMinRating").value = "";
   resetAdvancedSearch();
@@ -6739,7 +6808,6 @@ async function openGenreDiscovery(genreId, genreName, preferredType = "all") {
   document.getElementById("searchYear").value = "";
   document.getElementById("searchPerson").value = "";
   document.getElementById("searchProvider").value = "";
-  document.getElementById("searchOriginalLanguage").value = "";
   document.getElementById("searchOriginCountry").value = "";
   document.getElementById("searchMinRating").value = "";
   resetAdvancedSearch();
@@ -6830,7 +6898,6 @@ async function openUniverseCollection(item) {
   document.getElementById("searchPerson").value = "";
   document.getElementById("searchProvider").value = "";
   document.getElementById("searchGenre").value = "";
-  document.getElementById("searchOriginalLanguage").value = "";
   document.getElementById("searchOriginCountry").value = "";
   document.getElementById("searchMinRating").value = "";
   resetAdvancedSearch();
@@ -6974,7 +7041,7 @@ async function collectKeylessSearchCandidates(search) {
 
   // 1) TVMaze — כל הסדרות בעולם (חינמי ללא מפתח)
   if (wantTv && navigator.onLine) {
-    const languageBrowse = !rawSearch && !genre && !year && search.originalLanguage && !search.originCountry;
+    const languageBrowse = !rawSearch && search.originalLanguages.length > 0 && !search.originCountry;
     const tvmazeUrl = languageBrowse ? `https://api.tvmaze.com/shows?page=${search.keylessPage}`
       : `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(searchTermEn)}`;
     reqs.push(
@@ -6997,7 +7064,8 @@ async function collectKeylessSearchCandidates(search) {
           return {
             id: `tvm_${s.id}`,
             _tvmazeId: s.id,
-            original_language: SEARCH_ENGLISH_LANGUAGE_CODES.get(String(s.language || "").toLowerCase()) || "",
+            original_language: SEARCH_ENGLISH_LANGUAGE_CODES.get(String(s.language || "").trim().toLowerCase()) || "",
+            _searchOriginSource: "tvmaze",
             _officialSite: s.officialSite || "",
             media_type: "tv",
             imdb_id: s.externals?.imdb || "",
@@ -7116,6 +7184,7 @@ const SEARCH_BATCH_SIZE = 12;
 const SEARCH_MAX_CHECKS_PER_CLICK = 60;
 const SEARCH_VISIBLE_GOAL = 6;
 const SEARCH_PAGE_READS_PER_CLICK = 5;
+const SEARCH_LANES_PER_PAGE = 4;
 const SEARCH_LANGUAGE_CODES = "aa ab ae af ak am an ar as av ay az ba be bg bh bi bm bn bo br bs ca ce ch co cr cs cu cv cy da de dv dz ee el en eo es et eu fa ff fi fj fo fr fy ga gd gl gn gu gv ha he hi ho hr ht hu hy hz ia id ie ig ii ik io is it iu ja jv ka kg ki kj kk kl km kn ko kr ks ku kv kw ky la lb lg li ln lo lt lu lv mg mh mi mk ml mn mr ms mt my na nb nd ne ng nl nn no nr nv ny oc oj om or os pa pi pl ps pt qu rm rn ro ru rw sa sc sd se sg si sk sl sm sn so sq sr ss st su sv sw ta te tg th ti tk tl tn to tr ts tt tw ty ug uk ur uz ve vi vo wa wo xh yi yo za zh zu".split(" ");
 const SEARCH_COUNTRY_CODES = "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW".split(" ");
 const SEARCH_MDB_SOURCES = Object.freeze({
@@ -7130,23 +7199,71 @@ let nextJikanSearchAt = 0;
 
 function searchLanguage(he, en) { return state.settings.lang === "he" ? he : en; }
 
-function updateSearchOriginOptions() {
-  const language = state.settings.lang === "he" ? "he" : "en";
-  for (const [id, type, codes, label, prompt] of [
-    ["searchOriginalLanguage", "language", SEARCH_LANGUAGE_CODES,
-      searchLanguage("שפת מקור", "Original language"), searchLanguage("כל השפות", "Any language")],
-    ["searchOriginCountry", "region", SEARCH_COUNTRY_CODES,
-      searchLanguage("ארץ מקור", "Country of origin"), searchLanguage("כל המדינות", "Any country")]
-  ]) {
-    const select = document.getElementById(id);
-    const previous = select.value;
-    const names = new Intl.DisplayNames([language], { type });
-    const options = codes.map(code => new Option(names.of(code), code));
-    options.sort((a, b) => a.text.localeCompare(b.text, language));
-    select.previousElementSibling.textContent = label;
-    select.replaceChildren(new Option(prompt, ""), ...options);
-    select.value = codes.includes(previous) ? previous : "";
+function currentSearchLanguages(){
+  let pref=state.settings.searchLanguagePref;
+  if(!state.user||!state.isApproved){
+    try{pref=JSON.parse(localStorage.getItem(STORAGE_KEYS.GUEST_SEARCH_LANGUAGES)||'null');}catch{pref=null;}
   }
+  return cleanSearchLanguagePref(pref).codes.filter(code=>SEARCH_LANGUAGE_CODES.includes(code));
+}
+function searchLanguageFiltersChanged(){
+  if(!activeSearch)return;
+  resetAdvancedSearch({clear:true});
+  document.getElementById('searchResultsStatus').textContent=searchLanguage('לחץ על חפש כדי להחיל את המסננים.','Select Search to apply these filters.');
+}
+function setSearchLanguages(codes){
+  const next=cleanSearchLanguagePref({codes,updatedAt:new Date().toISOString()});
+  if(currentSearchLanguages().join(',')===next.codes.join(','))return;
+  if(state.user&&state.isApproved){
+    state.settings.searchLanguagePref=next;state.settings.updatedAt=next.updatedAt;saveSettingsToLocal();scheduleUserProfileCloudSave();
+  }else if(!safeStorageSet(STORAGE_KEYS.GUEST_SEARCH_LANGUAGES,JSON.stringify(next))){
+    showToast(searchLanguage('אחסון הדפדפן חסום. הבחירה לא נשמרה.','Browser storage is unavailable; selection was not saved.'),'error');
+  }
+  renderSearchLanguagePicker();searchLanguageFiltersChanged();
+}
+let searchPickerLang='';
+function renderSearchLanguagePicker(){
+  const picker=document.getElementById('searchOriginalLanguage'),list=document.getElementById('searchLanguageOptions');
+  const lang=state.settings.lang==='he'?'he':'en';
+  const localized=new Intl.DisplayNames([lang],{type:'language'}),english=new Intl.DisplayNames(['en'],{type:'language'});
+  const clear=document.getElementById('searchLanguagesClear'),finder=document.getElementById('searchLanguageFind');
+  if(searchPickerLang!==lang){
+    searchPickerLang=lang;
+    const inputs=SEARCH_LANGUAGE_CODES.map(code=>[code,localized.of(code)]).sort((a,b)=>a[1].localeCompare(b[1],lang));
+    list.replaceChildren(...inputs.map(([code,label])=>{
+      const option=document.createElement('label'),box=document.createElement('input');
+      option.dataset.languageSearch=`${label} ${english.of(code)} ${code}`.toLowerCase();
+      box.type='checkbox';box.value=code;box.dataset.originLanguage=code;
+      option.append(box,document.createTextNode(label));return option;
+    }));
+  }
+  const selected=currentSearchLanguages();
+  for(const box of list.querySelectorAll('input'))box.checked=selected.includes(box.value);
+  const query=finder.value.trim().toLowerCase();
+  for(const option of list.children)option.hidden=Boolean(query&&!option.dataset.languageSearch.includes(query));
+  const summary=document.getElementById('searchLanguageSummary');
+  summary.textContent=selected.length ? searchLanguage(`${selected.length} שפות נבחרו`,`${selected.length} selected`) : searchLanguage('כל השפות','Any language');
+  const placeholder=searchLanguage('חפש שפה','Find a language');
+  finder.placeholder=placeholder;document.getElementById('searchLanguageFindLabel').textContent=placeholder;
+  clear.textContent=searchLanguage('נקה בחירת שפות','Clear languages');clear.disabled=!selected.length;
+  const chips=document.getElementById('searchLanguageChips');
+  chips.replaceChildren(...selected.map(code=>{
+    const x=document.createElement('button'),name=localized.of(code);x.type='button';x.className='search-language-chip';
+    x.textContent=`${name} ×`;x.setAttribute('aria-label',searchLanguage(`הסר ${name}`,`Remove ${name}`));
+    x.onclick=()=>{setSearchLanguages(currentSearchLanguages().filter(v=>v!==code));picker.querySelector('summary').focus();};return x;
+  }));
+}
+function updateSearchOriginOptions(){
+  const lang=state.settings.lang==='he'?'he':'en';
+  document.getElementById('searchOriginalLanguageLabel').textContent=searchLanguage('שפות מקור','Original languages');
+  renderSearchLanguagePicker();
+  const select=document.getElementById('searchOriginCountry'),previous=select.value;
+  const names=new Intl.DisplayNames([lang],{type:'region'});
+  const options=SEARCH_COUNTRY_CODES.map(code=>new Option(names.of(code),code));
+  options.sort((a,b)=>a.text.localeCompare(b.text,lang));
+  select.previousElementSibling.textContent=searchLanguage('ארץ מקור','Country of origin');
+  select.replaceChildren(new Option(searchLanguage('כל המדינות','Any country'),''),...options);
+  select.value=SEARCH_COUNTRY_CODES.includes(previous)?previous:'';
 }
 
 const SEARCH_ENGLISH_LANGUAGE_CODES = (() => {
@@ -7416,53 +7533,79 @@ async function searchMdbLookup(search, lookup, tmdbId, imdbId, media) {
   return searchJson(search, `https://mdblist.com/api/?apikey=${apiKey}&${legacyQuery}`, "MDBList");
 }
 
+function verifiedLanguageCode(value){
+  if(typeof value!=='string')return '';
+  const code=value.trim().toLowerCase();
+  const normalized=({iw:'he',in:'id',ji:'yi'})[code]||code;
+  return SEARCH_LANGUAGE_CODES.includes(normalized)?normalized:'';
+}
+async function contradictsTvmazeLanguage(search, details, lang){
+  const external=details?.external_ids;
+  const imdb=external?.imdb_id,tvdb=external?.tvdb_id;
+  const key=/^tt\d+$/.test(imdb||'')?'imdb':(/^\d+$/.test(String(tvdb||''))?'thetvdb':'');
+  if(!key)return false;
+  const id=key==='imdb'?imdb:String(tvdb);
+  const exact=await searchJson(search,`https://api.tvmaze.com/lookup/shows?${key}=${encodeURIComponent(id)}`,'TVMaze',{timeout:2600});
+  if(String(exact?.externals?.[key])!==id)return false;
+  const independent=SEARCH_ENGLISH_LANGUAGE_CODES.get(String(exact?.language||'').trim().toLowerCase());
+  return Boolean(independent&&independent!==lang);
+}
 async function assessSearchCandidate(search, item) {
   if (!searchIsCurrent(search)) return null;
-  const { source, minRating, provider, personId, originalLanguage, originCountry } = search;
+  const { source, minRating, provider, personId, originalLanguages, originCountry } = search;
   const type = item.media_type;
   const tmdbId = /^\d+$/.test(String(item.id)) ? String(item.id) : "";
   const saved = state.library[itemKey(type, item.id)];
-  const origin = { ...saved, ...item };
-  let lang = origin.original_language || saved?.original_language;
-  let countries = searchOriginCountries(origin);
+  const liveLanguage= ['tmdb','tvmaze'].includes(item._searchOriginSource)?verifiedLanguageCode(item.original_language):'';
+  let lang = liveLanguage;
+  let countries = searchOriginCountries(item);
   if (!countries.length && saved) countries = searchOriginCountries(saved);
   let details = null;
+  const needsLanguage = originalLanguages.length > 0;
   const needProvider = provider && !item._searchProviderVerified;
   const needPerson = personId && !item._searchPersonVerified;
-  const needOrigin = (originalLanguage && !lang && !item._searchLanguageVerified)
-    || (originCountry && !countries.length && !item._searchCountryVerified);
-  if ((originalLanguage && lang && lang !== originalLanguage)
-    || (originCountry && countries.length && !countries.includes(originCountry))) return null;
-  if (needProvider || needPerson || (needOrigin && tmdbId && search.settings.tmdbKey)) {
-    if (!tmdbId || !search.settings.tmdbKey) return null;
-    const append = [];
-    if (needProvider) append.push("watch/providers");
-    if (needPerson) append.push(type === "tv" ? "aggregate_credits" : "credits");
-    // Reuse this same response's external IDs if a subsequent score lookup needs them.
-    if (minRating !== null && search.settings.omdbKey) append.push("external_ids");
-    details = await searchTmdb(search, `/${type}/${tmdbId}`, { append_to_response: append.join(",") });
-    if (!details) return null;
-    if (needProvider) {
-      const region = details["watch/providers"]?.results?.[search.settings.region || "IL"];
-      if (!["flatrate", "rent", "buy", "ads", "free"].some(kind => region?.[kind]?.some(p => String(p.provider_id) === provider))) return null;
+  const fetchLanguage = needsLanguage && item._searchOriginSource !== 'tvmaze';
+  const fetchCountry = originCountry && !countries.length;
+  if((needsLanguage&&liveLanguage&&!originalLanguages.includes(liveLanguage)) || (originCountry&&countries.length&&!countries.includes(originCountry)))return null;
+  if(needProvider||needPerson||((fetchLanguage||fetchCountry)&&tmdbId&&search.settings.tmdbKey)){
+    if(!tmdbId||!search.settings.tmdbKey)return null;
+    const append=[];
+    if(needProvider)append.push('watch/providers');
+    if(needPerson)append.push(type==='tv'?'aggregate_credits':'credits');
+    if((fetchLanguage&&type==='tv')||(minRating!==null&&search.settings.omdbKey))append.push('external_ids');
+    details=await searchTmdb(search,`/${type}/${tmdbId}`,{append_to_response:append.join(',')});
+    if(!details||String(details.id)!==tmdbId){ if(needsLanguage)search.unknownOrigin++;return null; }
+    if(needProvider){
+      const region=details['watch/providers']?.results?.[search.settings.region||'IL'];
+      if(!['flatrate','rent','buy','ads','free'].some(kind=>region?.[kind]?.some(p=>String(p.provider_id)===provider)))return null;
     }
-    if (needPerson && !searchHasPersonCredit(details, personId)) return null;
-    lang ||= details.original_language;
-    if (!countries.length) countries = searchOriginCountries(details);
+    if(needPerson&&!searchHasPersonCredit(details,personId))return null;
+    const detailLang=verifiedLanguageCode(details.original_language);
+    if(needsLanguage&&(!detailLang||(liveLanguage&&liveLanguage!==detailLang))){search.unknownOrigin++;return null;}
+    lang=detailLang||lang;
+    const detailCountries=searchOriginCountries(details);
+    if(detailCountries.length)countries=detailCountries;
+  }else if(fetchLanguage){
+    // Neither a requested-lane flag, a saved label, nor a localized title can prove origin.
+    search.unknownOrigin++;return null;
   }
-  if ((originalLanguage && (lang ? lang !== originalLanguage : !item._searchLanguageVerified))
-    || (originCountry && (countries.length ? !countries.includes(originCountry) : !item._searchCountryVerified))) {
-    if ((originalLanguage && !lang && !item._searchLanguageVerified)
-      || (originCountry && !countries.length && !item._searchCountryVerified)) search.unknownOrigin++;
+  if((needsLanguage&&!originalLanguages.includes(lang))||(originCountry&&!countries.includes(originCountry))){
+    if((needsLanguage&&!lang)||(originCountry&&!countries.length))search.unknownOrigin++;
     return null;
   }
-  if (minRating === null) return { item, score: null, sources: [] };
-  // Keep the Lists score for a saved title when one exists. Missing sources or new titles still get live lookups.
-  if (saved && source !== "any" && searchSavedScore(saved, source) !== null) {
-    const savedRatings = searchCandidateRatings(saved);
-    return source === "unified"
-      ? { item, score: getUnifiedScore(saved).score, sources: Object.keys(savedRatings), saved: true }
-      : { ...searchRatingResult(item, source, savedRatings), saved: true };
+  const finish=async result=>{
+    if(needsLanguage&&(minRating===null||(result.score!==null&&result.score>=minRating))){
+      if(type==='tv'&&details&&await contradictsTvmazeLanguage(search,details,lang)){search.unknownOrigin++;return null;}
+      return {...result, item:{...result.item,original_language:lang,_searchVerifiedLanguage:lang}};
+    }
+    return result;
+  };
+  if(minRating===null)return finish({item,score:null,sources:[]});
+  // Scores may come from a saved list or a rating service; none of those scores establishes original language.
+  if(saved&&source!=='any'&&searchSavedScore(saved,source)!==null){
+    const savedRatings=searchCandidateRatings(saved);
+    return finish(source==='unified' ? {item,score:getUnifiedScore(saved).score,sources:Object.keys(savedRatings),saved:true}
+      : {...searchRatingResult(item,source,savedRatings),saved:true});
   }
   const ratings = { ...searchCandidateRatings(item), ...(saved ? searchCandidateRatings(saved) : {}) };
   if (ratings.tmdb === undefined && tmdbId && details) {
@@ -7508,11 +7651,11 @@ async function assessSearchCandidate(search, item) {
     const malScore = await searchMalScore(search, { ...item, original_language: lang }, malIdFromItem || mdb?.ids?.mal || item.ratings?.malId || saved?.ratings?.malId);
     if (malScore !== null) ratings.mal = malScore;
   }
-  return searchRatingResult(item, source, ratings, readRatingValue(item.ratings?.unified, 100));
+  return finish(searchRatingResult(item, source, ratings, readRatingValue(item.ratings?.unified, 100)));
 }
 
 function prepareSearchTmdbRows(data, type, flags = {}) {
-  return (Array.isArray(data?.results) ? data.results : []).filter(Boolean).map(x => ({ ...x, ...flags, media_type: x.media_type || type }))
+  return (Array.isArray(data?.results) ? data.results : []).filter(Boolean).map(x => ({ ...x, ...flags, _searchOriginSource:"tmdb", media_type: x.media_type || type }))
     .filter(x => x.id && ["movie", "tv"].includes(x.media_type));
 }
 
@@ -7520,7 +7663,8 @@ function searchCheapFilters(search, item) {
   const { year, type, genre, isKeyless } = search;
   if (type !== "all" && item.media_type !== type) return false;
   if (year && searchReleaseYear(item) !== year) return false;
-  if (search.originalLanguage && item.original_language && item.original_language !== search.originalLanguage) return false;
+  const knownLang=['tmdb','tvmaze'].includes(item._searchOriginSource)?verifiedLanguageCode(item.original_language):'';
+  if(search.originalLanguages.length&&knownLang&&!search.originalLanguages.includes(knownLang))return false;
   const countries = searchOriginCountries(item);
   if (search.originCountry && countries.length && !countries.includes(search.originCountry)) return false;
   if (!genre) return true;
@@ -7580,27 +7724,29 @@ async function correctSearchTitle(search) {
 }
 
 function searchSavedCandidates(search) {
-  const { query, source, minRating, originalLanguage, originCountry } = search;
+  const { query, source, minRating, originCountry } = search;
   return Object.values(state.library).filter(item => {
     if (!item?.id || !["movie", "tv"].includes(item.media_type)) return false;
     if (query && !fuzzyMatchesQuery([item.title, item.original_title, item.en_title].filter(Boolean).join(" "), query)) return false;
     if (!searchCheapFilters(search, item)) return false;
-    if (originalLanguage && item.original_language && item.original_language !== originalLanguage) return false;
+    // An old saved label is not used as origin proof. Exact TMDB details will be checked if available.
     const countries = searchOriginCountries(item);
     if (originCountry && countries.length && !countries.includes(originCountry)) return false;
     if (minRating === null) return search.isKeyless;
     const score = searchSavedScore(item, source);
     return score !== null && score >= minRating;
-  }).sort((a, b) => (searchSavedScore(b, source) ?? 0) - (searchSavedScore(a, source) ?? 0));
+  }).map(item=>({...item,_searchOriginSource:"saved"})).sort((a, b) => (searchSavedScore(b, source) ?? 0) - (searchSavedScore(a, source) ?? 0));
 }
 
-function makeSearchCatalogLanes({ query, personName, type, minRating }) {
+function makeSearchCatalogLanes({ query, personName, type, minRating, originalLanguages }) {
   if (query || personName) return [];
   const types = type === "all" ? ["movie", "tv"] : [type];
   // Good TMDB scores surface faster, but are NOT a minimum for other providers.
   // The independent broader lane continues to surface titles regardless of their TMDB score or vote count.
   const ranks = minRating === null ? ["popular"] : ["rated", "popular"];
-  return ranks.flatMap(rank => types.map(media => ({ rank, media, page: 1 })));
+  // TMDB accepts a single original-language code. Separate cursors give OR behavior without assuming undocumented syntax.
+  const languages=originalLanguages.length?originalLanguages:[''];
+  return ranks.flatMap(rank=>languages.flatMap(language=>types.map(media=>({rank,media,language,page:1}))));
 }
 
 function interleaveSearchRows(batches) {
@@ -7615,6 +7761,8 @@ function nextSearchBatch(search, limit) {
     const pool = search.savedPending.length && (!search.pending.length || search.nextSaved)
       ? search.savedPending : search.pending;
     let item = pool.shift();
+    // Keyless saved records have no fresh source of original-language metadata; do not suppress a later matched live record.
+    if(pool===search.savedPending&&search.originalLanguages.length&&search.isKeyless){search.unknownOrigin++;continue;}
     const keys = [itemKey(item.media_type, item.id)];
     if (pool === search.savedPending) {
       const catalogIndex = search.pending.findIndex(other => itemKey(other.media_type, other.id) === keys[0]);
@@ -7646,7 +7794,7 @@ async function loadSearchCandidatePage(search) {
     search.finished = !search.keylessContinue && !search.catalogIncomplete;
     return;
   }
-  const { query, year, type, genre, provider, personName, originalLanguage, originCountry } = search;
+  const { query, year, type, genre, provider, personName, originCountry } = search;
   if (personName && !search.personId) {
     const data = await searchTmdb(search, "/search/person", { query: personName }, { required: true });
     const person = data?.results?.[0];
@@ -7663,7 +7811,7 @@ async function loadSearchCandidatePage(search) {
     const data = await searchTmdb(search, `/person/${search.personId}/combined_credits`, {}, { required: true });
     const combined = [...(data?.cast || []), ...(data?.crew || []).filter(searchIsDirector)]
       .filter(item => item.id && ["movie", "tv"].includes(item.media_type))
-      .map(item => ({ ...item, _searchPersonVerified: true }))
+      .map(item => ({ ...item, _searchOriginSource:"tmdb", _searchPersonVerified: true }))
       .filter(item => searchCheapFilters(search, item));
     combined.sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
     search.pending.push(...combined);
@@ -7682,16 +7830,16 @@ async function loadSearchCandidatePage(search) {
     search.catalogCapped ||= search.page === 500 && candidatePage.pages > 500;
     search.finished = search.page >= Math.min(500, candidatePage.pages);
   } else {
-    const lanes = search.lanes.filter(lane => lane.page);
+    const lanes=search.lanes.splice(0,SEARCH_LANES_PER_PAGE);
     const batches = await Promise.all(lanes.map(async lane => {
-      const { media, page, rank } = lane;
+      const { media, page, rank, language } = lane;
       const genres = mapGenresForMediaType([Number(genre)], media);
       if (genre && !genres.length) return { lane, next: 0, rows: [] };
       try {
         const data = await searchTmdb(search, `/discover/${media}`, {
           page, sort_by: rank === "rated" ? "vote_average.desc" : "popularity.desc", with_genres: genre ? genres.join("|") : "",
           with_watch_providers: provider, watch_region: provider ? search.settings.region || "IL" : "",
-          with_original_language: originalLanguage, with_origin_country: originCountry,
+          with_original_language: language, with_origin_country: originCountry,
           "vote_average.gte": search.source === "tmdb" ? search.minRating : null,
           "vote_count.gte": rank === "rated" ? (media === "movie" ? 40 : 15) : "",
           primary_release_year: media === "movie" ? year : "", first_air_date_year: media === "tv" ? year : ""
@@ -7700,20 +7848,20 @@ async function loadSearchCandidatePage(search) {
         const pages = Number(data.total_pages) || 1;
         return {
           lane, next: page < Math.min(500, pages) ? page + 1 : 0, capped: page === 500 && pages > 500,
-          rows: prepareSearchTmdbRows(data, media, { _searchProviderVerified: Boolean(provider), _searchGenreVerified: Boolean(genre),
-            _searchLanguageVerified: Boolean(originalLanguage), _searchCountryVerified: Boolean(originCountry) })
+          rows: prepareSearchTmdbRows(data, media, { _searchProviderVerified: Boolean(provider), _searchGenreVerified: Boolean(genre) })
         };
       } catch {
-        return null;
+        return {lane,next:page,rows:[],failed:true};
       }
     }));
-    search.catalogIncomplete = batches.some(batch => batch === null);
+    search.catalogIncomplete = batches.some(batch => batch.failed);
     if (search.catalogIncomplete) search.unavailable.add("TMDB");
-    for (const batch of batches.filter(Boolean)) {
+    for (const batch of batches) {
       batch.lane.page = batch.next;
+      if(batch.lane.page)search.lanes.push(batch.lane);
       search.catalogCapped ||= batch.capped;
     }
-    search.finished = !search.lanes.some(lane => lane.page);
+    search.finished = !search.lanes.length;
     rows = interleaveSearchRows(batches.map(batch => batch?.rows || []));
   }
   search.page++;
@@ -7728,9 +7876,8 @@ function readSearchForm() {
   return {
     query: val("searchQuery"), type: val("searchType"), year: val("searchYear"), personName: val("searchPerson"),
     provider: val("searchProvider"), genre: val("searchGenre"), genreName: genres.selectedOptions[0]?.text || "", source,
-    originalLanguage: val("searchOriginalLanguage"), originCountry: val("searchOriginCountry"),
-    originLabels: ["searchOriginalLanguage", "searchOriginCountry"].map(id => document.getElementById(id))
-      .filter(select => select.value).map(select => select.selectedOptions[0]?.text).filter(Boolean),
+    originalLanguages: currentSearchLanguages(), originCountry: val("searchOriginCountry"),
+    originLabels: [currentSearchLanguages().map(code=>new Intl.DisplayNames([state.settings.lang],{type:"language"}).of(code)).join(" / "), val("searchOriginCountry")&&document.getElementById("searchOriginCountry").selectedOptions[0]?.text].filter(Boolean),
     minRating: minValue === "" ? null : Number(minValue)
   };
 }
@@ -7756,7 +7903,7 @@ function renderAdvancedSearchSummary(search) {
   if (search.isKeyless) detail(searchLanguage("ללא מפתח TMDB החיפוש מוגבל למאגרים חינמיים ולציונים שמורים; ניתן לסנן מקור רק כשידועים שפה או מדינה.", "Without a TMDB key, search is limited to free catalogs and saved scores. Origin filters require known origin metadata."));
   if (search.savedMatches) detail(searchLanguage(`${search.savedMatches} התאמות לפי הציונים השמורים ברשימות שלך.`, `${search.savedMatches} matched using scores saved in your lists.`));
   if (search.note) detail(search.note);
-  if (search.unknownOrigin) detail(searchLanguage(`${search.unknownOrigin} ללא פרטי מקור שניתן לאמת.`, `${search.unknownOrigin} lacked verifiable origin information.`));
+  if (search.unknownOrigin) detail(searchLanguage(`${search.unknownOrigin} ללא פרטי מקור ברורים ועקביים.`, `${search.unknownOrigin} lacked clear, consistent origin information.`));
   if (search.catalogCapped) detail(searchLanguage("החיפוש הגיע למגבלת העמודים של TMDB. אפשר לצמצם את החיפוש כדי לבדוק כותרים נוספים.", "Search reached TMDB’s page limit. Narrow the filters to check additional titles."));
   if (missing) detail(searchLanguage(`${missing} ללא ציון שמיש במקור שנבחר.`, `${missing} without a usable score for the selected source.`));
   if (minRating !== null) {
@@ -8365,7 +8512,7 @@ function renderAccountCard() {
 
   if (state.user) {
     card.innerHTML = `
-      <img src="${state.user.photoURL || "./icon.svg"}" alt="User" />
+      <img src="${escapeHtml(state.user.photoURL || "./icon.svg")}" alt="User" />
       <div>
         <strong>${escapeHtml(state.user.displayName || "משתמש Google")}</strong>
         <div class="muted-text">${escapeHtml(state.user.email || "")}</div>
@@ -8381,7 +8528,7 @@ function renderAccountCard() {
       <div style="font-size:2rem;">👤</div>
       <div>
         <strong>מצב מקומי (Local Storage)</strong>
-        <div class="muted-text">${hasCfg ? "התחבר עם Google כדי לסנכרן בין מכשירים בענן." : "הזן Firebase Config למטה או ב-app.js כדי להפעיל סנכרון ענן."}</div>
+        <div class="muted-text">${hasCfg ? "התחבר עם Google כדי לסנכרן בין מכשירים בענן." : "בעל האתר עדיין לא הגדיר את שירות הסנכרון."}</div>
       </div>
     `;
     btnIn.classList.remove("hidden");
@@ -8397,9 +8544,6 @@ function populateSettingsInputs() {
   document.getElementById("inputMdblistKey").value = state.settings.mdblistKey || "";
   document.getElementById("inputOmdbKey").value = state.settings.omdbKey || "";
   document.getElementById("inputGeminiKey").value = state.settings.geminiKey || "";
-  document.getElementById("inputFirebaseJson").value = state.settings.firebaseConfig
-    ? JSON.stringify(state.settings.firebaseConfig, null, 2)
-    : "";
   updateAdShieldUI();
   updateNotifStatusUI();
 }
@@ -8450,7 +8594,7 @@ function exportJsonBackup() {
     app: "Meir Director's Cut",
     schema: 3,
     exportedAt: new Date().toISOString(),
-    settings: state.settings,
+    settings: { ...state.settings, firebaseConfig:undefined },
     feedMemory: loadFeedMemory(),
     items: state.library
   };
@@ -8467,7 +8611,7 @@ async function importJsonBackup(file) {
     const text = await file.text();
     const parsed = JSON.parse(text);
     if (parsed.settings) {
-      state.settings = { ...state.settings, ...parsed.settings, updatedAt: new Date().toISOString() };
+      state.settings = { ...state.settings, ...parsed.settings, firebaseConfig:state.settings.firebaseConfig, updatedAt: new Date().toISOString() };
       saveSettingsToLocal();
       populateSettingsInputs();
       applyLanguage();
@@ -8487,7 +8631,7 @@ async function importJsonBackup(file) {
         count++;
       }
     }
-    await saveUserProfileToCloud(true, true);
+    await saveUserProfileToCloud(true);
     renderLibrary();
     renderStats();
     showToast(`יובאו ${count} פריטים וההגדרות סונכרנו לענן!`, "success");
@@ -8550,7 +8694,7 @@ async function exportTxtBackup() {
       `mdblistKey: ${state.settings.mdblistKey || ""}`,
       `omdbKey: ${state.settings.omdbKey || ""}`,
       `geminiKey: ${state.settings.geminiKey || ""}`,
-      `firebaseConfig: ${state.settings.firebaseConfig ? JSON.stringify(state.settings.firebaseConfig) : ""}`,
+
       ""
     ];
 
@@ -8626,7 +8770,7 @@ async function exportTxtBackup() {
       app: "Meir Director's Cut",
       schema: 4,
       exportedAt: new Date().toISOString(),
-      settings: state.settings,
+      settings: { ...state.settings, firebaseConfig:undefined },
       feedMemory: loadFeedMemory(),
         items: state.library,
       publicMedia: publicMap
@@ -8660,7 +8804,7 @@ async function importTxtBackup(file) {
 
     // 1. פענוח הגדרות ומפתחות API ישירות מהטקסט הגלוי (כך שגם עריכה ידנית ב-Notepad תיטען!)
     const parsedTxtSettings = {};
-    const settingKeys = ["lang", "region", "adBlockEnabled", "tmdbKey", "mdblistKey", "omdbKey", "geminiKey", "firebaseConfig"];
+    const settingKeys = ["lang", "region", "adBlockEnabled", "tmdbKey", "mdblistKey", "omdbKey", "geminiKey"];
     raw.split(/\r?\n/).forEach(line => {
       const m = line.match(/^(lang|region|adBlockEnabled|tmdbKey|mdblistKey|omdbKey|geminiKey|firebaseConfig):\s*(.*)$/);
       if (!m) return;
@@ -8686,6 +8830,7 @@ async function importTxtBackup(file) {
       ...state.settings,
       ...(payload?.settings || {}),
       ...parsedTxtSettings,
+      firebaseConfig:state.settings.firebaseConfig,
       updatedAt: new Date().toISOString()
     };
     state.settings = mergedSettings;
@@ -8734,7 +8879,7 @@ async function importTxtBackup(file) {
       }
     }
 
-    await saveUserProfileToCloud(true, true);
+    await saveUserProfileToCloud(true);
     scheduleUiRefresh();
     showToast(
       `📥 יובא TXT בהצלחה: ${itemsCount} פריטים, הגדרות ומפתחות${publicRestored ? ` + ${publicRestored} הערות/קישורים כלליים` : ""}!`,
@@ -8918,8 +9063,9 @@ function initAppBackNavigation() {
 }
 
 function switchView(viewName, opts = {}) {
+  if(!opts.previewOnly&&state.cms?.navTabs?.[viewName]?.visible===false)viewName="discover";
   const viewChanged = viewName !== currentActiveView;
-  if (!opts.fromBack && viewChanged) {
+  if (!opts.previewOnly && !opts.fromBack && viewChanged) {
     if (viewName === "discover") {
       navViewStack = ["discover"];
     } else {
@@ -8935,7 +9081,7 @@ function switchView(viewName, opts = {}) {
     }
   }
   currentActiveView = viewName;
-  if (!opts.skipSave) {
+  if (!opts.previewOnly && !opts.skipSave) {
     saveSessionState({ view: viewName, scrollY: opts.preserveScroll ? window.scrollY : 0 });
   }
 
@@ -8948,6 +9094,7 @@ function switchView(viewName, opts = {}) {
   document.getElementById("btnHeaderAccount")?.classList.toggle("active-nav", viewName === "account");
 
   if (viewName !== "discover" && !opts.preserveScroll) window.scrollTo({ top: 0 });
+  if(opts.previewOnly)return;
   if (viewName === "library") {
     renderLibrary();
     if (state.user && state.isApproved && (!state.cloudInitialLoaded || Object.keys(state.library).length === 0) && navigator.onLine) {
@@ -8967,7 +9114,7 @@ function switchView(viewName, opts = {}) {
 
 function registerServiceWorker() {
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("/sw.js").catch(err => console.warn("SW error:", err));
+    navigator.serviceWorker.register(new URL("./sw.js",import.meta.url)).catch(err => console.warn("SW error:", err));
   }
 }
 
@@ -9166,11 +9313,19 @@ function bindEvents() {
   document.getElementById("btnRefreshRecs").addEventListener("click", renderSmartRecommendations);
   const searchForm = document.getElementById("advancedSearchForm");
   searchForm.addEventListener("submit", runAdvancedSearch);
-  searchForm.addEventListener("input", () => {
+  searchForm.addEventListener("input", (event) => {
+    if(event.target.closest("#searchOriginalLanguage"))return;
     if (!activeSearch) return;
     resetAdvancedSearch({ clear: true });
     document.getElementById("searchResultsStatus").textContent = searchLanguage("לחץ על חפש כדי להחיל את המסננים.", "Select Search to apply these filters.");
   });
+  document.getElementById('searchLanguageOptions').addEventListener('change',e=>{
+    const code=e.target.dataset.originLanguage;if(!code)return;
+    const codes=currentSearchLanguages();setSearchLanguages(e.target.checked?[...codes,code]:codes.filter(v=>v!==code));
+  });
+  document.getElementById('searchLanguageFind').addEventListener('input',renderSearchLanguagePicker);
+  document.getElementById('searchLanguageFind').addEventListener('keydown',e=>{if(e.key==='Enter')e.preventDefault();});
+  document.getElementById('searchLanguagesClear').addEventListener('click',()=>{setSearchLanguages([]);document.querySelector('#searchOriginalLanguage summary').focus();});
   document.getElementById("searchRatingSource").addEventListener("change", updateSearchRatingThresholds);
   document.getElementById("searchMoreButton").addEventListener("click", () => {
     if (activeSearch) scanAdvancedSearch(activeSearch);
@@ -9200,39 +9355,16 @@ function bindEvents() {
   });
 
   document.getElementById("btnSaveApiSettings").addEventListener("click", async () => {
-    const prevFbId = state.settings.firebaseConfig?.projectId || "";
     state.settings.tmdbKey = document.getElementById("inputTmdbKey").value.trim();
     state.settings.mdblistKey = document.getElementById("inputMdblistKey").value.trim();
     state.settings.omdbKey = document.getElementById("inputOmdbKey").value.trim();
     state.settings.geminiKey = document.getElementById("inputGeminiKey").value.trim();
-    const fbRaw = document.getElementById("inputFirebaseJson").value.trim();
-
-    if (fbRaw) {
-      try {
-        const parsedFb = parseFirebaseConfigInput(fbRaw);
-        state.settings.firebaseConfig = parsedFb;
-        document.getElementById("inputFirebaseJson").value = JSON.stringify(parsedFb, null, 2);
-      } catch (err) {
-        return showToast(`שגיאה ב-Firebase Config: ${err.message}`, "error");
-      }
-    } else {
-      state.settings.firebaseConfig = null;
-    }
-
     state.settings.updatedAt = new Date().toISOString();
     saveSettingsToLocal(true);
     resetAdvancedSearch({ clear: true, clearCache: true });
     updateSearchRatingThresholds();
-    const newFbId = state.settings.firebaseConfig?.projectId || "";
-
-    if (state.fbApp && newFbId && newFbId !== prevFbId) {
-      showToast("הגדרות Firebase נשמרו! טוען מחדש לחיבור לענן...", "success");
-      setTimeout(() => location.reload(), 700);
-      return;
-    }
-
     initFirebaseIfConfigured();
-    const synced = await saveUserProfileToCloud(true, true);
+    const synced = await saveUserProfileToCloud(true);
     state.deck = [];
     state.demoExhausted = false;
     refillDeckIfNeeded();
@@ -9368,8 +9500,11 @@ function bindEvents() {
     try {
       await flushPendingSync(state.user.uid, false);
       await syncUserProfileWithCloud(state.user.uid);
-      const pulledCount = await pullAllMediaFromServer(state.user.uid, true);
-      showToast(`☁️ סנכרון הושלם! נטענו ${pulledCount} פריטים לרשימות ולסטטיסטיקות.`, "success");
+      const uid=state.user?.uid;if(!uid||state.auth?.currentUser?.uid!==uid)return;
+      const profileSaved=await saveUserProfileToCloud(true);
+      const pulledCount = await pullAllMediaFromServer(uid, true);
+      if(pulledCount!==null&&profileSaved&&!getPendingSyncCount())showToast(`☁️ סנכרון הושלם! נטענו ${pulledCount} פריטים לרשימות ולסטטיסטיקות.`, "success");
+      else showToast("לא כל הנתונים סונכרנו. בדוק את החיבור וההרשאות ונסה שוב.","error");
     } finally {
       setBtnBusy("btnForceCloudSync", false);
       setGlobalBusy(false);
@@ -9612,14 +9747,15 @@ function renderLegalCopyrightUI() {
   if (mTitle) mTitle.textContent = copy.modalTitle;
   if (mBody) {
     mBody.innerHTML = `
-      <p><strong>${escapeHtml(copy.ownerLine)}</strong></p>
-      <p>${escapeHtml(copy.body1)}</p>
+      <p><strong data-v-key="copy-legal-owner" data-v-copy>${escapeHtml(copy.ownerLine)}</strong></p>
+      <p data-v-key="copy-legal-body" data-v-copy>${escapeHtml(copy.body1)}</p>
       <hr class="legal-divider" />
       <p><strong>⚠️ </strong>${escapeHtml(copy.disclaimer)}</p>
     `;
   }
   if (mAdmin) mAdmin.textContent = copy.adminBtn;
   if (mAccept) mAccept.textContent = copy.acceptBtn;
+  if(!visualStudio?.active())paintVisual(sharedSite?.visual,state.settings.lang);
 }
 
 function initCopyrightAndLegal() {
@@ -9642,10 +9778,11 @@ function initCopyrightAndLegal() {
   if (settingsHost && !document.getElementById("settingsCopyrightFooter")) {
     const footer = document.createElement("footer");
     footer.id = "settingsCopyrightFooter";
+    footer.dataset.vKey="site-footer";footer.dataset.vTitle="אזור זכויות יוצרים";
     footer.className = "settings-copyright-footer full-span";
     footer.innerHTML = `
-      <span id="settingsCopyrightText"></span>
-      <button type="button" id="btnOpenLegalFromSettings" class="footer-legal-link"></button>
+      <span id="settingsCopyrightText" data-v-key="copy-copyright-footer" data-v-copy></span>
+      <button type="button" id="btnOpenLegalFromSettings" class="footer-legal-link" data-v-key="copy-copyright-link" data-v-copy></button>
     `;
     settingsHost.appendChild(footer);
     footer.querySelector("#btnOpenLegalFromSettings")?.addEventListener("click", () => openLegalModal(true));
@@ -9662,12 +9799,12 @@ function initCopyrightAndLegal() {
       <div class="modal-bubble glass legal-bubble">
         <button id="btnCloseLegalModal" type="button" class="modal-close-btn hidden" aria-label="סגור">✕</button>
         <div class="legal-modal-header">
-          <h3 id="legalModalTitle"></h3>
+          <h3 id="legalModalTitle" data-v-key="copy-legal-title" data-v-copy></h3>
         </div>
         <div id="legalModalCardBody" class="legal-notice-card"></div>
         <div class="legal-modal-footer">
           <button id="btnLegalAdminLogin" type="button" class="btn btn-sm btn-glass"></button>
-          <button id="btnLegalAccept" type="button" class="btn btn-sm btn-primary"></button>
+          <button id="btnLegalAccept" data-v-key="copy-legal-accept" data-v-copy type="button" class="btn btn-sm btn-primary"></button>
         </div>
       </div>
     `;
@@ -9704,58 +9841,89 @@ function initCopyrightAndLegal() {
 // =========================================================================
 // 🛠️ מערכת עריכה מלאה ללא קוד (Full CMS + Live Edit — ברמת HADAD-360 ומעלה)
 // =========================================================================
-let personalStudio, studioIdentity, studioLoad = 0, appliedSite = null;
-const siteRef = (db, uid, name) => doc(db, 'directorSiteV2', uid, 'state', name);
-const snapshotValue = snap => snap.exists() ? snap.data() : null;
+// Shared site is readable as a single published projection. Private copies remain owner-only.
+let personalStudio, visualStudio, studioIdentity, studioLoad=0, appliedSite=null, sharedSite=null, studioSavedView=null, studioSavedScroll=0;
+const SHARED='@shared';
+const siteRef=(db,uid,name)=>uid===SHARED?doc(db,'directorStudioV1','site','state',name):doc(db,'directorSiteV2',uid,'state',name);
+const sharedPublishedRef=db=>doc(db,'directorPublicSiteV1','site');
+const snapshotValue=snap=>snap.exists()?snap.data():null;
+const originalNavView=()=>currentActiveView;
 
 function resetPersonalStudio(){
   studioLoad++;
   studioIdentity=null;
   personalStudio?.setIdentity(null);
-  if(appliedSite!==null) applyPersonalAppearance(null);
+  if(appliedSite!==null)applyStudioAppearance(null,state.user?.uid);
 }
-function applyPersonalAppearance(raw){
-  if(JSON.stringify(raw)===JSON.stringify(appliedSite))return;
-  appliedSite=raw;
-  if(!raw)state.cms=mergeCmsConfig();
-  else {
-    const d=cleanSite(raw);
-    const seeds=d.catalog.map(c=>({...STARTER_CATALOG.find(x=>x.id===c.id&&x.media_type===c.type),key:itemKey(c.type,c.id),id:c.id,media_type:c.type,title:c.title,original_title:c.title,overview:c.summary,release_year:c.year?String(c.year):'',poster_path:c.poster,trailer_key:c.trailer,total_runtime_mins:c.runtime,ratings:STARTER_CATALOG.find(x=>x.id===c.id&&x.media_type===c.type)?.ratings||{},genres:[],cast:[],providers:[]}));
-    state.cms=mergeCmsConfig({brandName:d.brand.name,pageTitle:d.brand.pageTitle,announcement:{enabled:d.brand.announcementVisible,text:d.brand.announcement},theme:{bg:d.style.bg,bgCard:d.style.bgCard,primary:d.style.primary,accent:d.style.accent,text:d.style.text},layout:{cardMinWidth:d.style.cardMinWidth,fontScale:d.style.fontScale,radius:d.style.radius},navTabs:{recs:{visible:d.navigation.recommendations},search:{visible:d.navigation.search},stats:{visible:d.navigation.stats}},starterCatalog:seeds.length?seeds:null});
+function refreshStudioPresentation(raw=null, lang=state.settings.lang, preview=false){
+  const site=raw?cleanSite(raw):null;
+  const design=site || appliedSite || sharedSite;
+  const visual=site?.visual || sharedSite?.visual;
+  const catalog=design?.catalog?.length?design.catalog:sharedSite?.catalog;
+  const oldCatalog=JSON.stringify(state.cms.starterCatalog);
+  let incoming={};
+  if(design){
+    const seeds=catalog?.map(c=>{
+      const original=STARTER_CATALOG.find(x=>x.id===c.id&&x.media_type===c.type);
+      return {...original,key:itemKey(c.type,c.id),id:c.id,media_type:c.type,title:c.title,original_title:original?.original_title||c.title,overview:c.summary,release_year:c.year?String(c.year):'',poster_path:c.poster,trailer_key:c.trailer,total_runtime_mins:c.runtime,ratings:original?.ratings||{},genres:original?.genres||[],cast:original?.cast||[],providers:original?.providers||[]};
+    });
+    incoming={brandName:design.brand.name,pageTitle:design.brand.pageTitle,brandLogo:visual?.logo||'./icon.png',announcement:{enabled:design.brand.announcementVisible,text:design.brand.announcement},theme:design.style,layout:design.style,navTabs:{recs:{visible:design.navigation.recommendations},search:{visible:design.navigation.search},stats:{visible:design.navigation.stats}},starterCatalog:seeds?.length?seeds:null};
   }
-  applyCmsToDom();
-  if(!state.settings.tmdbKey){state.deck=[];refillDeckIfNeeded();}
+  if(preview){
+    // Restore the actual app state after painting the synthetic draft, so background feeds cannot consume it.
+    const previous=state.cms;
+    state.cms=mergeCmsConfig(incoming);applyCmsToDom(lang,visual);state.cms=previous;
+    return;
+  }
+  state.cms=mergeCmsConfig(incoming);
+  if(!visualStudio?.active())applyCmsToDom(lang,visual);
+  if(!state.settings.tmdbKey && oldCatalog!==JSON.stringify(state.cms.starterCatalog) && !visualStudio?.active()){
+    state.deck=[];state.demoExhausted=false;state.usedSeedKeys.clear();refillDeckIfNeeded();
+  }
+  if(!visualStudio?.active() && state.cms.navTabs?.[currentActiveView]?.visible===false) switchView('discover');
+}
+function setSharedAppearance(raw){
+  const next=raw?cleanSite(raw):null;
+  if(JSON.stringify(sharedSite)===JSON.stringify(next))return;
+  sharedSite=next;refreshStudioPresentation();
+}
+function applyStudioAppearance(raw,uid){
+  if(uid===SHARED){setSharedAppearance(raw);return;}
+  const next=raw?cleanSite(raw):null;
+  if(JSON.stringify(appliedSite)===JSON.stringify(next))return;
+  appliedSite=next;refreshStudioPresentation();
 }
 function updateCmsAdminVisibility(){
   const user=state.user;
-  if(!personalStudio||!user||!state.isApproved||!user.emailVerified||!user.providerData?.some(x=>x.providerId==='google.com'))return;
-  if (studioIdentity?.uid===user.uid)return;
+  if(!personalStudio||!user||!state.isApproved||!user.emailVerified)return;
+  if(studioIdentity?.uid===user.uid&&studioIdentity?.admin===isCurrentUserAdmin())return;
   const op=++studioLoad;
   user.getIdTokenResult().then(async token=>{
     if(op!==studioLoad||state.user?.uid!==user.uid||!state.isApproved||token.signInProvider!=='google.com'||token.claims.email_verified!==true)return;
     studioIdentity={uid:user.uid,admin:isCurrentUserAdmin()};personalStudio.setIdentity(studioIdentity);
     try{
       const snap=await getDocFromServer(siteRef(state.db,user.uid,'current'));
-      if(op===studioLoad&&state.user?.uid===user.uid&&state.isApproved)applyPersonalAppearance(snapshotValue(snap)?.snapshot||null);
-    }catch{ /* Rules may not yet be deployed; leave shared defaults visible. */ }
+      if(op===studioLoad&&state.user?.uid===user.uid&&state.isApproved)applyStudioAppearance(snapshotValue(snap)?.snapshot||null,user.uid);
+    }catch{ /* Leave the shared appearance intact if the private copy cannot be read. */ }
   }).catch(()=>{});
 }
 function closeCmsStudioModal(){personalStudio?.close();}
 function studioActor(uid){
   const actor=studioIdentity;
-  if(!actor||actor.uid!==state.auth?.currentUser?.uid||!state.isApproved||(!actor.admin&&uid!==actor.uid))throw Error('studio-denied');
+  if(!actor||actor.uid!==state.auth?.currentUser?.uid||!state.isApproved||(uid===SHARED?!actor.admin||!isCurrentUserAdmin():uid!==actor.uid))throw Error('studio-denied');
   return actor;
 }
 function initPersonalStudio(){
-  const seedCatalog=()=>STARTER_CATALOG.map(c=>({id:c.id,type:c.media_type,title:c.title,year:Number(c.release_year)||0,summary:c.overview||'',poster:c.poster_path||'',trailer:c.trailer_key||'',runtime:c.total_runtime_mins||0}));
-  personalStudio=createSiteStudio({apply:applyPersonalAppearance,seedCatalog,cloud:{
-    async targets(){
-      const actor=studioActor(studioIdentity.uid);
-      if(!actor.admin)return [];
-      const users=await getDocsFromServer(collection(state.db,'allowedUsers'));
-      if(studioActor(actor.uid)!==actor)throw Error('studio-denied');
-      const ids=new Set();return users.docs.flatMap(s=>{const u=s.data();if(typeof u.uid!=='string'||!u.uid||u.uid.includes('/')||ids.has(u.uid)||u.status!=='approved')return [];ids.add(u.uid);return [{uid:u.uid,label:s.id}];});
-    },
+  const seedCatalog=()=>STARTER_CATALOG.map(c=>({id:c.id,type:c.media_type,title:c.title,year:Number(c.release_year)||0,summary:c.overview||'',poster:c.poster_path||'',trailer:c.trailer_key||'',runtime:c.total_runtime_mins>600?0:c.total_runtime_mins||0}));
+  visualStudio=createVisualStudio({
+    repaint:(draft,lang)=>refreshStudioPresentation(draft,lang,true),
+    renderRestore:()=>{refreshStudioPresentation();if(studioSavedView){switchView(studioSavedView,{previewOnly:true,preserveScroll:true});window.scrollTo(0,studioSavedScroll);studioSavedView=null;}},
+    switchView:key=>switchView(key,{previewOnly:true}),view:originalNavView,language:()=>state.settings.lang,seedCatalog,
+    onDirty:()=>personalStudio.markDirty(),onReturn:()=>personalStudio.returnFromVisual()
+  });
+  const live=visualStudio.start;
+  visualStudio.start=working=>{studioSavedView=currentActiveView;studioSavedScroll=window.scrollY;live(working);};
+  personalStudio=createSiteStudio({apply:applyStudioAppearance,seedCatalog,visual:visualStudio,cloud:{
     async read(uid){
       const actor=studioActor(uid);
       const [current,draft]=await Promise.all(['current','draft'].map(name=>getDocFromServer(siteRef(state.db,uid,name))));
@@ -9763,22 +9931,24 @@ function initPersonalStudio(){
       return {current:snapshotValue(current),draft:snapshotValue(draft)};
     },
     async write(uid,mode,safe,baseVersion,baseDraft){
-      const actor=studioActor(uid), db=state.db;
-      const cr=siteRef(db,uid,'current'), dr=siteRef(db,uid,'draft');
+      const actor=studioActor(uid),db=state.db;
+      const cr=siteRef(db,uid,'current'),dr=siteRef(db,uid,'draft');
       return runTransaction(db,async tx=>{
-        const current= snapshotValue(await tx.get(cr));
-        const draft= snapshotValue(await tx.get(dr));
+        const current=snapshotValue(await tx.get(cr)),draft=snapshotValue(await tx.get(dr));
         if(studioActor(uid)!==actor)throw Error('studio-denied');
         if((current?.version||0)!==baseVersion||(draft?.revision||0)!==baseDraft)throw Error('studio-conflict');
-        const snapshot={...safe,catalog:JSON.stringify(safe.catalog)};
+        const {visual,...privateData}=safe;
+        const snapshot={...privateData,catalog:JSON.stringify(safe.catalog)};
+        if(uid===SHARED)snapshot.visual=JSON.stringify(visual);
         const meta={actorUid:actor.uid,updatedAt:serverTimestamp()};
         if(mode==='draft'){
           const write={...meta,snapshot,baseVersion,revision:baseDraft+1};tx.set(dr,write);return write;
         }
         if(mode==='rollback'&&!current?.previous)throw Error('studio-conflict');
-        const write={...meta,snapshot:mode==='rollback'?current.previous:snapshot,version:baseVersion+1,previous:current?.snapshot||null};
+        const published=mode==='rollback'?current.previous:snapshot;
+        const write={...meta,snapshot:published,version:baseVersion+1,previous:current?.snapshot||null};
         tx.set(cr,write);
-        // Retire the draft only after applying exactly this version, in the same transaction.
+        if(uid===SHARED)tx.set(sharedPublishedRef(db),{snapshot:published,version:write.version,updatedAt:meta.updatedAt});
         if(draft)tx.delete(dr);
         return write;
       });
@@ -9786,10 +9956,10 @@ function initPersonalStudio(){
   }});
   for(const id of ['btnHeaderCmsMenu','btnAccountCmsStudio'])document.getElementById(id)?.addEventListener('click',()=>personalStudio.show());
   document.addEventListener('visibilitychange',()=>{
-    const identity=studioIdentity, op=studioLoad;
+    const identity=studioIdentity,op=studioLoad;
     if(document.visibilityState!=='visible'||!identity||!navigator.onLine)return;
     getDocFromServer(siteRef(state.db,identity.uid,'current')).then(snap=>{
-      if(studioLoad===op&&studioIdentity===identity)applyPersonalAppearance(snapshotValue(snap)?.snapshot||null);
+      if(studioLoad===op&&studioIdentity===identity)applyStudioAppearance(snapshotValue(snap)?.snapshot||null,identity.uid);
     }).catch(()=>{});
   });
 }
@@ -9814,14 +9984,16 @@ function applyCmsTheme(cms = state.cms) {
   `;
 }
 
-function applyCmsToDom() {
+function applyCmsToDom(lang = state.settings.lang, visual = sharedSite?.visual) {
   const cms = state.cms || DEFAULT_CMS_CONFIG;
   applyCmsTheme(cms);
+  document.querySelectorAll("[data-v-copy][data-i18n]").forEach(el=>{ const copy=I18N[lang]?.[el.dataset.i18n];if(copy&&!el.children.length)el.textContent=copy; });
+  document.querySelectorAll("[data-v-placeholder][data-i18n-placeholder]").forEach(el=>{const copy=I18N[lang]?.[el.dataset.i18nPlaceholder];if(copy)el.placeholder=copy;});
 
   if (cms.pageTitle) document.title = cms.pageTitle;
   document.querySelectorAll(".brand-cut-pill, .brand-cut-pill-lg").forEach(el => { if (cms.brandName) el.textContent = cms.brandName; });
   const logoSrc = cms.brandLogo || "./icon.png";
-  document.querySelectorAll(".header-logo, .auth-logo, .pwa-banner-icon").forEach(im => { im.src = logoSrc; });
+  document.querySelectorAll(".header-logo, .auth-logo, .pwa-banner-icon").forEach(im => { if(im.getAttribute("src")!==logoSrc){im.referrerPolicy="no-referrer";im.src=logoSrc;} });
   document.getElementById("appFavicon")?.setAttribute("href", logoSrc);
   document.getElementById("appAppleIcon")?.setAttribute("href", logoSrc);
 
@@ -9844,7 +10016,7 @@ function applyCmsToDom() {
     const ic = btn.querySelector(".nav-icon"), tx = btn.querySelector(".nav-text");
     if (ic && cfg.icon) ic.textContent = cfg.icon;
     const defLbl = DEFAULT_CMS_CONFIG.navTabs[viewKey]?.label;
-    if (tx && cfg.label && (cfg.label !== defLbl || state.settings.lang === "he")) {
+    if (tx && cfg.label && (cfg.label !== defLbl || lang === "he")) {
       tx.textContent = cfg.label;
     }
   });
@@ -9890,6 +10062,7 @@ function applyCmsToDom() {
   if (cms.authGate?.localBtn) { const b = document.querySelector("#btnContinueLocal [data-i18n]"); if (b) b.textContent = cms.authGate.localBtn; }
 
   renderLegalCopyrightUI();
+  paintVisual(visual,lang);
 
 }
 

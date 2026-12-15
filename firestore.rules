@@ -8,21 +8,21 @@ service cloud.firestore {
 
     function isLoggedIn() {
       return request.auth != null
-        && "email" in request.auth.token
-        && request.auth.token.email is string
-        && request.auth.token.email.size() > 0;
+        && request.auth.token.email_verified == true
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && request.auth.token.email is string && request.auth.token.email.size() > 0;
     }
-
     function userEmail() {
       return isLoggedIn() ? request.auth.token.email.lower() : "";
     }
-
-    // החלף/עדכן כאן את כתובת המייל של החשבון החדש שתפתח לפרויקט זה
     function isAdmin() {
-      return userEmail() in [
-        "meirhadad74@gmail.com",
-        "meirhadad75@gmail.com"
-      ];
+      return isLoggedIn()
+        && exists(/databases/$(database)/documents/directorAdminsV1/$(request.auth.uid))
+        && get(/databases/$(database)/documents/directorAdminsV1/$(request.auth.uid)).data.enabled == true;
+    }
+    match /directorAdminsV1/{uid} {
+      allow get: if isLoggedIn() && request.auth.uid == uid;
+      // The project operator creates/removes the grant in the Firebase console, never the client.
     }
 
     function isApprovedUser() {
@@ -30,10 +30,6 @@ service cloud.firestore {
       return email != ""
         && exists(/databases/$(database)/documents/allowedUsers/$(email))
         && get(/databases/$(database)/documents/allowedUsers/$(email)).data.status == "approved";
-    }
-
-    function isOwner(userId) {
-      return isLoggedIn() && request.auth.uid == userId && (isAdmin() || isApprovedUser());
     }
 
     // =======================================================
@@ -144,7 +140,7 @@ service cloud.firestore {
                     && isPublicEntrySafe()
                     && request.resource.data.authorUid == request.auth.uid
                     && (!("authorIsAdmin" in request.resource.data) || request.resource.data.authorIsAdmin == isAdmin());
-      allow update: if isAdmin() || (
+      allow update: if (isAdmin() && isPublicEntrySafe() && request.resource.data.authorUid == resource.data.authorUid) || (
                       isApprovedUser()
                       && resource.data.authorUid == request.auth.uid
                       && !(("authorIsAdmin" in resource.data) && resource.data.authorIsAdmin == true)
@@ -159,72 +155,95 @@ service cloud.firestore {
                     );
     }
 
-    // Private per-account appearance; separate from /users and legacy /siteConfig.
-    function siteGoogleSession() {
-      return isLoggedIn() && request.auth.token.email_verified == true
-        && request.auth.token.firebase.sign_in_provider == 'google.com';
-    }
+    // Appearance only. No Studio route grants access to private watch data or API keys.
     function siteEditor(uid) {
-      return siteGoogleSession() && (isAdmin() || (request.auth.uid == uid && isApprovedUser()));
+      return isLoggedIn() && request.auth.uid == uid && (isAdmin() || isApprovedUser());
     }
-    function siteText(value, maxLength) {
-      return value is string && value.size() <= maxLength;
+    function siteText(value, size) {
+      return value is string && value.size() <= size;
     }
     function siteColor(value) {
       return value is string && value.matches('^#[0-9A-Fa-f]{6}$');
     }
     function siteStyle(d) {
-      return d is map && d.keys().hasOnly(['primary', 'accent', 'bg', 'bgCard', 'text', 'cardMinWidth', 'fontScale', 'radius'])
+      return d is map && d.keys().hasOnly(['primary','accent','bg','bgCard','text','cardMinWidth','fontScale','radius'])
         && siteColor(d.primary) && siteColor(d.accent) && siteColor(d.bg) && siteColor(d.bgCard) && siteColor(d.text)
         && d.cardMinWidth is int && d.cardMinWidth >= 130 && d.cardMinWidth <= 260
         && d.fontScale is int && d.fontScale >= 85 && d.fontScale <= 120
         && d.radius is int && d.radius >= 8 && d.radius <= 32;
     }
     function siteBrand(d) {
-      return d is map && d.keys().hasOnly(['name', 'pageTitle', 'announcement', 'announcementVisible'])
-        && siteText(d.name, 80) && d.name.size() > 0
-        && siteText(d.pageTitle, 80) && d.pageTitle.size() > 0
-        && siteText(d.announcement, 400) && d.announcementVisible is bool;
+      return d is map && d.keys().hasOnly(['name','pageTitle','announcement','announcementVisible'])
+        && siteText(d.name,80) && d.name.size() > 0 && siteText(d.pageTitle,80) && d.pageTitle.size() > 0
+        && siteText(d.announcement,400) && d.announcementVisible is bool;
     }
     function siteNavigation(d) {
-      return d is map && d.keys().hasOnly(['recommendations', 'search', 'stats'])
+      return d is map && d.keys().hasOnly(['recommendations','search','stats'])
         && d.recommendations is bool && d.search is bool && d.stats is bool;
     }
-    function siteCatalog(d) {
-      // The data-only catalog is decoded and checked item by item before use.
-      // This bounded string is never used as markup, CSS or code.
-      return siteText(d, 24000);
+    function siteSnapshot(d, shared) {
+      return d is map && d.keys().hasOnly(['brand','style','navigation','catalog','visual'])
+        && siteBrand(d.brand) && siteStyle(d.style) && siteNavigation(d.navigation)
+        // Bounded JSON, parsed and validated as typed data before rendering. No executable code, raw HTML or CSS.
+        && siteText(d.catalog,24000)
+        && (shared ? siteText(d.visual,180000) : !('visual' in d));
     }
-    function siteSnapshot(d) {
-      return d is map && d.keys().hasOnly(['brand', 'style', 'navigation', 'catalog'])
-        && siteBrand(d.brand) && siteStyle(d.style) && siteNavigation(d.navigation) && siteCatalog(d.catalog);
-    }
-    function siteDraft() {
+    function siteDraft(shared) {
       let d = request.resource.data;
-      return d.keys().hasOnly(['snapshot', 'baseVersion', 'revision', 'updatedAt', 'actorUid'])
-        && siteSnapshot(d.snapshot) && d.baseVersion is int && d.baseVersion >= 0 && d.revision is int && d.revision > 0
-        && d.updatedAt == request.time && d.actorUid == request.auth.uid;
+      return d.keys().hasOnly(['snapshot','baseVersion','revision','updatedAt','actorUid'])
+        && siteSnapshot(d.snapshot,shared) && d.baseVersion is int && d.baseVersion >= 0
+        && d.revision is int && d.revision > 0 && d.updatedAt == request.time && d.actorUid == request.auth.uid;
     }
-    function sitePublishDoc() {
+    function sitePublishDoc(shared) {
       let d = request.resource.data;
-      return d.keys().hasOnly(['snapshot', 'version', 'updatedAt', 'actorUid', 'previous'])
-        && siteSnapshot(d.snapshot) && d.version is int && d.version > 0
+      return d.keys().hasOnly(['snapshot','version','updatedAt','actorUid','previous'])
+        && siteSnapshot(d.snapshot,shared) && d.version is int && d.version > 0
         && d.updatedAt == request.time && d.actorUid == request.auth.uid;
     }
     match /directorSiteV2/{uid}/state/draft {
       allow get: if siteEditor(uid);
-      allow create: if siteEditor(uid) && siteDraft() && request.resource.data.revision == 1;
-      allow update: if siteEditor(uid) && siteDraft() && request.resource.data.revision == resource.data.revision + 1;
+      allow create: if siteEditor(uid) && siteDraft(false) && request.resource.data.revision == 1;
+      allow update: if siteEditor(uid) && siteDraft(false) && request.resource.data.revision == resource.data.revision + 1;
       allow delete: if siteEditor(uid)
         && getAfter(/databases/$(database)/documents/directorSiteV2/$(uid)/state/current).data.updatedAt == request.time;
     }
     match /directorSiteV2/{uid}/state/current {
       allow get: if siteEditor(uid);
-      allow create: if siteEditor(uid) && sitePublishDoc()
+      allow create: if siteEditor(uid) && sitePublishDoc(false)
         && request.resource.data.version == 1 && request.resource.data.previous == null;
-      allow update: if siteEditor(uid) && sitePublishDoc()
-        && request.resource.data.version == resource.data.version + 1
-        && request.resource.data.previous == resource.data.snapshot;
+      allow update: if siteEditor(uid) && sitePublishDoc(false)
+        && request.resource.data.version == resource.data.version + 1 && request.resource.data.previous == resource.data.snapshot;
+    }
+
+    match /directorStudioV1/site/state/draft {
+      allow get: if isAdmin();
+      allow create: if isAdmin() && siteDraft(true) && request.resource.data.revision == 1;
+      allow update: if isAdmin() && siteDraft(true) && request.resource.data.revision == resource.data.revision + 1;
+      allow delete: if isAdmin()
+        && getAfter(/databases/$(database)/documents/directorStudioV1/site/state/current).data.updatedAt == request.time;
+    }
+    function publicMatchesCurrent() {
+      let published = getAfter(/databases/$(database)/documents/directorPublicSiteV1/site).data;
+      let d = request.resource.data;
+      return published.updatedAt == request.time && published.snapshot == d.snapshot && published.version == d.version;
+    }
+    match /directorStudioV1/site/state/current {
+      allow get: if isAdmin();
+      allow create: if isAdmin() && sitePublishDoc(true) && publicMatchesCurrent()
+        && request.resource.data.version == 1 && request.resource.data.previous == null;
+      allow update: if isAdmin() && sitePublishDoc(true) && publicMatchesCurrent()
+        && request.resource.data.version == resource.data.version + 1 && request.resource.data.previous == resource.data.snapshot;
+    }
+    function projectionAllowed() {
+      let d = request.resource.data;
+      let internal = getAfter(/databases/$(database)/documents/directorStudioV1/site/state/current).data;
+      return d.keys().hasOnly(['snapshot','version','updatedAt']) && d.updatedAt == request.time
+        && internal.updatedAt == request.time && internal.actorUid == request.auth.uid
+        && d.version == internal.version && d.snapshot == internal.snapshot;
+    }
+    match /directorPublicSiteV1/site {
+      allow get: if true;
+      allow create, update: if isAdmin() && projectionAllowed();
     }
   }
 }

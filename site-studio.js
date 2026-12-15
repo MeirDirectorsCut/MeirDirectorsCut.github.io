@@ -1,13 +1,11 @@
-export const defaults = () => ({brand:{name:'MEIR DIRECTOR’S CUT',pageTitle:"Meir Director's Cut",announcement:'',announcementVisible:false},style:{bg:'#090d16',bgCard:'#111827',primary:'#6366f1',accent:'#f59e0b',text:'#f8fafc',cardMinWidth:175,fontScale:100,radius:20},navigation:{recommendations:true,search:true,stats:true},catalog:[]});
+import { cleanVisual, safeImage } from "./visual-studio.js";
+
+export const defaults = () => ({brand:{name:'MEIR DIRECTOR’S CUT',pageTitle:"Meir Director's Cut",announcement:'',announcementVisible:false},style:{bg:'#090d16',bgCard:'#111827',primary:'#6366f1',accent:'#f59e0b',text:'#f8fafc',cardMinWidth:175,fontScale:100,radius:20},navigation:{recommendations:true,search:true,stats:true},catalog:[],visual:cleanVisual()});
 const copy = v => structuredClone(v);
 const obj = v => v && typeof v === 'object' && !Array.isArray(v) ? v : {};
 const str = (v, n, fallback='') => typeof v === 'string' ? (Array.from(v.trim()).slice(0,n).join('') || fallback) : fallback;
 const num = (v, min, max, fallback) => Number.isInteger(v) && v>=min && v<=max ? v : fallback;
 const color = (v, fallback) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v : fallback;
-function image(v) {
-  if (typeof v !== 'string' || v.length>800 || !/^https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9._~%/:@!&=+?,-]+$/.test(v)) return '';
-  try { const u = new URL(v); return u.protocol === 'https:' ? u.href : ''; } catch { return ''; }
-}
 export function clean(raw) {
   const a=obj(raw), d=defaults(), b=obj(a.brand), s=obj(a.style), n=obj(a.navigation);
   for (const key of ['name','pageTitle']) d.brand[key]=str(b[key],80,d.brand[key]);
@@ -24,9 +22,10 @@ export function clean(raw) {
       const v=obj(value), id=num(v.id,1,Number.MAX_SAFE_INTEGER-1,0), title=str(v.title,100);
       if (!id || ids.has(id) || !title || !['movie','tv'].includes(v.type)) continue;
       ids.add(id);
-      d.catalog.push({id,type:v.type,title,year:num(v.year,1888,2200,0),summary:str(v.summary,750),poster:image(v.poster),trailer:typeof v.trailer==='string'&&/^[\w-]{11}$/.test(v.trailer)?v.trailer:'',runtime:num(v.runtime,0,600,0)});
+      d.catalog.push({id,type:v.type,title,year:num(v.year,1888,2200,0),summary:str(v.summary,750),poster:safeImage(v.poster),trailer:typeof v.trailer==='string'&&/^[\w-]{11}$/.test(v.trailer)?v.trailer:'',runtime:num(v.runtime,0,600,0)});
     }
   }
+  d.visual=cleanVisual(a.visual);
   return d;
 }
 export function legacyTransfer(old) {
@@ -34,14 +33,16 @@ export function legacyTransfer(old) {
   return clean({brand:{name:a.brandName,pageTitle:a.pageTitle,announcement:a.announcement?.text,announcementVisible:a.announcement?.enabled},style:{...obj(a.theme),...obj(a.layout)},navigation:{recommendations:a.navTabs?.recs?.visible,search:a.navTabs?.search?.visible,stats:a.navTabs?.stats?.visible},catalog:Array.isArray(a.starterCatalog)?a.starterCatalog.slice(0,12).map(x=>({id:x?.id,type:x?.media_type,title:x?.title,year:Number(x?.release_year),summary:x?.overview,poster:x?.poster_path,trailer:x?.trailer_key,runtime:x?.total_runtime_mins})):base.catalog});
 }
 
-export function createSiteStudio({ cloud, apply, seedCatalog }) {
+export function createSiteStudio({ cloud, apply, seedCatalog, visual }) {
   const $=id=>document.getElementById(id);
   const root=$('cmsStudioModal'), fields=$('siteStudioFields'), list=$('siteStudioCatalog'), state={identity:null,target:null,current:null,draft:null,working:defaults(),op:0,busy:false,dirty:false,preview:false};
   const txt=(el,v)=>{el.textContent=v;};
   const status=(message,bad=false)=>{const e=$('siteStudioStatus');txt(e,message);e.dataset.bad=String(bad);};
-  function isOpen(){ return !root.classList.contains('hidden'); }
+  function isOpen(){ return !root.classList.contains('hidden') || visual.active(); }
+  const shared=()=>state.target?.uid==='@shared';
+  const markDirty=()=>{state.dirty=true;state.preview=false;renderButtons();};
   function targetLabel() {return state.target?.label || '';}
-  function reset(){state.op++;state.target=null;state.current=null;state.draft=null;state.working=defaults();state.preview=false;state.busy=false;state.dirty=false;list.replaceChildren();fields.replaceChildren();$('siteStudioTarget').replaceChildren();$('siteStudioScope').textContent='';$('siteStudioPreview').replaceChildren();$('siteStudioImport').value='';root.classList.add('hidden');}
+  function reset(){visual.stop();state.op++;state.target=null;state.current=null;state.draft=null;state.working=defaults();state.preview=false;state.busy=false;state.dirty=false;list.replaceChildren();fields.replaceChildren();$('siteStudioTarget').replaceChildren();$('siteStudioScope').textContent='';$('siteStudioPreview').replaceChildren();$('siteStudioImport').value='';root.classList.add('hidden');}
   function setIdentity(identity) {
     if(state.identity?.uid!==identity?.uid || state.identity?.admin!==identity?.admin) reset();
     state.identity=identity;
@@ -85,7 +86,10 @@ export function createSiteStudio({ cloud, apply, seedCatalog }) {
     $('siteStudioApply').disabled=!active||!state.preview;
     $('siteStudioRollback').disabled=!active||!state.current?.previous;
     $('siteStudioTarget').disabled=state.busy;
-    $('siteStudioLegacy').disabled=!active||state.target?.uid!==state.identity?.uid;
+    $('siteStudioLegacy').disabled=!active||shared();
+    $('siteStudioLegacy').hidden=shared();$('siteStudioImportLabel').hidden=shared();
+    $('siteStudioLive').hidden=!shared();$('siteStudioLive').disabled=!active;
+    $('siteStudioApply').textContent=shared()?'פרסם באתר המשותף':'החל באתר הפרטי';
     $('siteStudioForm').disabled=!active;
     if(!state.preview){$('siteStudioPreview').hidden=true;$('siteStudioPreview').replaceChildren();}
   }
@@ -95,6 +99,7 @@ export function createSiteStudio({ cloud, apply, seedCatalog }) {
     const field=(box,key,label,type,limits)=>control(fields,label,type,box[key],v=>box[key]=v,limits);
     field(a.brand,'name','שם האתר','text',{maxLength:80});field(a.brand,'pageTitle','כותרת בלשונית','text',{maxLength:80});
     field(a.brand,'announcement','פס הודעה','textarea',{maxLength:400});field(a.brand,'announcementVisible','הצג פס הודעה','checkbox');
+    if(shared())field(a.visual,'logo','כתובת לוגו (HTTPS)','url',{maxLength:800});
     for(const [key,label] of [['bg','רקע'],['bgCard','רקע כרטיס'],['primary','צבע ראשי'],['accent','צבע הדגשה'],['text','צבע טקסט']])field(a.style,key,label,'color');
     for(const [key,label,min,max] of [['cardMinWidth','רוחב כרטיס במחשב',130,260],['fontScale','גודל גופן באחוזים',85,120],['radius','עיגול פינות',8,32]])field(a.style,key,label,'number',{min,max});
     for(const [key,label] of [['recommendations','הצג המלצות'],['search','הצג חיפוש'],['stats','הצג סטטיסטיקות']])field(a.navigation,key,label,'checkbox');
@@ -103,6 +108,8 @@ export function createSiteStudio({ cloud, apply, seedCatalog }) {
   function validate(){
     const safe=clean(state.working);
     if(!state.working.brand.name.trim()||!state.working.brand.pageTitle.trim()) throw Error('יש למלא את שם האתר ואת כותרת הלשונית.');
+    if(state.working.visual?.logo&&!safe.visual.logo)throw Error('כתובת הלוגו חייבת להיות כתובת HTTPS תקינה.');
+    if(JSON.stringify(safe.visual).length>180000)throw Error('העיצוב גדול מדי. קצר כמה מהטקסטים ונסה שוב.');
     if(!fields.querySelectorAll('input:invalid').length && !list.querySelectorAll('input:invalid').length && safe.catalog.length===state.working.catalog.length && state.working.catalog.every((c,i)=>!(c.poster&&!safe.catalog[i].poster||c.trailer&&!safe.catalog[i].trailer||c.year&& !safe.catalog[i].year)))return safe;
     throw Error('בדוק כותרות, שנים, טווחי מספרים, כתובות HTTPS ומזהי טריילרים.');
   }
@@ -110,7 +117,8 @@ export function createSiteStudio({ cloud, apply, seedCatalog }) {
     try {
       const a=validate(), e=$('siteStudioPreview');e.replaceChildren();e.hidden=false;state.preview=true;
       e.style.background=a.style.bg;e.style.color=a.style.text;e.style.borderColor=a.style.primary;e.style.borderRadius=`${a.style.radius}px`;
-      e.append(element('p','תצוגה מקדימה בלבד · '+targetLabel(),'site-studio-preview-label'));
+      e.append(element('p','סקירת טיוטה · '+targetLabel(),'site-studio-preview-label'));
+      if(shared())e.append(element('p',`אובייקטים עם עריכה ישירה: ${Object.keys(a.visual.objects).length}. בדיקה על כל המסכים דרך ״עריכה על גבי האתר״.`));
       const h=element('h3',a.brand.name);h.style.color=a.style.accent;e.append(h);
       if(a.brand.announcementVisible&&a.brand.announcement)e.append(element('p',a.brand.announcement));
       const menu=element('p',['גלה','רשימות',a.navigation.recommendations?'המלצות':'',a.navigation.search?'חיפוש':'',a.navigation.stats?'סטטיסטיקות':''].filter(Boolean).join(' · '));e.append(menu);
@@ -127,7 +135,7 @@ export function createSiteStudio({ cloud, apply, seedCatalog }) {
       const {current,draft}=await cloud.read(scope.uid);
       if(op!==state.op)return;
       state.target=scope;state.current=current;state.draft=draft;state.working=clean(draft?.snapshot||current?.snapshot);state.dirty=false;
-      $('siteStudioScope').textContent=uid===state.identity.uid?'האתר שלי · פרטי':`עריכת אתר של משתמש אחר כמנהל: ${scope.label}`;
+      $('siteStudioScope').textContent=shared()?'אתר משותף · פרסום משפיע על כל המבקרים':'התצוגה שלי · רק לחשבון הזה';
       status(draft?(draft.baseVersion!==(current?.version||0)?'טיוטה מגרסה קודמת נטענה. בדוק אותה לפני החלה.':'נטענה הטיוטה הפרטית האחרונה.'):current?`גרסה פעילה ${current.version}`:'עוד לא הוחלה גרסה אישית.');
     }catch(err){if(op===state.op)status('לא ניתן לפתוח את האתר. בדוק חיבור והרשאות Firebase.',true);}
     finally {if(op===state.op){state.busy=false;renderForm();}}
@@ -136,12 +144,10 @@ export function createSiteStudio({ cloud, apply, seedCatalog }) {
     if(!state.identity||isOpen())return;
     const actor=state.identity, op=++state.op;root.classList.remove('hidden');state.busy=true;status('טוען הרשאות…');$('siteStudioClose').focus();renderButtons();
     try {
-      const others=actor.admin?await cloud.targets().catch(()=>[]):[];
-      if(op!==state.op)return;
-      state.targets=[{uid:actor.uid,label:'האתר שלי'},...others.filter(x=>x.uid!==actor.uid)];
+      state.targets=[...(actor.admin?[{uid:'@shared',label:'האתר המשותף · מנהלים'}]:[]),{uid:actor.uid,label:'התצוגה הפרטית שלי'}];
       $('siteStudioTarget').replaceChildren(...state.targets.map(x=>new Option(x.label,x.uid)));
       $('siteStudioTargetLabel').hidden=state.targets.length===1;
-      state.busy=false;await open(actor.uid);
+      state.busy=false;await open(state.targets[0].uid);
     }catch{if(op===state.op){state.busy=false;renderButtons();status('אי אפשר לטעון את רשימת האתרים כרגע.',true);}}
   }
   async function save(mode){
@@ -149,17 +155,27 @@ export function createSiteStudio({ cloud, apply, seedCatalog }) {
     const {uid}=state.target, op=state.op;
     let safe;
     try {safe=mode==='rollback'?clean(state.current.previous):validate();}catch(e){status(e.message,true);return;}
-    if(mode!=='draft'&&!confirm(`${mode==='rollback'?'לשחזר את הגרסה הקודמת':'להחיל את התצוגה הפרטית'} עבור ${targetLabel()}?`))return;
+    if(mode!=='draft'&&!confirm(mode==='rollback'?`לשחזר את הגרסה הקודמת עבור ${targetLabel()}?`:shared()?'לפרסם את הטיוטה לכל מבקרי האתר? השינוי אינו נוגע לרשימות או להגדרות פרטיות.':'להחיל את העיצוב רק בתצוגה הפרטית שלך?'))return;
     state.busy=true;renderButtons();
     try{
       const result=await cloud.write(uid,mode,safe,state.current?.version||0,state.draft?.revision||0);
       if(op!==state.op)return;
-      if(mode!=='draft'){state.current=result;state.draft=null;state.preview=false;if(uid===state.identity?.uid)apply(safe);}
+      if(mode!=='draft'){state.current=result;state.draft=null;state.preview=false;apply(result.snapshot,uid);}
       else state.draft=result;
       state.working=copy(safe);state.dirty=false;
-      status(mode==='draft'?'הטיוטה נשמרה בענן. היא לא הוחלה.':mode==='rollback'?'שוחזרה הגרסה הקודמת.':`גרסה ${result.version} פעילה רק באתר שבחרת.`);
+      status(mode==='draft'?'הטיוטה נשמרה בענן. היא לא הוחלה.':mode==='rollback'?'שוחזרה הגרסה הקודמת.':`גרסה ${result.version} ${shared()?'פורסמה באתר המשותף.':'פעילה רק בתצוגה שלך.'}`);
     }catch(err){if(op===state.op)status(err.message==='studio-conflict'?'האתר או הטיוטה השתנו במקום אחר. סגור ופתח מחדש לפני שמירה.':'השמירה נכשלה. השינויים נשארו בעורך; בדוק חיבור והרשאה.',true);}
     finally{if(op===state.op){state.busy=false;renderForm();}}
+  }
+  $('siteStudioLive').onclick=()=>{
+    if(!shared()||state.busy||!state.identity?.admin)return;
+    state.preview=false;root.classList.add('hidden');
+    try{visual.start(state.working);}catch{visual.stop();root.classList.remove('hidden');status('לא ניתן לפתוח כרגע את העורך החזותי.',true);}
+  };
+  function returnFromVisual(){
+    if(!visual.active())return;
+    visual.stop();root.classList.remove('hidden');renderForm();$('siteStudioLive').focus();
+    status('חזרת מהעריכה על גבי האתר. אפשר לשמור טיוטה או להציג תצוגה מקדימה לפני פרסום.');
   }
   $('siteStudioClose').onclick=()=>close();$('siteStudioTarget').onchange=e=>open(e.target.value);
   $('siteStudioSave').onclick=()=>save('draft');$('siteStudioApply').onclick=()=>save('apply');$('siteStudioRollback').onclick=()=>save('rollback');$('siteStudioShow').onclick=preview;
@@ -177,5 +193,5 @@ export function createSiteStudio({ cloud, apply, seedCatalog }) {
     if(e.shiftKey&&document.activeElement===first){ e.preventDefault();last.focus(); }
     else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}
   });
-  return {setIdentity,show,close};
+  return {setIdentity,show,close,returnFromVisual,markDirty};
 }
