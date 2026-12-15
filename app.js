@@ -218,6 +218,8 @@ const I18N = {
     allProviders: "כל שירותי הסטרימינג",
     allGenres: "כל הז'אנרים",
     anyRating: "כל דירוג",
+    searchCombined: "ציון משוקלל",
+    searchMore: "בדוק עוד כותרים",
     searchBtn: "חפש",
     favGenresTitle: "🎭 הז'אנרים המועדפים עליך",
     upcomingEpisodesTitle: "📅 פרקים קרובים בסדרות שלך",
@@ -343,6 +345,8 @@ const I18N = {
     allProviders: "All Streaming Services",
     allGenres: "All Genres",
     anyRating: "Any Rating",
+    searchCombined: "Weighted score",
+    searchMore: "Check more titles",
     searchBtn: "Search",
     favGenresTitle: "🎭 Your Top Genres",
     upcomingEpisodesTitle: "📅 Upcoming Episodes",
@@ -1096,6 +1100,7 @@ function applyLanguage() {
   });
 
   updateLibraryRatingThresholds();
+  updateSearchRatingThresholds();
   updateSyncBadge();
   renderLegalCopyrightUI();
   applyCmsToDom();
@@ -1191,6 +1196,7 @@ function initFirebaseIfConfigured() {
       });
 
       onAuthStateChanged(state.auth, async (user) => {
+        if ((state.user?.uid || null) !== (user?.uid || null)) resetAdvancedSearch({ clear: true, clearCache: true });
         resetPersonalStudio();
         state.isApproved = false;
         state.user = user;
@@ -1446,6 +1452,7 @@ async function syncUserProfileWithCloud(uid) {
 
   const prevTmdb = state.settings.tmdbKey || "";
   const prevLang = state.settings.lang || "he";
+  const prevSearchSettings = ["tmdbKey", "mdblistKey", "omdbKey", "geminiKey", "region", "lang"].map(key => state.settings[key]);
   const cloudSettings = cloudData.settings || {};
 
   // מיזוג בטוח שמשמר מפתחות לא-ריקים משני הצדדים ולעולם לא דורס מפתח במחרוזת ריקה!
@@ -1455,6 +1462,10 @@ async function syncUserProfileWithCloud(uid) {
   );
 
   state.settings = mergedSettings;
+  if (["tmdbKey", "mdblistKey", "omdbKey", "geminiKey", "region", "lang"].some((key, i) => state.settings[key] !== prevSearchSettings[i])) {
+    resetAdvancedSearch({ clear: true, clearCache: true });
+    updateSearchRatingThresholds();
+  }
   state.profileLoadedFromCloud = true;
   saveSettingsToLocal(false);
 
@@ -1879,6 +1890,7 @@ function watchOwnAccessStatus(user) {
       showToast("🎉 החשבון שלך אושר על ידי המנהל! מתחבר לענן...", "success");
       handleSignedInUser(user);
     } else if (newStatus !== "approved" && state.isApproved) {
+      resetAdvancedSearch({ clear: true, clearCache: true });
       state.isApproved = false;
       resetPersonalStudio();
       if (state.unsubSnapshot) { state.unsubSnapshot(); state.unsubSnapshot = null; }
@@ -2068,6 +2080,7 @@ async function signInWithGoogle() {
 
 async function signOutAndClean() {
   if (!state.auth) return;
+  resetAdvancedSearch({ clear: true, clearCache: true });
   const approvedAccount = state.isApproved;
   resetPersonalStudio();
   try {
@@ -6585,25 +6598,48 @@ function bindStaticGridClicks(container, items) {
 // =========================================================================
 // 🎭 גילוי מיידי בלחיצה על שחקן/שחקנית או על ז'אנר מכל כרטיס
 // =========================================================================
-function renderSearchResultCards(grid, results) {
-  grid.innerHTML = results.slice(0, 36).map(it => {
+function renderSearchResultCards(grid, results, { append = false, ratings, search } = {}) {
+  const html = (append ? results : results.slice(0, 36)).map(it => {
     const k = itemKey(it.media_type, it.id);
     const yr = it.release_year || (it.release_date || it.first_air_date || "").slice(0, 4);
+    const checked = ratings?.get(k);
+    const ratingSource = checked?.score != null ? search.source
+      : search ? (getPublicRating({ ratings: searchCandidateRatings(it) }, "tmdb") !== null ? "tmdb"
+        : getPublicRating(it, "mal") !== null ? "mal" : it._tvmScore != null ? "tvmaze" : null) : null;
+    const label = ratingSource === "tvmaze" ? "TVMaze" : search?.sourceLabels[ratingSource] || "";
+    const score = checked?.score ?? (ratingSource === "tvmaze" ? it._tvmScore : search ? searchCandidateRatings(it)[ratingSource] : null);
+    const scale = ratingSource === "tvmaze" ? 10 : LIBRARY_RATING_MAX[ratingSource];
+    const sources = checked?.sources || [];
+    const details = sources.map(key => search?.sourceLabels[key]).filter(Boolean).join(", ");
+    const display = score != null ? `${score}/${scale}` : "";
+    const badgeTitle = [label, display, details].filter(Boolean).join(" · ");
+    const sourceLine = details ? `${label} · ${searchLanguage(`${sources.length} מקורות`, `${sources.length} ${sources.length === 1 ? "source" : "sources"}`)}` : label;
     return `
       <div class="media-card">
         <div class="media-poster-wrap" data-pick-key="${escapeHtml(k)}">
           <img src="${posterUrl(it.poster_path)}" alt="${escapeHtml(it.title || it.name)}" loading="lazy" />
           <span class="badge media-poster-badge ${it.media_type === "tv" ? "badge-tv" : "badge-movie"}">${it.media_type === "tv" ? t("series") : t("movie")}</span>
-          <span class="media-rating-badge">⭐ ${it.vote_average ? Number(it.vote_average).toFixed(1) : "-"}</span>
+          ${search
+            ? (display ? `<span class="media-rating-badge search-score-badge" title="${escapeHtml(badgeTitle)}">${ratingSource === "unified" ? "🏆" : "⭐"} <bdi>${escapeHtml(display)}</bdi></span>` : "")
+            : `<span class="media-rating-badge">⭐ ${it.vote_average ? Number(it.vote_average).toFixed(1) : "-"}</span>`}
         </div>
         <div class="media-body">
           <div class="media-title" data-pick-key="${escapeHtml(k)}">${escapeHtml(it.title || it.name)}</div>
           <div class="media-sub">${escapeHtml(yr)}</div>
+          ${sourceLine && display ? `<div class="media-sub" title="${escapeHtml(badgeTitle)}">${escapeHtml(sourceLine)}</div>` : ""}
         </div>
       </div>
     `;
   }).join("");
-  bindStaticGridClicks(grid, results);
+  if (append) {
+    const fragment = document.createElement("template");
+    fragment.innerHTML = html;
+    bindStaticGridClicks(fragment.content, results);
+    grid.append(fragment.content);
+  } else {
+    grid.innerHTML = html;
+    bindStaticGridClicks(grid, results);
+  }
 }
 
 async function openPersonFilmography(actorId, actorName) {
@@ -6617,6 +6653,8 @@ async function openPersonFilmography(actorId, actorName) {
   document.getElementById("searchProvider").value = "";
   document.getElementById("searchGenre").value = "";
   document.getElementById("searchMinRating").value = "";
+  resetAdvancedSearch();
+  const currentRevision = searchScreenRevision;
 
   const statusEl = document.getElementById("searchResultsStatus");
   const grid = document.getElementById("searchResultsGrid");
@@ -6641,6 +6679,7 @@ async function openPersonFilmography(actorId, actorName) {
       const pRes = await tmdbFetch("/search/person", { query: actorName });
       pid = pRes?.results?.[0]?.id || 0;
     }
+    if (currentRevision !== searchScreenRevision) return;
     if (!pid) {
       statusEl.textContent = `לא נמצא מידע נוסף עבור ${actorName}`;
       grid.innerHTML = `<div class="empty-state">לא נמצאו תוצאות עבור שחקן זה.</div>`;
@@ -6648,6 +6687,7 @@ async function openPersonFilmography(actorId, actorName) {
     }
 
     const credits = await tmdbFetch(`/person/${pid}/combined_credits`);
+    if (currentRevision !== searchScreenRevision) return;
     const seen = new Set();
     const rawList = [...(credits?.cast || []), ...(credits?.crew || []).filter(c => c.job === "Director")];
     const results = rawList
@@ -6668,6 +6708,7 @@ async function openPersonFilmography(actorId, actorName) {
     }
     renderSearchResultCards(grid, results);
   } catch (err) {
+    if (currentRevision !== searchScreenRevision) return;
     console.error("Person filmography error:", err);
     statusEl.textContent = `שגיאה בטעינת תוצאות עבור ${actorName}`;
     grid.innerHTML = "";
@@ -6686,6 +6727,8 @@ async function openGenreDiscovery(genreId, genreName, preferredType = "all") {
   document.getElementById("searchPerson").value = "";
   document.getElementById("searchProvider").value = "";
   document.getElementById("searchMinRating").value = "";
+  resetAdvancedSearch();
+  const currentRevision = searchScreenRevision;
 
   const genreSel = document.getElementById("searchGenre");
   if (genreSel && genreId) {
@@ -6745,6 +6788,7 @@ async function openGenreDiscovery(genreId, genreName, preferredType = "all") {
       .filter(it => it && it.id && it.poster_path)
       .sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
 
+    if (currentRevision !== searchScreenRevision) return;
     statusEl.textContent = `🎭 סרטים וסדרות בז'אנר "${genreName}" (${merged.length} תוצאות)`;
     if (merged.length === 0) {
       grid.innerHTML = `<div class="empty-state">לא נמצאו תוצאות נוספות בז'אנר זה.</div>`;
@@ -6752,6 +6796,7 @@ async function openGenreDiscovery(genreId, genreName, preferredType = "all") {
     }
     renderSearchResultCards(grid, merged);
   } catch (err) {
+    if (currentRevision !== searchScreenRevision) return;
     console.error("Genre discovery error:", err);
     statusEl.textContent = `שגיאה בטעינת הז'אנר ${genreName}`;
     grid.innerHTML = "";
@@ -6771,6 +6816,8 @@ async function openUniverseCollection(item) {
   document.getElementById("searchProvider").value = "";
   document.getElementById("searchGenre").value = "";
   document.getElementById("searchMinRating").value = "";
+  resetAdvancedSearch();
+  const currentRevision = searchScreenRevision;
 
   const statusEl = document.getElementById("searchResultsStatus");
   const grid = document.getElementById("searchResultsGrid");
@@ -6864,6 +6911,7 @@ async function openUniverseCollection(item) {
       return da.localeCompare(db);
     });
 
+    if (currentRevision !== searchScreenRevision) return;
     const finalLabel = colName || cleanBase || item.title;
     const moviesCnt = results.filter(r => r.media_type === "movie").length;
     const tvCnt = results.filter(r => r.media_type === "tv").length;
@@ -6875,6 +6923,7 @@ async function openUniverseCollection(item) {
     }
     renderSearchResultCards(grid, results);
   } catch (err) {
+    if (currentRevision !== searchScreenRevision) return;
     console.error("Universe collection error:", err);
     statusEl.textContent = "אירעה שגיאה בטעינת עולם התוכן.";
     grid.innerHTML = "";
@@ -6884,10 +6933,10 @@ async function openUniverseCollection(item) {
 }
 
 // 🌐 מנוע חיפוש גלובלי חינמי שעובד לגמרי ללא מפתחות API (TVMaze + Apple iTunes + Jikan/MAL + הספרייה המקומית)
-async function runKeylessGlobalSearch({ query, type, year, personName, genre, minRating, statusEl, grid }) {
-  const rawSearch = (query || personName || "").trim();
-  const genreSel = document.getElementById("searchGenre");
-  const selectedGenreText = genre && genreSel ? (genreSel.options[genreSel.selectedIndex]?.text || "") : "";
+async function collectKeylessSearchCandidates(search) {
+  const { query, type, year, genre, genreName } = search;
+  const rawSearch = query;
+  const selectedGenreText = genre ? genreName : "";
   const genreEnKeyword = selectedGenreText.split("/")[0].trim();
 
   // תמיכה בחיפוש בעברית ובמקלדת הפוכה גם ללא מפתח API
@@ -6909,7 +6958,7 @@ async function runKeylessGlobalSearch({ query, type, year, personName, genre, mi
   // 1) TVMaze — כל הסדרות בעולם (חינמי ללא מפתח)
   if (wantTv && navigator.onLine) {
     reqs.push(
-      fetchJsonWithTimeout(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(searchTermEn)}`, {}, 4000)
+      searchJson(search, `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(searchTermEn)}`, "TVMaze")
         .then(arr => (Array.isArray(arr) ? arr : []).map(row => {
           const s = row.show;
           if (!s?.id) return null;
@@ -6934,8 +6983,9 @@ async function runKeylessGlobalSearch({ query, type, year, personName, genre, mi
             overview: String(s.summary || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(),
             release_year: String(s.premiered || "").slice(0, 4),
             genres: (s.genres || []).map((g, i) => ({ id: 9000 + i, name: g })),
-            vote_average: Number(s.rating?.average || 0),
-            ratings: { tmdb: s.rating?.average ? Number(s.rating.average).toFixed(1) : "" },
+            vote_average: 0,
+            _tvmScore: readRatingValue(s.rating?.average, 10),
+            ratings: {},
             status: s.status === "Running" ? "Returning Series" : "Ended",
             total_runtime_mins: Number(s.averageRuntime || s.runtime || 45) * 10,
             providers: netName ? [{ name: netName, logo: "" }] : [],
@@ -6949,11 +6999,7 @@ async function runKeylessGlobalSearch({ query, type, year, personName, genre, mi
   // 2) Apple iTunes — עשרות אלפי סרטים (חינמי ללא מפתח + קישור ישיר ל-Apple TV)
   if (wantMovie && navigator.onLine) {
     reqs.push(
-      fetchJsonWithTimeout(
-        `https://itunes.apple.com/search?term=${encodeURIComponent(searchTermEn)}&media=movie&entity=movie&limit=25`,
-        {},
-        4000
-      )
+      searchJson(search, `https://itunes.apple.com/search?term=${encodeURIComponent(searchTermEn)}&media=movie&entity=movie&limit=25`, "iTunes")
         .then(data => (Array.isArray(data?.results) ? data.results : []).map(m => {
           if (!m?.trackId) return null;
           const poster = String(m.artworkUrl100 || "").replace(/100x100bb/i, "600x600bb");
@@ -6983,9 +7029,10 @@ async function runKeylessGlobalSearch({ query, type, year, personName, genre, mi
   }
 
   // 3) Jikan / MyAnimeList — סדרות וסרטי אנימה (חינמי ללא מפתח + טריילר YouTube + ציון MAL)
-  if (navigator.onLine && rawSearch) {
+  if (navigator.onLine && (rawSearch || (search.minRating !== null && ["unified", "mal"].includes(search.source)))) {
+    const jikanUrl = rawSearch ? `https://api.jikan.moe/v4/anime?q=${encodeURIComponent(searchTermEn)}&limit=10` : "https://api.jikan.moe/v4/top/anime?limit=10";
     reqs.push(
-      fetchJsonWithTimeout(`https://api.jikan.moe/v4/anime?q=${encodeURIComponent(searchTermEn)}&limit=10`, {}, 4000)
+      searchJson(search, jikanUrl, "MyAnimeList")
         .then(data => (Array.isArray(data?.data) ? data.data : []).map(a => {
           const mType = a.type === "Movie" ? "movie" : "tv";
           if ((mType === "movie" && !wantMovie) || (mType === "tv" && !wantTv)) return null;
@@ -7002,8 +7049,8 @@ async function runKeylessGlobalSearch({ query, type, year, personName, genre, mi
             overview: a.synopsis || "",
             release_year: String(a.year || a.aired?.prop?.from?.year || ""),
             genres: (a.genres || []).map(g => ({ id: g.mal_id || 16, name: g.name })),
-            vote_average: Number(a.score || 0),
-            ratings: { mal: a.score ? Number(a.score).toFixed(1) : "", malUrl: a.url || "" },
+            vote_average: 0,
+            ratings: { mal: a.score ?? "", malUrl: a.url || "" },
             status: a.airing ? "Returning Series" : "Ended",
             number_of_seasons: 1,
             number_of_episodes: Number(a.episodes || 0),
@@ -7025,218 +7072,565 @@ async function runKeylessGlobalSearch({ query, type, year, personName, genre, mi
   const batches = await Promise.all(reqs);
   const merged = [...localPool, ...batches.flat()];
   const seen = new Set();
-  let results = [];
+  const results = [];
 
   for (const it of merged) {
     if (!it || !it.title) continue;
     const dedupKey = `${it.media_type}_${(it.en_title || it.title).toLowerCase().replace(/[^a-z0-9\u0590-\u05ff]/g, "")}_${it.release_year || ""}`;
     if (seen.has(dedupKey)) continue;
-    if (year && it.release_year && !String(it.release_year).startsWith(year)) continue;
-    if (minRating && Number(it.vote_average || 0) > 0 && Number(it.vote_average) < Number(minRating)) continue;
-    if (genreEnKeyword) {
-      const gHay = (it.genres || []).map(g => g.name).join(" ").toLowerCase();
-      if (gHay && !gHay.includes(genreEnKeyword.toLowerCase()) && !rawSearch) continue;
-    }
     seen.add(dedupKey);
     results.push(it);
   }
 
-  statusEl.textContent = `🌐 חיפוש חינמי ללא מפתח API — נמצאו ${results.length} תוצאות`;
-  if (results.length === 0) {
-    grid.innerHTML = `<div class="empty-state">לא נמצאו תוצאות עבור "${escapeHtml(rawSearch || searchTermEn)}". נסה לחפש באנגלית או להרחיב את הפילטרים.</div>`;
-    return;
-  }
-  renderSearchResultCards(grid, results);
+  return results;
 }
 
-// =========================================================================
-// 🔍 דף 4: חיפוש גלובלי מתקדם (שנה, שחקן/במאי, סטרימינג, ז'אנר, דירוג)
-// =========================================================================
-async function runAdvancedSearch(e) {
-  e.preventDefault();
-  const query = document.getElementById("searchQuery").value.trim();
-  const type = document.getElementById("searchType").value;
-  const year = document.getElementById("searchYear").value.trim();
-  const personName = document.getElementById("searchPerson").value.trim();
-  const provider = document.getElementById("searchProvider").value;
-  const genre = document.getElementById("searchGenre").value;
-  const minRating = document.getElementById("searchMinRating").value;
+const SEARCH_BATCH_SIZE = 20;
+const SEARCH_MDB_SOURCES = Object.freeze({
+  tmdb: "tmdb", imdb: "imdb", tomatoes: "rt", popcorn: "rta", tomatoesaudience: "rta", audience: "rta",
+  metacritic: "mc", letterboxd: "lb", trakt: "trakt", myanimelist: "mal", mal: "mal"
+});
+const SEARCH_OMDB_SOURCES = new Set(["imdb", "rt", "mc"]);
+const SEARCH_RATING_CACHE = new Map();
+let activeSearch = null;
+let searchScreenRevision = 0;
+let nextJikanSearchAt = 0;
 
-  const statusEl = document.getElementById("searchResultsStatus");
-  const grid = document.getElementById("searchResultsGrid");
+function searchLanguage(he, en) { return state.settings.lang === "he" ? he : en; }
 
-  if (!state.settings.tmdbKey.trim()) {
-    const submitBtnNoKey = e.target?.querySelector('button[type="submit"]');
-    setBtnBusy(submitBtnNoKey, true, "מחפש...");
-    setGlobalBusy(true);
-    statusEl.innerHTML = renderInlineLoader("מחפש במאגרים החינמיים (TVMaze + iTunes + MyAnimeList) ללא צורך במפתח API...");
-    grid.innerHTML = renderSkeletonCards(8);
-    try {
-      await runKeylessGlobalSearch({ query, type, year, personName, genre, minRating, statusEl, grid });
-    } finally {
-      setBtnBusy(submitBtnNoKey, false);
-      setGlobalBusy(false);
+function updateSearchRatingThresholds() {
+  const source = document.getElementById("searchRatingSource");
+  const min = document.getElementById("searchMinRating");
+  const note = document.getElementById("searchRatingHelp");
+  const max = LIBRARY_RATING_MAX[source.value] || 100;
+  const oldMax = Number(min.dataset.max || max);
+  const oldValue = min.value ? String(Number(min.value) * max / oldMax) : "";
+  min.dataset.max = String(max);
+  min.replaceChildren(new Option(t("anyRating"), ""));
+  for (let i = 1; i <= 20; i++) {
+    const threshold = max * i / 20;
+    min.add(new Option(`\u2066${threshold}+ / ${max}\u2069`, String(threshold)));
+  }
+  if (Array.from(min.options).some(option => option.value === oldValue)) min.value = oldValue;
+  const availability = searchSourceConfiguration(source.value, state.settings);
+  note.textContent = [source.value === "unified"
+    ? searchLanguage("הציון המשוקלל מחושב מהציונים הזמינים בלבד, מתוך 100.", "The weighted score is out of 100 and uses only the available site ratings.")
+    : searchLanguage("בחר גם ציון מינימלי כדי לסנן לפי המקור. כותרים ללא ציון לא ייכללו.", "Choose a minimum to filter by this source. Titles without a score won't be included."), availability].filter(Boolean).join(" ");
+}
+
+function searchSourceConfiguration(source, settings) {
+  const mdb = settings.mdblistKey?.trim();
+  const omdb = settings.omdbKey?.trim();
+  if (source === "unified" && !mdb && !omdb) return searchLanguage(
+    "בלי מפתחות MDBList או OMDb הציון עשוי להתבסס על מקור יחיד.",
+    "Without an MDBList or OMDb key, the score may use only one source.");
+  if ((source === "lb" || source === "rta" || source === "trakt") && !mdb) return searchLanguage(
+    "לציונים חדשים מהמקור הזה נדרש מפתח MDBList (במסך חשבון).",
+    "An MDBList key (in Account) is required to look up new scores from this source.");
+  if (SEARCH_OMDB_SOURCES.has(source) && !mdb && !omdb) return searchLanguage(
+    "לציונים חדשים מהמקור הזה נדרש מפתח MDBList או OMDb (במסך חשבון).",
+    "An MDBList or OMDb key (in Account) is required to look up new scores from this source.");
+  if (source === "tmdb" && !settings.tmdbKey?.trim() && !mdb) return searchLanguage(
+    "לציוני TMDB חדשים נדרש מפתח TMDB או MDBList (במסך חשבון).",
+    "A TMDB or MDBList key (in Account) is required to look up new TMDB scores.");
+  if (source === "mal") return searchLanguage("MyAnimeList זמין לכותרים שמזוהים כאנימה.", "MyAnimeList is available for identified anime titles.");
+  return "";
+}
+
+function resetAdvancedSearch({ clear = false, clearCache = false } = {}) {
+  activeSearch?.controller.abort();
+  activeSearch = null;
+  searchScreenRevision++;
+  document.getElementById("searchMoreRow").hidden = true;
+  document.getElementById("searchMoreButton").textContent = t("searchMore");
+  if (clearCache) SEARCH_RATING_CACHE.clear();
+  if (clear) {
+    document.getElementById("searchResultsStatus").textContent = "";
+    document.getElementById("searchResultsGrid").replaceChildren();
+  }
+}
+
+function searchIsCurrent(search) {
+  return activeSearch === search && !search.controller.signal.aborted
+    && search.uid === (state.user?.uid || null) && search.approved === state.isApproved;
+}
+
+function searchTmdbUrl(search, path, params = {}) {
+  const url = new URL(`https://api.themoviedb.org/3${path}`);
+  url.searchParams.set("api_key", search.settings.tmdbKey);
+  url.searchParams.set("language", search.settings.lang === "he" ? "he-IL" : "en-US");
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== "") url.searchParams.set(key, value);
+  }
+  return url.href;
+}
+
+async function searchJson(search, url, service, { required = false, timeout = 4500 } = {}) {
+  if (!searchIsCurrent(search)) return null;
+  const cached = cacheGet(SEARCH_RATING_CACHE, url, 20 * 60 * 1000);
+  if (cached) {
+    if (service === "MDBList" && Array.isArray(cached.ratings)) search.usedMdb = true;
+    return cached;
+  }
+  if (search.blocked.has(service)) return null;
+  if (service === "MyAnimeList") {
+    const at = Math.max(Date.now(), nextJikanSearchAt);
+    nextJikanSearchAt = at + 1100;
+    if (at > Date.now()) await new Promise(resolve => setTimeout(resolve, at - Date.now()));
+    if (!searchIsCurrent(search) || search.blocked.has(service)) return null;
+  }
+  const request = new AbortController();
+  const cancel = () => request.abort();
+  search.controller.signal.addEventListener("abort", cancel, { once: true });
+  const expiry = setTimeout(cancel, timeout);
+  try {
+    const response = await fetch(url, { signal: request.signal, cache: "no-store" });
+    if (response.status === 404 && !required) {
+      const absent = {};
+      if (searchIsCurrent(search)) cacheSet(SEARCH_RATING_CACHE, url, absent, 500);
+      return absent;
     }
+    if (!response.ok) {
+      if (!required && [401, 403, 429].includes(response.status)) search.blocked.add(service);
+      throw new Error(`Search request failed (${response.status})`);
+    }
+    const data = await response.json();
+    if (!searchIsCurrent(search)) return null;
+    if (service === "OMDb" && data.Response !== "True") {
+      const message = String(data.Error || "");
+      if (/not found|incorrect imdb id/i.test(message)) {
+        cacheSet(SEARCH_RATING_CACHE, url, {}, 500);
+        return {};
+      }
+      if (/limit|key/i.test(message)) search.blocked.add(service);
+      throw new Error("OMDb response unsuccessful");
+    }
+    if (service === "MDBList") {
+      if (!Array.isArray(data.ratings)) throw new Error("MDBList returned no ratings list");
+      search.usedMdb = true;
+    }
+    cacheSet(SEARCH_RATING_CACHE, url, data, 500);
+    return data;
+  } catch (err) {
+    if (searchIsCurrent(search)) {
+      if (required) throw err;
+      search.unavailable.add(service);
+    }
+    return null;
+  } finally {
+    clearTimeout(expiry);
+    search.controller.signal.removeEventListener("abort", cancel);
+  }
+}
+
+function searchTmdb(search, path, params, options) {
+  return searchJson(search, searchTmdbUrl(search, path, params), "TMDB", options);
+}
+
+async function searchMapBounded(rows, work) {
+  let cursor = 0;
+  const out = [];
+  await Promise.all(Array.from({ length: Math.min(4, rows.length) }, async () => {
+    while (cursor < rows.length) {
+      const index = cursor++;
+      out[index] = await work(rows[index]);
+    }
+  }));
+  return out;
+}
+
+function searchMdbScores(response) {
+  const scores = {};
+  for (const row of response?.ratings || []) {
+    const source = String(row?.source || "").toLowerCase();
+    if (!Object.hasOwn(SEARCH_MDB_SOURCES, source)) continue;
+    const key = SEARCH_MDB_SOURCES[source];
+    const upstreamMax = key === "tmdb" ? 100 : PUBLIC_RATING_SOURCES[key].max;
+    const allowZero = ["rt", "rta", "mc"].includes(key);
+    // MDBList value is native (except its TMDB value is /100); score is normalized /100.
+    // Prefer value to avoid losing provider precision, and never confuse a missing score with zero.
+    if (row.votes === 0 && (row.value === 0 || row.value === "0" || row.value === "0%" || row.value == null)) continue;
+    let native = readRatingValue(row.value, upstreamMax, allowZero);
+    if (native === null && (row.value == null || row.value === "")) {
+      const normalized = readRatingValue(row.score, 100, allowZero);
+      if (normalized !== null) native = Number((normalized * upstreamMax / 100).toFixed(3));
+    }
+    if (native !== null && !Object.hasOwn(scores, key)) scores[key] = key === "tmdb" ? native / 10 : native;
+  }
+  return scores;
+}
+
+function searchCandidateRatings(item) {
+  const ratings = {};
+  const id = String(item.id);
+  for (const source of Object.keys(PUBLIC_RATING_SOURCES)) {
+    if (source === "tmdb" && !/^\d+$/.test(id)) continue; // TVMaze and MAL are not TMDB.
+    const nativeScore = getPublicRating(item, source);
+    if (nativeScore !== null) ratings[source] = nativeScore;
+  }
+  return ratings;
+}
+
+function searchReleaseYear(item) {
+  return String(item.release_year || item.release_date || item.first_air_date || "").slice(0, 4);
+}
+
+function searchTitleIdentity(title) {
+  return String(title || "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+}
+
+async function searchMalScore(search, item, malId) {
+  if (/^\d+$/.test(String(malId || ""))) {
+    const data = await searchJson(search, `https://api.jikan.moe/v4/anime/${malId}`, "MyAnimeList");
+    return readRatingValue(data?.data?.score, 10);
+  }
+  if (item.original_language !== "ja" || !isAnimatedItem(item) || !searchReleaseYear(item)) return null;
+  const titles = new Set([item.original_title, item.original_name, item.en_title, item.title, item.name].map(searchTitleIdentity).filter(Boolean));
+  const title = item.original_title || item.original_name || item.en_title || item.title || item.name;
+  if (!title) return null;
+  const data = await searchJson(search, `https://api.jikan.moe/v4/anime?q=${encodeURIComponent(title)}&limit=15`, "MyAnimeList");
+  const sameTitle = (data?.data || []).filter(a => {
+    const year = String(a.year || a.aired?.prop?.from?.year || "");
+    const matchingType = item.media_type === "movie" ? a.type === "Movie" : a.type === "TV";
+    return matchingType && year === searchReleaseYear(item) && [a.title, a.title_english, a.title_japanese, ...(a.titles || []).map(x => x.title)]
+      .some(aTitle => titles.has(searchTitleIdentity(aTitle)));
+  });
+  return sameTitle.length === 1 && !data?.pagination?.has_next_page ? readRatingValue(sameTitle[0].score, 10) : null;
+}
+
+function searchHasPersonCredit(data, personId) {
+  const idMatches = credit => String(credit.id) === personId;
+  const credits = data?.aggregate_credits || data?.credits;
+  return Boolean(credits?.cast?.some(idMatches) || data?.created_by?.some(idMatches)
+    || credits?.crew?.some(credit => idMatches(credit) && ([credit, ...(credit.jobs || [])].some(searchIsDirector))));
+}
+
+function searchIsDirector(credit) { return /^(director|series director|creator)$/i.test(credit.job || ""); }
+
+async function assessSearchCandidate(search, item) {
+  if (!searchIsCurrent(search)) return null;
+  const { source, minRating, provider, personId } = search;
+  const type = item.media_type;
+  const tmdbId = /^\d+$/.test(String(item.id)) ? String(item.id) : "";
+  if ((provider && !item._searchProviderVerified) || (personId && !item._searchPersonVerified)) {
+    const append = [];
+    if (provider && !item._searchProviderVerified) append.push("watch/providers");
+    if (personId && !item._searchPersonVerified) append.push(type === "tv" ? "aggregate_credits" : "credits");
+    const details = await searchTmdb(search, `/${type}/${tmdbId}`, { append_to_response: append.join(",") });
+    if (!details) return null;
+    if (append.includes("watch/providers")) {
+      const country = details["watch/providers"]?.results?.[search.settings.region || "IL"];
+      if (!["flatrate", "rent", "buy", "ads", "free"].some(kind => country?.[kind]?.some(p => String(p.provider_id) === provider))) return null;
+    }
+    if (personId && !item._searchPersonVerified && !searchHasPersonCredit(details, personId)) return null;
+  }
+
+  if (minRating === null) return { item, score: null, sources: [] };
+  const ratings = searchCandidateRatings(item);
+  const configuredMdb = search.settings.mdblistKey;
+  const configuredOmdb = search.settings.omdbKey;
+  const composite = source === "unified";
+  const media = type === "tv" ? "show" : "movie";
+  let imdbId = item.imdb_id || item.ratings?.imdbId || "";
+  const malIdFromItem = /^mal_(\d+)$/.exec(String(item.id))?.[1];
+  const mdbLookup = tmdbId ? `tmdb/${media}/${tmdbId}` : /^tt\d+$/.test(imdbId) ? `imdb/${media}/${imdbId}` : malIdFromItem ? `mal/${media}/${malIdFromItem}` : "";
+  const wantMdb = composite || (!Object.hasOwn(ratings, source) && (source !== "tmdb" || !search.settings.tmdbKey));
+  let mdb;
+  if (configuredMdb && mdbLookup && wantMdb) {
+    mdb = await searchJson(search, `https://api.mdblist.com/${mdbLookup}/?apikey=${encodeURIComponent(configuredMdb)}`, "MDBList");
+    Object.assign(ratings, { ...searchMdbScores(mdb), ...ratings });
+    imdbId ||= mdb?.ids?.imdb || mdb?.imdb_id || "";
+  }
+  const wantOmdb = configuredOmdb && !search.blocked.has("OMDb") && (composite
+    ? [...SEARCH_OMDB_SOURCES].some(key => !Object.hasOwn(ratings, key))
+    : SEARCH_OMDB_SOURCES.has(source) && !Object.hasOwn(ratings, source));
+  if (wantOmdb) {
+    if (!/^tt\d+$/.test(imdbId) && tmdbId && search.settings.tmdbKey) {
+      const ids = await searchTmdb(search, `/${type}/${tmdbId}/external_ids`);
+      imdbId = ids?.imdb_id || "";
+    }
+    if (/^tt\d+$/.test(imdbId)) {
+      const data = await searchJson(search, `https://www.omdbapi.com/?i=${encodeURIComponent(imdbId)}&apikey=${encodeURIComponent(configuredOmdb)}`, "OMDb");
+      const r = {
+        imdb: data?.imdbRating,
+        rt: Array.isArray(data?.Ratings) ? data.Ratings.find(row => row?.Source === "Rotten Tomatoes")?.Value : null,
+        mc: data?.Metascore
+      };
+      for (const key of SEARCH_OMDB_SOURCES) {
+        const score = getPublicRating({ ratings: r }, key);
+        if (!Object.hasOwn(ratings, key) && score !== null) ratings[key] = score;
+      }
+    }
+  }
+  if ((composite || source === "mal") && !Object.hasOwn(ratings, "mal")) {
+    const malScore = await searchMalScore(search, item, malIdFromItem || mdb?.ids?.mal || item.ratings?.malId);
+    if (malScore !== null) ratings.mal = malScore;
+  }
+  return {
+    item,
+    score: composite ? computeUnifiedScore(ratings)?.score ?? null : ratings[source] ?? null,
+    sources: composite ? Object.keys(ratings) : []
+  };
+}
+
+function prepareSearchTmdbRows(data, type, flags = {}) {
+  return (data?.results || []).map(x => ({ ...x, ...flags, media_type: x.media_type || type }))
+    .filter(x => x.id && ["movie", "tv"].includes(x.media_type));
+}
+
+function searchCheapFilters(search, item) {
+  const { year, type, genre, isKeyless } = search;
+  if (type !== "all" && item.media_type !== type) return false;
+  if (year && searchReleaseYear(item) !== year) return false;
+  if (!genre) return true;
+  const ids = mapGenresForMediaType([Number(genre)], item.media_type);
+  if (item._searchGenreVerified || (/^\d+$/.test(String(item.id)) && (item.genre_ids || item.genres?.map(g => g.id) || []).some(id => ids.includes(id)))) return true;
+  if (!isKeyless) return false;
+  const genreNames = (item.genres || []).map(g => String(g.name || "").toLowerCase());
+  const names = search.genreName.toLowerCase().split(/\s*\/\s*/).filter(Boolean);
+  return genreNames.some(g => names.some(n => g === n || (n === "sci-fi" && g === "science-fiction")));
+}
+
+function searchTitleRequest(search, text, page) {
+  const type = search.type;
+  return searchTmdb(search, type === "all" ? "/search/multi" : `/search/${type}`, {
+    query: text, page, year: type === "movie" ? search.year : "", first_air_date_year: type === "tv" ? search.year : ""
+  }, { required: true });
+}
+
+async function correctSearchTitle(search) {
+  const query = search.query;
+  // Only broaden the text if the initial title lookup itself produced no candidates and no more pages.
+  // An empty rating-filtered page never triggers a different query.
+  const useVariant = async (text, note) => {
+    const found = await searchTitleRequest(search, text, 1).catch(() => null);
+    const rows = prepareSearchTmdbRows(found, search.type).filter(item => searchCheapFilters(search, item));
+    if (!rows.length || !searchIsCurrent(search)) return null;
+    search.lookupTitle = text;
+    search.note = note;
+    return { rows, pages: Number(found.total_pages) || 1 };
+  };
+  const flipped = flipKeyboardLayout(query);
+  if (flipped && flipped !== query.toLowerCase()) {
+    const attempt = await useVariant(flipped, searchLanguage(`מקלדת הפוכה: "${flipped}"`, `Keyboard layout corrected: "${flipped}"`));
+    if (attempt) return attempt;
+  }
+  if (searchIsCurrent(search) && search.settings.geminiKey) {
+    try {
+      const ai = await callGeminiApi(`Identify movie or TV titles matching this search: ${JSON.stringify(query)}. Return JSON only: {"titles":["Exact title"]}.`);
+      const titles = JSON.parse(ai.slice(ai.indexOf("{"), ai.lastIndexOf("}") + 1)).titles;
+      if (Array.isArray(titles) && searchIsCurrent(search)) {
+        const corrected = titles.filter(title => typeof title === "string" && title.trim()).slice(0, 5);
+        const responses = await searchMapBounded(corrected, title => searchTitleRequest(search, title, 1).catch(() => null));
+        const rows = responses.flatMap(data => prepareSearchTmdbRows(data, search.type).slice(0, 2)).filter(item => searchCheapFilters(search, item));
+        if (rows.length) {
+          search.note = searchLanguage("תוצאות מתיקון חיפוש בעזרת Gemini", "Title suggestions from Gemini");
+          return { rows, pages: 1 };
+        }
+      }
+    } catch {}
+  }
+  const cleaned = query.replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/(.)\1{2,}/g, "$1").trim();
+  const longest = cleaned.split(/\s+/).sort((a, b) => b.length - a.length)[0];
+  if (searchIsCurrent(search) && longest?.length >= 3 && longest.toLowerCase() !== query.toLowerCase()) {
+    return useVariant(longest, searchLanguage(`תוצאות למילת המפתח "${longest}"`, `Results for the keyword "${longest}"`));
+  }
+  return null;
+}
+
+async function loadSearchCandidatePage(search) {
+  if (search.isKeyless) {
+    search.finished = true;
+    search.pending.push(...(await collectKeylessSearchCandidates(search)).filter(item => searchCheapFilters(search, item)));
     return;
   }
-
-  const submitBtn = e.target?.querySelector('button[type="submit"]');
-  setBtnBusy(submitBtn, true, "מחפש...");
-  setGlobalBusy(true);
-  statusEl.innerHTML = renderInlineLoader("מחפש במאגר העולמי לפי הפילטרים שבחרת...");
-  grid.innerHTML = renderSkeletonCards(8);
-
-  try {
-    let personId = "";
-    if (personName) {
-      const pRes = await tmdbFetch("/search/person", { query: personName });
-      if (pRes?.results?.[0]) personId = String(pRes.results[0].id);
-    }
-
-    let results = [];
-    if (query && !provider && !personId && !genre) {
-      const endpoint = type === "all" ? "/search/multi" : `/search/${type}`;
-      const res = await tmdbFetch(endpoint, { query, year: type === "movie" ? year : undefined, first_air_date_year: type === "tv" ? year : undefined });
-      results = (res?.results || [])
-        .map(x => ({ ...x, media_type: x.media_type || (type === "all" ? "movie" : type) }))
-        .filter(x => x.media_type === "movie" || x.media_type === "tv");
-    } else {
-      // Discover חזק עם כל הפילטרים
-      const reqs = [];
-      const common = {
-        with_watch_providers: provider,
-        watch_region: provider ? (state.settings.region || "IL") : "",
-        with_genres: genre,
-        "vote_average.gte": minRating,
-        with_people: personId,
-        sort_by: "popularity.desc"
-      };
-      if (type === "all" || type === "movie") {
-        const mG = genre ? mapGenresForMediaType([Number(genre)], "movie").join("|") : "";
-        if (!genre || mG) {
-          reqs.push(tmdbFetch("/discover/movie", { ...common, with_genres: mG, primary_release_year: year }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "movie" }))));
-        }
-      }
-      if (type === "all" || type === "tv") {
-        const tG = genre ? mapGenresForMediaType([Number(genre)], "tv").join("|") : "";
-        if (!genre || tG) {
-          reqs.push(tmdbFetch("/discover/tv", { ...common, with_genres: tG, first_air_date_year: year }).then(r => (r?.results || []).map(x => ({ ...x, media_type: "tv" }))));
-        }
-      }
-      results = (await Promise.all(reqs)).flat();
-      if (query) {
-        const ql = query.toLowerCase();
-        results = results.filter(x => (x.title || x.name || "").toLowerCase().includes(ql));
-      }
-    }
-
-    if (minRating) results = results.filter(x => (x.vote_average || 0) >= Number(minRating));
-    if (year) results = results.filter(x => (x.release_date || x.first_air_date || "").startsWith(year));
-
-    // 🧠 תיקון חכם אוטומטי (היגיון + מקלדת הפוכה + Gemini AI) כאשר אין תוצאות בגלל שגיאת כתיב או תיאור חופשי
-    let smartCorrectionNote = "";
-    if (results.length === 0 && (query || personName)) {
-      const targetText = query || personName;
-      const flipped = flipKeyboardLayout(targetText);
-      const endpoint = type === "all" ? "/search/multi" : `/search/${type}`;
-
-      // ניסיון 1: בדיקת הקלדה במקלדת הפוכה (עברית <-> אנגלית)
-      if (flipped && flipped !== targetText.toLowerCase()) {
-        const flipRes = await tmdbFetch(endpoint, { query: flipped }).catch(() => null);
-        const flipHits = (flipRes?.results || [])
-          .map(x => ({ ...x, media_type: x.media_type || (type === "all" ? "movie" : type) }))
-          .filter(x => x.media_type === "movie" || x.media_type === "tv");
-        if (flipHits.length > 0) {
-          results = flipHits;
-          smartCorrectionNote = `⌨️ זיהיתי מקלדת הפוכה — מציג תוצאות עבור "${flipped}"`;
-        }
-      }
-
-      // ניסיון 2: שימוש ב-Gemini AI להבנת שגיאות כתיב, תעתיק עברי או תיאור עלילה
-      if (results.length === 0 && state.settings.geminiKey?.trim()) {
-        statusEl.innerHTML = renderInlineLoader("🧠 מבין את הכוונה שלך ומתקן שגיאות כתיב באמצעות AI...");
-        try {
-          const aiPrompt = `The user searched a movie/TV database for: "${targetText}"${flipped ? ` (wrong-keyboard variant: "${flipped}")` : ""}.
-Fix any typos, Hebrew phonetic transliterations, wrong keyboard layout, or interpret their plot/vibe description.
-Return ONLY a valid JSON object: {"interpreted":"Short label of what they meant","titles":["Exact English Title 1","Exact English Title 2","Exact English Title 3","Exact English Title 4"]}`;
-          const aiRaw = await callGeminiApi(aiPrompt);
-          const sIdx = aiRaw.indexOf("{");
-          const eIdx = aiRaw.lastIndexOf("}");
-          if (sIdx !== -1 && eIdx !== -1) {
-            const parsedAi = JSON.parse(aiRaw.slice(sIdx, eIdx + 1));
-            const titles = Array.isArray(parsedAi.titles) ? parsedAi.titles.slice(0, 5) : [];
-            const fetched = await Promise.all(titles.map(title =>
-              tmdbFetch(endpoint, { query: title, language: tmdbLang() })
-                .then(r => (r?.results || []).slice(0, 2).map(x => ({ ...x, media_type: x.media_type || (type === "all" ? "movie" : type) })))
-                .catch(() => [])
-            ));
-            const seen = new Set();
-            const mergedAi = [];
-            fetched.flat().forEach(it => {
-              if (!it || !it.id || (it.media_type !== "movie" && it.media_type !== "tv")) return;
-              const k = itemKey(it.media_type, it.id);
-              if (!seen.has(k)) { seen.add(k); mergedAi.push(it); }
-            });
-            if (mergedAi.length > 0) {
-              results = mergedAi;
-              smartCorrectionNote = `🧠 הבנתי שהתכוונת ל-"${parsedAi.interpreted || titles[0]}"`;
-            }
-          }
-        } catch {}
-      }
-
-      // ניסיון 3 (גיבוי לוגי ללא מפתח AI): ניקוי אותיות כפולות/פיסוק וחיפוש לפי מילות מפתח
-      if (results.length === 0 && query) {
-        const cleaned = query.replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/(.)\1{2,}/g, "$1").trim();
-        const longestWord = cleaned.split(/\s+/).sort((a, b) => b.length - a.length)[0];
-        if (longestWord && longestWord.length >= 3 && longestWord.toLowerCase() !== query.toLowerCase()) {
-          const fallbackRes = await tmdbFetch(endpoint, { query: longestWord }).catch(() => null);
-          const fallbackHits = (fallbackRes?.results || [])
-            .map(x => ({ ...x, media_type: x.media_type || (type === "all" ? "movie" : type) }))
-            .filter(x => x.media_type === "movie" || x.media_type === "tv");
-          if (fallbackHits.length > 0) {
-            results = fallbackHits;
-            smartCorrectionNote = `🔍 תוצאות קרובות לפי מילת המפתח "${longestWord}"`;
-          }
-        }
-      }
-    }
-
-    statusEl.innerHTML = smartCorrectionNote
-      ? `<div class="ai-correction-banner">${escapeHtml(smartCorrectionNote)} • נמצאו ${results.length} תוצאות</div>`
-      : `נמצאו ${results.length} תוצאות`;
-
-    if (results.length === 0) {
-      grid.innerHTML = `<div class="empty-state">לא נמצאו תוצאות התואמות לפילטרים. נסה להרחיב את החיפוש.</div>`;
+  const { query, year, type, genre, provider, personName } = search;
+  if (personName && !search.personId) {
+    const data = await searchTmdb(search, "/search/person", { query: personName }, { required: true });
+    const person = data?.results?.[0];
+    if (!person?.id) {
+      search.finished = true;
+      search.note = searchLanguage(`לא נמצא אדם בשם "${personName}".`, `No person found for "${personName}".`);
       return;
     }
-
-    grid.innerHTML = results.slice(0, 30).map(it => {
-      const k = itemKey(it.media_type, it.id);
-      const yr = (it.release_date || it.first_air_date || "").slice(0, 4);
-      return `
-        <div class="media-card">
-          <div class="media-poster-wrap" data-pick-key="${escapeHtml(k)}">
-            <img src="${posterUrl(it.poster_path)}" alt="${escapeHtml(it.title || it.name)}" loading="lazy" />
-            <span class="badge media-poster-badge ${it.media_type === "tv" ? "badge-tv" : "badge-movie"}">${it.media_type === "tv" ? t("series") : t("movie")}</span>
-            <span class="media-rating-badge">⭐ ${it.vote_average ? Number(it.vote_average).toFixed(1) : "-"}</span>
-          </div>
-          <div class="media-body">
-            <div class="media-title" data-pick-key="${escapeHtml(k)}">${escapeHtml(it.title || it.name)}</div>
-            <div class="media-sub">${escapeHtml(yr)}</div>
-          </div>
-        </div>
-      `;
-    }).join("");
-    bindStaticGridClicks(grid, results);
-  } catch (err) {
-    console.error(err);
-    statusEl.textContent = "אירעה שגיאה בחיפוש.";
-    grid.innerHTML = "";
-  } finally {
-    setBtnBusy(submitBtn, false);
-    setGlobalBusy(false);
+    search.personId = String(person.id);
+    search.note = searchLanguage(`שחקן או במאי: ${person.name || personName}`, `Actor or director: ${person.name || personName}`);
   }
+  if (!query && search.personId) {
+    const data = await searchTmdb(search, `/person/${search.personId}/combined_credits`, {}, { required: true });
+    const combined = [...(data?.cast || []), ...(data?.crew || []).filter(searchIsDirector)]
+      .filter(item => item.id && ["movie", "tv"].includes(item.media_type))
+      .map(item => ({ ...item, _searchPersonVerified: true }))
+      .filter(item => searchCheapFilters(search, item));
+    combined.sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
+    search.pending.push(...combined);
+    search.finished = true;
+    return;
+  }
+  let rows;
+  if (query) {
+    const data = await searchTitleRequest(search, search.lookupTitle, search.page);
+    let candidatePage = { rows: prepareSearchTmdbRows(data, type), pages: Number(data?.total_pages) || 1 };
+    if (search.page === 1 && candidatePage.pages === 1 && !personName && !genre && !provider
+      && !candidatePage.rows.some(item => searchCheapFilters(search, item))) {
+      candidatePage = await correctSearchTitle(search) || candidatePage;
+    }
+    rows = candidatePage.rows;
+    search.finished = search.page >= Math.min(500, candidatePage.pages);
+  } else {
+    const types = type === "all" ? ["movie", "tv"] : [type];
+    const batches = await Promise.all(types.map(async media => {
+      const page = search.pages[media];
+      if (!page) return null;
+      const genres = mapGenresForMediaType([Number(genre)], media);
+      if (genre && !genres.length) return { media, next: 0, rows: [] };
+      const data = await searchTmdb(search, `/discover/${media}`, {
+        page, sort_by: "popularity.desc", with_genres: genre ? genres.join("|") : "",
+        with_watch_providers: provider, watch_region: provider ? search.settings.region || "IL" : "",
+        "vote_average.gte": search.source === "tmdb" ? search.minRating : null,
+        primary_release_year: media === "movie" ? year : "", first_air_date_year: media === "tv" ? year : ""
+      }, { required: true });
+      return {
+        media, next: page < Math.min(500, Number(data?.total_pages) || 1) ? page + 1 : 0,
+        rows: prepareSearchTmdbRows(data, media, { _searchProviderVerified: Boolean(provider), _searchGenreVerified: Boolean(genre) })
+      };
+    }));
+    for (const batch of batches.filter(Boolean)) search.pages[batch.media] = batch.next;
+    search.finished = !types.some(media => search.pages[media]);
+    // Interleave movie/TV streams so one type cannot take all first-batch slots.
+    const [first = [], second = []] = batches.map(batch => batch?.rows || []);
+    rows = Array.from({ length: Math.max(first.length, second.length) }, (_, i) => [first[i], second[i]]).flat().filter(Boolean);
+  }
+  search.page++;
+  search.pending.push(...rows.filter(item => searchCheapFilters(search, item)));
+}
+
+function readSearchForm() {
+  const val = id => document.getElementById(id).value.trim();
+  const genres = document.getElementById("searchGenre");
+  const source = val("searchRatingSource");
+  const minValue = val("searchMinRating");
+  return {
+    query: val("searchQuery"), type: val("searchType"), year: val("searchYear"), personName: val("searchPerson"),
+    provider: val("searchProvider"), genre: val("searchGenre"), genreName: genres.selectedOptions[0]?.text || "", source,
+    minRating: minValue === "" ? null : Number(minValue)
+  };
+}
+
+function renderAdvancedSearchSummary(search) {
+  const status = document.getElementById("searchResultsStatus");
+  const { matches, checked, missing, source, minRating } = search;
+  const sourceLabel = search.sourceLabels[source];
+  status.textContent = searchLanguage(`נמצאו ${matches} מתוך ${checked} כותרים שנבדקו`, `${matches} matched out of ${checked} checked`);
+  if (minRating !== null) status.append(` · ${sourceLabel} \u2066${minRating}+ / ${LIBRARY_RATING_MAX[source]}\u2069`);
+  const detail = (text, url) => {
+    const span = document.createElement("span");
+    span.className = "search-status-detail";
+    if (url) {
+      const a = document.createElement("a");
+      a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer";
+      a.textContent = text;
+      span.append(a);
+    } else span.textContent = text;
+    status.append(span);
+  };
+  if (search.isKeyless) detail(searchLanguage("חיפוש ללא מפתח TMDB: מאגרים חינמיים וקטלוג מקומי, שיכול לכלול ציונים שמורים.", "Search without a TMDB key: free catalogs and the local catalog, which may include saved scores."));
+  if (search.note) detail(search.note);
+  if (missing) detail(searchLanguage(`${missing} ללא ציון שמיש במקור שנבחר.`, `${missing} without a usable score for the selected source.`));
+  if (minRating !== null) {
+    const availability = searchSourceConfiguration(source, search.settings);
+    if (availability) detail(availability);
+  }
+  if (search.unavailable.size) detail(searchLanguage(
+    `לא התקבלה תשובה תקינה מחלק מהמקורות: ${[...search.unavailable].join(", ")}. התוצאות עשויות להיות חלקיות.`,
+    `Some lookups failed: ${[...search.unavailable].join(", ")}. Results may be incomplete.`));
+  if (search.usedMdb) detail("Data via MDBList", "https://mdblist.com/");
+}
+
+async function scanAdvancedSearch(search) {
+  if (!searchIsCurrent(search) || search.busy) return;
+  const status = document.getElementById("searchResultsStatus");
+  const grid = document.getElementById("searchResultsGrid");
+  const row = document.getElementById("searchMoreRow");
+  const more = document.getElementById("searchMoreButton");
+  search.busy = true;
+  more.disabled = true;
+  more.textContent = searchLanguage("בודק…", "Checking…");
+  setGlobalBusy(true);
+  status.innerHTML = renderInlineLoader(searchLanguage("בודק כותרים לפי המסננים שבחרת...", "Checking titles against your filters…"));
+  if (!search.matches) grid.innerHTML = renderSkeletonCards(8);
+  try {
+    if (!search.pending.length && !search.finished) await loadSearchCandidatePage(search);
+    if (!searchIsCurrent(search)) return;
+    const batch = [];
+    while (search.pending.length && batch.length < SEARCH_BATCH_SIZE) {
+      const item = search.pending.shift();
+      const k = itemKey(item.media_type, item.id);
+      if (!search.seen.has(k)) {
+        search.seen.add(k);
+        batch.push(item);
+      }
+    }
+    const assessed = (await searchMapBounded(batch, item => assessSearchCandidate(search, item))).filter(Boolean);
+    if (!searchIsCurrent(search)) return;
+    search.checked += assessed.length;
+    if (search.minRating !== null) search.missing += assessed.filter(result => result.score === null).length;
+    const matches = assessed.filter(result => search.minRating === null || (result.score !== null && result.score >= search.minRating));
+    if (!search.matches) grid.replaceChildren();
+    if (matches.length) {
+      renderSearchResultCards(grid, matches.map(x => x.item), { append: true, ratings: new Map(matches.map(x => [itemKey(x.item.media_type, x.item.id), x])), search });
+      search.matches += matches.length;
+    }
+    renderAdvancedSearchSummary(search);
+    if (!search.matches) {
+      const text = search.pending.length || !search.finished
+        ? searchLanguage("עדיין אין התאמות. אפשר לבדוק עוד כותרים בלי לשנות את המסננים.", "No matches yet. Check more titles without changing your filters.")
+        : searchLanguage("לא נמצאו התאמות במאגרים שנבדקו. אפשר לשנות את המסננים ולחפש שוב.", "No matches in the catalogs checked. Change your filters and try again.");
+      grid.innerHTML = `<div class="empty-state">${escapeHtml(text)}</div>`;
+    }
+  } catch {
+    if (!searchIsCurrent(search)) return;
+    status.textContent = searchLanguage("לא הצלחתי לטעון את הכותרים. בדוק את החיבור ואת מפתח ה-TMDB במסך חשבון ונסה שוב.", "Couldn't load titles. Check your connection and TMDB key in Account, then try again.");
+    if (!search.matches) grid.replaceChildren();
+  } finally {
+    setGlobalBusy(false);
+    if (searchIsCurrent(search)) {
+      search.busy = false;
+      more.disabled = false;
+      more.textContent = t("searchMore");
+      row.hidden = !search.pending.length && search.finished;
+    }
+  }
+}
+
+async function runAdvancedSearch(event) {
+  event.preventDefault();
+  resetAdvancedSearch({ clear: true });
+  const fields = readSearchForm();
+  const settings = {
+    lang: state.settings.lang, region: state.settings.region,
+    tmdbKey: state.settings.tmdbKey.trim(), mdblistKey: (state.settings.mdblistKey || "").trim(),
+    omdbKey: (state.settings.omdbKey || "").trim(), geminiKey: (state.settings.geminiKey || "").trim()
+  };
+  const isKeyless = !settings.tmdbKey;
+  if (isKeyless && (fields.personName || fields.provider)) {
+    document.getElementById("searchResultsStatus").textContent = searchLanguage(
+      "כדי לסנן לפי שחקן, במאי או שירות סטרימינג, הוסף מפתח TMDB במסך חשבון או הסר את המסנן.",
+      "To filter by actor, director or streaming service, add a TMDB key in Account or remove that filter.");
+    return;
+  }
+  if (!isKeyless && fields.minRating !== null && !["tmdb", "unified", "mal"].includes(fields.source)
+    && !settings.mdblistKey && (!SEARCH_OMDB_SOURCES.has(fields.source) || !settings.omdbKey)) {
+    document.getElementById("searchResultsStatus").textContent = searchSourceConfiguration(fields.source, settings);
+    return;
+  }
+  const sourceLabels = Object.fromEntries([...document.getElementById("searchRatingSource").options].map(o => [o.value, o.text]));
+  const search = activeSearch = {
+    ...fields, settings, isKeyless, sourceLabels, uid: state.user?.uid || null, approved: state.isApproved, controller: new AbortController(),
+    lookupTitle: fields.query, personId: "", page: 1, pages: { movie: 1, tv: 1 }, pending: [], seen: new Set(), blocked: new Set(), unavailable: new Set(),
+    checked: 0, matches: 0, missing: 0, finished: false, busy: false, usedMdb: false, note: ""
+  };
+  await scanAdvancedSearch(search);
 }
 
 // =========================================================================
@@ -8529,11 +8923,22 @@ function bindEvents() {
 
   // המלצות וחיפוש
   document.getElementById("btnRefreshRecs").addEventListener("click", renderSmartRecommendations);
-  document.getElementById("advancedSearchForm").addEventListener("submit", runAdvancedSearch);
+  const searchForm = document.getElementById("advancedSearchForm");
+  searchForm.addEventListener("submit", runAdvancedSearch);
+  searchForm.addEventListener("input", () => {
+    if (!activeSearch) return;
+    resetAdvancedSearch({ clear: true });
+    document.getElementById("searchResultsStatus").textContent = searchLanguage("לחץ על חפש כדי להחיל את המסננים.", "Select Search to apply these filters.");
+  });
+  document.getElementById("searchRatingSource").addEventListener("change", updateSearchRatingThresholds);
+  document.getElementById("searchMoreButton").addEventListener("click", () => {
+    if (activeSearch) scanAdvancedSearch(activeSearch);
+  });
 
   // הגדרות וחשבון
   document.getElementById("settingLang").addEventListener("change", async (e) => {
     state.settings.lang = e.target.value;
+    resetAdvancedSearch({ clear: true });
     state.settings.updatedAt = new Date().toISOString();
     saveSettingsToLocal();
     applyLanguage();
@@ -8546,6 +8951,7 @@ function bindEvents() {
 
   document.getElementById("settingRegion").addEventListener("change", async (e) => {
     state.settings.region = e.target.value;
+    resetAdvancedSearch({ clear: true });
     state.settings.updatedAt = new Date().toISOString();
     saveSettingsToLocal();
     const synced = await saveUserProfileToCloud(true);
@@ -8574,6 +8980,8 @@ function bindEvents() {
 
     state.settings.updatedAt = new Date().toISOString();
     saveSettingsToLocal(true);
+    resetAdvancedSearch({ clear: true, clearCache: true });
+    updateSearchRatingThresholds();
     const newFbId = state.settings.firebaseConfig?.projectId || "";
 
     if (state.fbApp && newFbId && newFbId !== prevFbId) {

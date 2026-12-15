@@ -287,17 +287,37 @@
             <option value="878">Sci-Fi / מדע בדיוני</option>
             <option value="53">Thriller / מתח</option>
           </select>
-          <select id="searchMinRating" class="input-glass">
-            <option value="" data-i18n="anyRating">כל דירוג</option>
-            <option value="6">6.0+</option>
-            <option value="7">7.0+</option>
-            <option value="8">8.0+</option>
-          </select>
+        </div>
+        <div class="search-rating-row">
+          <label for="searchRatingSource">
+            <span data-i18n="libraryRatingSource">מקור הדירוג</span>
+            <select id="searchRatingSource" class="input-glass" aria-describedby="searchRatingHelp">
+              <option value="unified" data-i18n="searchCombined">ציון משוקלל</option>
+              <option value="tmdb">TMDB</option>
+              <option value="imdb">IMDb</option>
+              <option value="rt" data-i18n="libraryRtCritics">Rotten Tomatoes (מבקרים)</option>
+              <option value="rta" data-i18n="libraryRtAudience">Rotten Tomatoes (קהל)</option>
+              <option value="mc">Metacritic</option>
+              <option value="lb">Letterboxd</option>
+              <option value="trakt">Trakt</option>
+              <option value="mal">MyAnimeList</option>
+            </select>
+          </label>
+          <label for="searchMinRating">
+            <span data-i18n="libraryMinRating">ציון מינימלי</span>
+            <select id="searchMinRating" class="input-glass" aria-describedby="searchRatingHelp">
+              <option value="" data-i18n="anyRating">כל דירוג</option>
+            </select>
+          </label>
           <button type="submit" class="btn btn-primary">🔍 <span data-i18n="searchBtn">חפש</span></button>
         </div>
+        <p class="search-rating-help" id="searchRatingHelp"></p>
       </form>
-      <div id="searchResultsStatus" class="search-status"></div>
+      <div id="searchResultsStatus" class="search-status" role="status" aria-atomic="true"></div>
       <div id="searchResultsGrid" class="media-grid"></div>
+      <div id="searchMoreRow" class="search-more" hidden>
+        <button type="button" id="searchMoreButton" class="btn btn-glass" data-i18n="searchMore">בדוק עוד כותרים</button>
+      </div>
     </section>
 
     <!-- דף 5: סטטיסטיקות צפייה ולוח בקרה -->
