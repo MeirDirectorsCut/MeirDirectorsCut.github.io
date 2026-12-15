@@ -288,11 +288,26 @@
             <option value="53">Thriller / מתח</option>
           </select>
         </div>
+        <div class="search-origin-row">
+          <label for="searchOriginalLanguage">
+            <span>שפת מקור</span>
+            <select id="searchOriginalLanguage" class="input-glass">
+              <option value="">כל השפות</option>
+            </select>
+          </label>
+          <label for="searchOriginCountry">
+            <span>ארץ מקור</span>
+            <select id="searchOriginCountry" class="input-glass">
+              <option value="">כל המדינות</option>
+            </select>
+          </label>
+        </div>
         <div class="search-rating-row">
           <label for="searchRatingSource">
             <span data-i18n="libraryRatingSource">מקור הדירוג</span>
             <select id="searchRatingSource" class="input-glass" aria-describedby="searchRatingHelp">
               <option value="unified" data-i18n="searchCombined">ציון משוקלל</option>
+              <option value="any" data-i18n="searchAnySource">ציון מכל אתר (מספיק אחד)</option>
               <option value="tmdb">TMDB</option>
               <option value="imdb">IMDb</option>
               <option value="rt" data-i18n="libraryRtCritics">Rotten Tomatoes (מבקרים)</option>
