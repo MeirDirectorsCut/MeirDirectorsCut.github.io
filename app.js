@@ -1165,7 +1165,13 @@ function getActiveFirebaseConfig() {
 // On account changes, keep a local copy for the old account and stop it being merged into the new UID.
 // Existing untouched 5.7 caches have no owner stamp; the existing session claims them on first approved sync.
 const actorCacheParts = ['LIBRARY','LIBRARY_LAYOUT','FEED_MEMORY','NOTIFIED_EPS','DISMISSED_NOTIFS','SETTINGS','KEYS_VAULT','SYNC_QUEUE','SESSION_STATE','LAST_TRACK_CHECK'];
-let authEpoch=0, stopAdminRole=null, stopSharedSite=null, privilegedUid=null;
+let authEpoch=0, stopAdminRole=null, stopSharedSite=null, privilegedUid=null, studioRoleStatus='unknown';
+// A stalled Firebase read must not leave the setup dialog spinning indefinitely. These reads never write.
+function studioReadFromServer(ref){
+  let timeout;
+  const deadline=new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('studio-timeout')),8500);});
+  return Promise.race([getDocFromServer(ref),deadline]).finally(()=>clearTimeout(timeout));
+}
 function claimLocalCache(user){
   const actor=`${getActiveFirebaseConfig().projectId}:${user.uid}`;
   const previous=localStorage.getItem(STORAGE_KEYS.CACHE_ACTOR);
@@ -1201,19 +1207,32 @@ async function resolveAdminRole(user, epoch) {
   const token=await user.getIdTokenResult().catch(()=>null);
   if(epoch!==authEpoch||state.user?.uid!==user.uid||token?.signInProvider!=='google.com'||token.claims.email_verified!==true)return;
   const ref=doc(state.db,ADMIN_COLLECTION,user.uid);
-  const role=await getDocFromServer(ref).catch(()=>null);
+  let role;
+  try{role=await studioReadFromServer(ref);}catch(err){
+    if(epoch===authEpoch&&state.user?.uid===user.uid)studioRoleStatus=['permission-denied','unauthenticated'].includes(err?.code)?err.code:'unknown';
+  }
   if(epoch!==authEpoch||state.user?.uid!==user.uid)return;
   privilegedUid=role?.exists()&&role.data().enabled===true?user.uid:null;
+  if(role)studioRoleStatus=privilegedUid?'verified':'missing';
   stopAdminRole=onSnapshot(ref,{includeMetadataChanges:true},snap=>{
     if(epoch!==authEpoch||state.user?.uid!==user.uid||snap.metadata?.fromCache)return;
     const next=snap.exists()&&snap.data().enabled===true?user.uid:null;
+    studioRoleStatus=next?'verified':'missing';
     if(next===privilegedUid)return;
     privilegedUid=next;
     resetPersonalStudio();state.unsubAdminUsers?.();state.unsubAdminUsers=null;
     document.getElementById('adminUsersList')?.replaceChildren();
     document.getElementById('adminUsersPanel')?.classList.add('hidden');
     handleSignedInUser(user);
-  },()=>{});
+  },err=>{
+    if(epoch!==authEpoch||state.user?.uid!==user.uid)return;
+    studioRoleStatus=['permission-denied','unauthenticated'].includes(err?.code)?err.code:'unknown';
+    if(!privilegedUid)return;
+    privilegedUid=null;resetPersonalStudio();state.unsubAdminUsers?.();state.unsubAdminUsers=null;
+    document.getElementById('adminUsersList')?.replaceChildren();
+    document.getElementById('adminUsersPanel')?.classList.add('hidden');
+    handleSignedInUser(user);
+  });
 }
 
 function initFirebaseIfConfigured() {
@@ -1245,7 +1264,7 @@ function initFirebaseIfConfigured() {
         const epoch=++authEpoch;
         if ((state.user?.uid || null) !== (user?.uid || null)) resetAdvancedSearch({ clear: true, clearCache: true });
         clearIdentityWatchers();
-        privilegedUid=null;state.isApproved=false;state.profileLoadedFromCloud=false;
+        privilegedUid=null;studioRoleStatus='unknown';state.isApproved=false;state.profileLoadedFromCloud=false;
         state.user=user;resetPersonalStudio();renderSearchLanguagePicker();
         updateHeaderAvatar();
         if (user) {
@@ -1387,6 +1406,8 @@ async function handleSignedInUser(user) {
       gateMsg.textContent = status === "rejected"
         ? "🚫 הגישה לחשבון זה נדחתה או נחסמה על ידי המנהל."
         : "⏳ בקשת ההצטרפות שלך נשלחה וממתינה לאישור המנהל. ברגע שתאושר האפליקציה תיפתח אוטומטית!";
+      if(studioRoleStatus==='permission-denied')gateMsg.textContent+=' אם זה חשבון המנהל, Firebase לא אישר את בדיקת ההרשאה. בדוק בפרויקט הקיים את החוקים ואת מסמך ה־UID לפי מדריך ההתקנה.';
+      else if(studioRoleStatus==='missing')gateMsg.textContent+=' אם זה חשבון המנהל, ודא שמסמך ה־UID שלו קיים ב־directorAdminsV1 עם enabled = true מסוג Boolean.';
       gateMsg.classList.remove("hidden");
       document.getElementById("authGate").classList.remove("hidden");
       document.getElementById("btnGoogleLoginGate")?.classList.add("hidden");
@@ -2424,6 +2445,144 @@ async function translateTextSmart(text, targetLang, contextTitle = "") {
     return translated;
   }
   return clean;
+}
+
+// Display-only catalog labels; these never replace identity or origin data used for search, ratings or providers.
+const catalogTitleCache = new Map(), localTitleCache = new Map(), pendingTitleLoads = new Map();
+const titleLookupQueue=[];
+let activeTitleLookups=0, pauseTitleLookupsUntil=0;
+const titleKey = item => `${item?.media_type}:${item?.id}`;
+const trimTitle = text => typeof text==='string'?text.replace(/\s+/gu,' ').trim().slice(0,380):'';
+const equalTitle = (a,b)=>trimTitle(a).normalize('NFKC').toLowerCase()===trimTitle(b).normalize('NFKC').toLowerCase();
+const hebrewTitle = text => /\p{Script=Hebrew}/u.test(trimTitle(text)) && !hasOtherTitleScript(text) ? trimTitle(text) : '';
+const hasOtherTitleScript = text => [...trimTitle(text)].some(c=>/\p{L}/u.test(c)&&!/[\p{Script=Hebrew}\p{Script=Latin}]/u.test(c));
+const latinTitle = text => /[\p{Script=Latin}0-9]/u.test(trimTitle(text)) && !/\p{Script=Hebrew}/u.test(trimTitle(text)) && !hasOtherTitleScript(text) ? trimTitle(text) : '';
+const titleOrigin = item => trimTitle(item.original_title || item.original_name);
+// Exact TMDB ID, confirmed against both TMDB and Crunchyroll's published title for the reported example.
+const confirmedCatalogEnglish = new Map([['tv:288589','Easygoing Territory Defense by the Optimistic Lord']]);
+function rememberCatalogTitles(item, labels){
+  const key=titleKey(item), prev=cacheGet(catalogTitleCache,key,24*60*60*1000)||{};
+  const value={he:hebrewTitle(labels.he)||prev.he||'',en:latinTitle(labels.en)||prev.en||'',loaded:labels.loaded||prev.loaded||false};
+  if(value.he||value.en||value.loaded)cacheSet(catalogTitleCache,key,value,700);
+  return value;
+}
+function tmdbTitleLabels(detail, locale){
+  if(!detail)return {};
+  const provider=detail.title||detail.name, original=titleOrigin(detail);
+  const sameAsForeignOriginal=detail.original_language&&detail.original_language!=='en'&&equalTitle(provider,original);
+  const rows=detail.translations?.translations||[];
+  function translation(lang, region, validate){
+    return rows.filter(r=>r.iso_639_1===lang||lang==='he'&&r.iso_639_1==='iw')
+      .sort((a,b)=>Number(b.iso_3166_1===region)-Number(a.iso_3166_1===region))
+      .map(r=>validate(r.data?.title||r.data?.name)).find(Boolean)||'';
+  }
+  return {
+    loaded:Boolean(detail.translations?.translations),
+    he:translation('he','IL',hebrewTitle)||(locale==='he-IL'?hebrewTitle(provider):'')||(detail.original_language==='he'?hebrewTitle(original):''),
+    en:translation('en','US',latinTitle)||(detail.original_language==='en'?(latinTitle(original)||latinTitle(provider)):'')||(locale==='en-US'&&!sameAsForeignOriginal?latinTitle(provider):'')
+  };
+}
+function displayTitleParts(item, lang=state.settings.lang){
+  const raw=trimTitle(item.title||item.name), original=titleOrigin(item), origLang=item.original_language;
+  const pair=/^(.+?)\s+\(([^()]+)\)$/.exec(raw);
+  const seed=STARTER_CATALOG.some(row=>row.id===item.id&&row.media_type===item.media_type&&row.title===raw);
+  const metadata=cacheGet(catalogTitleCache,titleKey(item),24*60*60*1000)||{};
+  const acceptedStored=(text)=>!String(item.id).startsWith('mal_')&&latinTitle(text)&&(!origLang||origLang==='en'||!equalTitle(text,original))?latinTitle(text):'';
+  const he=metadata.he|| (seed&&pair?hebrewTitle(pair[2]):hebrewTitle(raw))||hebrewTitle(original);
+  const en=metadata.en||confirmedCatalogEnglish.get(titleKey(item))|| (seed&&pair?latinTitle(pair[1]):'') ||
+    (origLang==='en'?(latinTitle(original)||latinTitle(raw)):'') || acceptedStored(item.en_title) ||
+    (!origLang&&!String(item.id).startsWith('mal_')?latinTitle(raw):'');
+  const localized=cacheGet(localTitleCache,`${titleKey(item)}:${original}`,24*60*60*1000)||{};
+  const heLocal=he? '': localized.he, enLocal=en?'':localized.en;
+  const primary=(lang==='he'?(he||heLocal||en||enLocal):(en||enLocal||he||heLocal));
+  return {
+    primary:primary||(lang==='he'?'שם מקומי לא זמין':'Localized title unavailable'),
+    translated:Boolean(primary&&(primary===heLocal||primary===enLocal)),
+    en:en||enLocal||'', enTranslated:!en&&Boolean(enLocal),
+    original:original||raw
+  };
+}
+function mediaDisplayTitle(item){return displayTitleParts(item).primary;}
+function englishLine(parts, tag='div', extra=''){
+  const lab=parts.enTranslated?searchLanguage('תרגום לאנגלית','English translation'):searchLanguage('שם באנגלית','English title');
+  const text=parts.en||searchLanguage('לא נמצא','Unavailable');
+  return `<${tag} ${extra}><span class="title-line-label">${lab}:</span> <bdi${parts.en?' lang="en" dir="ltr"':''}>${escapeHtml(text)}</bdi></${tag}>`;
+}
+function titlePrimaryHtml(parts){
+  return `<bdi>${escapeHtml(parts.primary)}</bdi>${parts.translated?` <span class="title-translation-label">${searchLanguage('תרגום','Translation')}</span>`:''}`;
+}
+function startTitleLookups(){
+  while(activeTitleLookups<4&&titleLookupQueue.length){
+    const {job,finish}=titleLookupQueue.shift();activeTitleLookups++;
+    Promise.resolve().then(job).catch(()=>{}).finally(()=>{activeTitleLookups--;finish();startTitleLookups();});
+  }
+}
+function ensureCatalogTitle(item){
+  const key=titleKey(item), type=item.media_type;
+  const providerId=String(item.id||''), apiKey=state.settings.tmdbKey.trim();
+  if(!apiKey||!navigator.onLine||!['movie','tv'].includes(type)||!/^\d+$/.test(providerId)||titleLookupQueue.length>=32)return Promise.resolve();
+  const parts=displayTitleParts(item);
+  if(cacheGet(catalogTitleCache,key,24*60*60*1000)?.loaded||parts.en&&!parts.translated&&(state.settings.lang!=='he'||hebrewTitle(parts.primary))||Date.now()<pauseTitleLookupsUntil)return Promise.resolve();
+  const locale=tmdbLang(), jobKey=`${key}:${locale}`;
+  if(pendingTitleLoads.has(jobKey))return pendingTitleLoads.get(jobKey);
+  const promise=new Promise(finish=>{
+    titleLookupQueue.push({finish,job:async()=>{
+      if(apiKey!==state.settings.tmdbKey.trim()||Date.now()<pauseTitleLookupsUntil)return;
+      const url=new URL(`https://api.themoviedb.org/3/${type}/${providerId}`);
+      // New requests use the same configured catalog only, keyed by its numeric provider ID. No private data goes to translation services.
+      url.search=new URLSearchParams({api_key:apiKey,language:'en-US',append_to_response:'translations'});
+      const ctl=new AbortController(), timer=setTimeout(()=>ctl.abort(),2800);
+      try{
+        const response=await fetch(url,{signal:ctl.signal});
+        if([401,403,429].includes(response.status))pauseTitleLookupsUntil=Date.now()+45e3;
+        if(!response.ok)return;
+        const data=await response.json();
+        if(String(data.id)!==providerId)return;
+        rememberCatalogTitles(item,tmdbTitleLabels(data,'en-US'));
+      }catch{}finally{clearTimeout(timer);}
+    }});
+    startTitleLookups();
+  });
+  pendingTitleLoads.set(jobKey,promise);
+  // Keep completed probes briefly, including negative results, to avoid hammering unknown titles.
+  setTimeout(()=>{if(pendingTitleLoads.get(jobKey)===promise)pendingTitleLoads.delete(jobKey);},3*60e3);
+  return promise;
+}
+function updateTitleNodes(host,item){
+  const parts=displayTitleParts(item);
+  const primary=host.querySelector('[data-title-primary]');
+  if(primary)primary.innerHTML=titlePrimaryHtml(parts);
+  const secondary=host.querySelector('[data-title-secondary]');
+  if(secondary){
+    const template=document.createElement('template');
+    template.innerHTML=englishLine(parts);
+    secondary.replaceChildren(...template.content.firstElementChild.childNodes);
+    if(secondary.tagName==='BUTTON')secondary.disabled=!parts.en;
+  }
+  const poster=host.querySelector('[data-title-poster]');
+  if(poster)poster.alt=parts.primary;
+  const translate=host.querySelector('[data-local-title-translate]');
+  if(translate)translate.hidden=Boolean(parts.en);
+}
+function bindLocalTitleTranslation(host,item){
+  const button=host.querySelector('[data-local-title-translate]'), status=host.querySelector('[data-local-title-status]');
+  if(!button||!status)return;
+  button.addEventListener('click',async()=>{
+    const source=verifiedLanguageCode(item.original_language), original=titleOrigin(item);
+    if(!source||source==='en'||!original||!globalThis.Translator?.create)return;
+    button.disabled=true;status.textContent=searchLanguage('מכין תרגום בדפדפן…','Preparing browser translation…');
+    let translator;
+    try{
+      translator=await globalThis.Translator.create({sourceLanguage:source,targetLanguage:'en'});
+      const translated=latinTitle(await translator.translate(original));
+      if(!translated||equalTitle(translated,original))throw Error('no-usable-translation');
+      cacheSet(localTitleCache,`${titleKey(item)}:${original}`,{en:translated},250);
+      if(status.isConnected)updateTitleNodes(host,item);
+      for(const node of document.querySelectorAll('[data-title-item]'))if(node.dataset.titleItem===titleKey(item))updateTitleNodes(node,item);
+      status.textContent=searchLanguage('תרגום אוטומטי בדפדפן, לא שם רשמי.','Automatic browser translation, not an official title.');
+    }catch{status.textContent=searchLanguage('תרגום בדפדפן אינו זמין לכותר הזה.','Browser translation is not available for this title.');}
+    finally{translator?.destroy?.();button.disabled=false;}
+  });
 }
 
 function getBestEnglishTitle(item) {
@@ -3486,6 +3645,8 @@ async function enrichMediaItem(raw) {
       || enTranslations[0]
       || {};
     const enTrans = bestEnTrans.data || {};
+    const initialLabels=tmdbTitleLabels(detail,tmdbLang());
+    if(String(detail.id)===String(raw.id))rememberCatalogTitles({...raw,media_type:type},initialLabels);
     const initialEnTitle = (
       (detail.original_language === "en" ? (detail.original_title || detail.original_name) : "") ||
       enTrans.title || enTrans.name || ""
@@ -3493,13 +3654,14 @@ async function enrichMediaItem(raw) {
 
     let enFallback = null;
     const localizedTrailer = pickBestTrailer(detail.videos?.results || []);
-    if (!localizedTrailer || !detail.overview || !initialEnTitle) {
+    if (!localizedTrailer || !detail.overview || !initialLabels.en) {
       enFallback = await tmdbFetch(`/${type}/${raw.id}`, {
         language: "en-US",
         append_to_response: "videos"
       }).catch(() => null);
     }
 
+    if(enFallback&&String(enFallback.id)===String(raw.id))rememberCatalogTitles({...raw,media_type:type},tmdbTitleLabels(enFallback,"en-US"));
     const bestTrailer = localizedTrailer || pickBestTrailer(enFallback?.videos?.results || []);
     const bestVimeo = pickBestVimeoTrailer(detail.videos?.results || []) || pickBestVimeoTrailer(enFallback?.videos?.results || []);
     const region = state.settings.region || "IL";
@@ -4190,6 +4352,7 @@ async function refillDeckIfNeeded() {
 // 🃏 רינדור כרטיס טינדר ופיזיקת החלקה ל-4 כיוונים
 // =========================================================================
 function buildCardInnerHtml(item) {
+  const titleParts=displayTitleParts(item);
   const isTv = item.media_type === "tv";
   const isOngoing = isTv && ["Returning Series", "In Production", "Planned"].includes(item.status);
   const statusText = isTv ? (isOngoing ? `🟢 ${t("ongoing")}` : `🏁 ${t("ended")}`) : `🎬 ${t("released")}`;
@@ -4210,7 +4373,7 @@ function buildCardInnerHtml(item) {
   const providersHtml = renderProvidersHtml(item, true);
   const genresHtml = renderGenresHtml(item, 4);
   return `
-    <img class="card-poster-bg" src="${posterUrl(item.poster_path)}" alt="${escapeHtml(item.title)}" draggable="false" />
+    <img class="card-poster-bg" data-title-poster src="${posterUrl(item.poster_path)}" alt="${escapeHtml(titleParts.primary)}" draggable="false" />
     <div class="card-gradient-overlay"></div>
 
     <!-- חותמות זוהרות ל-4 כיוונים -->
@@ -4230,7 +4393,8 @@ function buildCardInnerHtml(item) {
     </div>
 
     <div class="card-bottom-info">
-      <div class="card-big-title" dir="auto">${escapeHtml(item.title)}</div>
+      <div class="card-big-title" data-title-primary>${titlePrimaryHtml(titleParts)}</div>
+      ${englishLine(titleParts,'div','class="card-en-title" data-title-secondary')}
       <div class="card-ratings-row">${ratingsHtml}</div>
       <div class="card-meta-row">
         <span>${countText}</span>
@@ -4261,6 +4425,7 @@ function createDeckCardElement(item, isTop) {
   const card = document.createElement("div");
   card.className = `tinder-card ${isTop ? "top-card" : "under-card"}`;
   card.dataset.key = item.key || itemKey(item.media_type, item.id);
+  card.dataset.titleItem=titleKey(item);
   card.innerHTML = buildCardInnerHtml(item);
   card.querySelectorAll(".genre-pill[data-genre-id]").forEach(btn => {
     btn.addEventListener("click", (e) => {
@@ -4279,6 +4444,7 @@ function createDeckCardElement(item, isTop) {
     });
   });
   if (isTop) attachSwipeHandlers(card, item);
+  ensureCatalogTitle(item).then(()=>{if(card.isConnected)updateTitleNodes(card,item);});
 
   // אם לכרטיס שמגיע מהרקע עדיין יש תקציר בשפה אחרת — מתרגם ומעדכן חלק במקום
   if (needsTranslation(item.overview, state.settings.lang)) {
@@ -4479,7 +4645,7 @@ async function undoLastSwipe() {
   renderDeck();
   renderLibrary();
   renderStats();
-  showToast(`בוטלה הפעולה עבור ${last.item.title}`, "info");
+  showToast(searchLanguage(`בוטלה הפעולה עבור ${mediaDisplayTitle(last.item)}`,`Undid the action for ${mediaDisplayTitle(last.item)}`), "info");
 }
 
 // =========================================================================
@@ -4646,12 +4812,8 @@ function renderDetailModal(item, opts = {}) {
     </div>`;
 
   const ratingsHtml = renderRatingsChipsHtml(item);
-  const officialEnTitle = getBestEnglishTitle(item);
-  const showOfficialEnTitle = Boolean(
-    officialEnTitle &&
-    /[A-Za-z]/.test(officialEnTitle) &&
-    officialEnTitle.toLowerCase() !== (item.title || "").trim().toLowerCase()
-  );
+  const titleParts=displayTitleParts(item), original=titleParts.original;
+  const canTranslate=Boolean(globalThis.Translator?.create&&verifiedLanguageCode(item.original_language)&&item.original_language!=='en'&&titleOrigin(item));
 
   const providersHtml = renderProvidersHtml(item, false);
 
@@ -4686,8 +4848,10 @@ function renderDetailModal(item, opts = {}) {
           <span class="badge ${isOngoing ? "badge-ongoing" : "badge-ended"}">${isTv ? (isOngoing ? t("ongoing") : t("ended")) : t("released")}</span>
           ${isOngoing && item.next_episode_to_air?.air_date ? `<span class="badge badge-next-ep">🔔 ${t("nextEpisode")}: ${escapeHtml(item.next_episode_to_air.air_date)} (S${item.next_episode_to_air.season_number}E${item.next_episode_to_air.episode_number})</span>` : ""}
         </div>
-        <h2 class="modal-title">${escapeHtml(item.title)}</h2>
-        ${showOfficialEnTitle ? `<div id="modalOfficialEnTitle" class="modal-en-title" title="לחץ להעתקת השם הרשמי באנגלית"><span dir="ltr">${escapeHtml(officialEnTitle)}</span></div>` : ""}
+        <h2 class="modal-title" data-title-primary>${titlePrimaryHtml(titleParts)}</h2>
+        ${englishLine(titleParts,'button',`id="modalOfficialEnTitle" type="button" class="modal-en-title" data-title-secondary title="${searchLanguage('העתק את השם באנגלית','Copy the English title')}" ${!titleParts.en?'disabled':''}`)}
+        ${original&&!equalTitle(original,titleParts.primary)&&!equalTitle(original,titleParts.en)?`<details class="original-title-disclosure"><summary>${searchLanguage('השם בשפת המקור','Original title')}</summary><bdi>${escapeHtml(original)}</bdi></details>`:''}
+        ${canTranslate?`<button type="button" class="btn btn-glass btn-sm local-title-translate" data-local-title-translate ${titleParts.en?'hidden':''}>${searchLanguage('תרגם את השם בדפדפן','Translate title in browser')}</button><p class="title-local-status" role="status" data-local-title-status></p>`:''}
         <div class="card-ratings-row">${ratingsHtml}</div>
         <div class="card-meta-row">
           <span>${isTv
@@ -4809,11 +4973,12 @@ function renderDetailModal(item, opts = {}) {
   });
 
   document.getElementById("modalOfficialEnTitle")?.addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(officialEnTitle);
-      showToast(`📋 הועתק: ${officialEnTitle}`, "success");
-    } catch {}
+    const title=displayTitleParts(item).en;
+    if(!title)return;
+    try {await navigator.clipboard.writeText(title);showToast(searchLanguage(`📋 הועתק: ${title}`,`📋 Copied: ${title}`),"success");}catch{}
   });
+  bindLocalTitleTranslation(content,item);
+  ensureCatalogTitle(item).then(()=>{if(state.currentModalItem===item)updateTitleNodes(content,item);});
 
   document.getElementById("btnOpenShareFromModal")?.addEventListener("click", () => openShareModal(item));
 
@@ -4839,8 +5004,8 @@ function renderDetailModal(item, opts = {}) {
     scheduleUiRefresh();
     showToast(
       item.tracked
-        ? `🔔 הופעל מעקב מלא על "${item.title}" — תקבל התראה על כל פרק, עונה, סרט המשך או טריילר חדש!`
-        : `🔕 המעקב על "${item.title}" בוטל`,
+        ? `🔔 הופעל מעקב מלא על "${mediaDisplayTitle(item)}" — תקבל התראה על כל פרק, עונה, סרט המשך או טריילר חדש!`
+        : `🔕 המעקב על "${mediaDisplayTitle(item)}" בוטל`,
       item.tracked ? "success" : "info"
     );
   });
@@ -5182,7 +5347,7 @@ async function markNextEpisodeFromModal(item) {
     switchModalSeasonAndFocus(item, nextInfo.season, nextInfo.key);
   }
 
-  showToast(`✓ סומן וי על ${nextInfo.key} בסדרה "${item.title}"`, "success");
+  showToast(`✓ סומן וי על ${nextInfo.key} בסדרה "${mediaDisplayTitle(item)}"`, "success");
 }
 
 function isGenericEpisodeTitle(name, epNum) {
@@ -6154,7 +6319,7 @@ function renderContinueWatchingSection(allItems) {
       await saveItemToCloud(it);
       renderLibrary();
       renderStats();
-      showToast(`✓ סומן וי על ${epKey} בסדרה "${it.title}"`, "success");
+      showToast(`✓ סומן וי על ${epKey} בסדרה "${mediaDisplayTitle(it)}"`, "success");
     });
   });
 }
@@ -6334,7 +6499,7 @@ function renderLibrary() {
       await deleteItemFromCloud(k);
       renderLibrary();
       renderStats();
-      showToast(`נמחק: ${backup.title}`, "info", async () => {
+      showToast(`נמחק: ${mediaDisplayTitle(backup)}`, "info", async () => {
         await saveItemToCloud(backup);
         renderLibrary();
         renderStats();
@@ -6678,7 +6843,9 @@ function bindStaticGridClicks(container, items) {
 // 🎭 גילוי מיידי בלחיצה על שחקן/שחקנית או על ז'אנר מכל כרטיס
 // =========================================================================
 function renderSearchResultCards(grid, results, { append = false, ratings, search } = {}) {
-  const html = (append ? results : results.slice(0, 36)).map(it => {
+  const shown=append ? results : results.slice(0,36);
+  const html = shown.map(it => {
+    const titles=displayTitleParts(it);
     const k = itemKey(it.media_type, it.id);
     const yr = it.release_year || (it.release_date || it.first_air_date || "").slice(0, 4);
     const checked = ratings?.get(k);
@@ -6696,30 +6863,37 @@ function renderSearchResultCards(grid, results, { append = false, ratings, searc
     const sourceLine = details && ratingSource === "any" ? details
       : details ? `${label} · ${searchLanguage(`${sources.length} מקורות`, `${sources.length} ${sources.length === 1 ? "source" : "sources"}`)}` : label;
     return `
-      <div class="media-card">
+      <div class="media-card" data-title-item="${escapeHtml(titleKey(it))}">
         <div class="media-poster-wrap" data-pick-key="${escapeHtml(k)}">
-          <img src="${posterUrl(it.poster_path)}" alt="${escapeHtml(it.title || it.name)}" loading="lazy" />
+          <img src="${posterUrl(it.poster_path)}" data-title-poster alt="${escapeHtml(titles.primary)}" loading="lazy" />
           <span class="badge media-poster-badge ${it.media_type === "tv" ? "badge-tv" : "badge-movie"}">${it.media_type === "tv" ? t("series") : t("movie")}</span>
           ${search
             ? (display ? `<span class="media-rating-badge search-score-badge" title="${escapeHtml(badgeTitle)}">${ratingSource === "unified" ? "🏆" : "⭐"} <bdi>${escapeHtml(display)}</bdi></span>` : "")
             : `<span class="media-rating-badge">⭐ ${it.vote_average ? Number(it.vote_average).toFixed(1) : "-"}</span>`}
         </div>
         <div class="media-body">
-          <div class="media-title" data-pick-key="${escapeHtml(k)}">${escapeHtml(it.title || it.name)}</div>
+          <div class="media-title" data-pick-key="${escapeHtml(k)}" data-title-primary>${titlePrimaryHtml(titles)}</div>
+          ${englishLine(titles,'div','class="media-sub search-en-title" data-title-secondary')}
           <div class="media-sub">${escapeHtml([yr,languageLabel].filter(Boolean).join(" · "))}</div>
           ${sourceLine && display ? `<div class="media-sub" title="${escapeHtml(badgeTitle)}">${escapeHtml(sourceLine)}</div>` : ""}
         </div>
       </div>
     `;
   }).join("");
+  const bindTitles=host=>{
+    const nodes=host.querySelectorAll('[data-title-item]');
+    shown.forEach((it,i)=>ensureCatalogTitle(it).then(()=>{if(nodes[i]?.isConnected&&(!search||searchIsCurrent(search)))updateTitleNodes(nodes[i],it);}));
+  };
   if (append) {
     const fragment = document.createElement("template");
     fragment.innerHTML = html;
     bindStaticGridClicks(fragment.content, results);
+    bindTitles(fragment.content);
     grid.append(fragment.content);
   } else {
     grid.innerHTML = html;
     bindStaticGridClicks(grid, results);
+    bindTitles(grid);
   }
 }
 
@@ -7133,6 +7307,7 @@ async function collectKeylessSearchCandidates(search) {
           if ((mType === "movie" && !wantMovie) || (mType === "tv" && !wantTv)) return null;
           const poster = a.images?.jpg?.large_image_url || a.images?.jpg?.image_url || "";
           const titleEn = a.title_english || a.title || "";
+          rememberCatalogTitles({media_type:mType,id:`mal_${a.mal_id}`},{en:a.title_english});
           return {
             id: `mal_${a.mal_id}`,
             media_type: mType,
@@ -9924,9 +10099,10 @@ function initPersonalStudio(){
   const live=visualStudio.start;
   visualStudio.start=working=>{studioSavedView=currentActiveView;studioSavedScroll=window.scrollY;live(working);};
   personalStudio=createSiteStudio({apply:applyStudioAppearance,seedCatalog,visual:visualStudio,cloud:{
+    roleStatus:()=>studioRoleStatus,
     async read(uid){
       const actor=studioActor(uid);
-      const [current,draft]=await Promise.all(['current','draft'].map(name=>getDocFromServer(siteRef(state.db,uid,name))));
+      const [current,draft]=await Promise.all(['current','draft'].map(name=>studioReadFromServer(siteRef(state.db,uid,name))));
       if(studioActor(uid)!==actor)throw Error('studio-denied');
       return {current:snapshotValue(current),draft:snapshotValue(draft)};
     },
@@ -9954,7 +10130,7 @@ function initPersonalStudio(){
       });
     }
   }});
-  for(const id of ['btnHeaderCmsMenu','btnAccountCmsStudio'])document.getElementById(id)?.addEventListener('click',()=>personalStudio.show());
+  for(const id of ['btnHeaderCmsMenu','btnAccountCmsLive','btnAccountCmsStudio'])document.getElementById(id)?.addEventListener('click',()=>personalStudio.show(id!=='btnAccountCmsStudio')); 
   document.addEventListener('visibilitychange',()=>{
     const identity=studioIdentity,op=studioLoad;
     if(document.visibilityState!=='visible'||!identity||!navigator.onLine)return;

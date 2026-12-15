@@ -36,7 +36,6 @@ const mk = (tag, text, cls) => { const n = document.createElement(tag); if (text
 const esc = v => CSS.escape(v);
 const safeHide = el => el.hasAttribute('data-v-hide');
 const descriptor = el => el.dataset.vTitle || el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent.trim().replace(/\s+/g, ' ').slice(0,65) || 'אובייקט עיצוב';
-const reserved = new Set(['page','brand','logo','announcement','starter']);
 let baseline = new WeakMap();
 export function paintVisual(visual, lang) {
   const objects = entry(visual?.objects);
@@ -51,7 +50,7 @@ export function paintVisual(visual, lang) {
       const record = baseline.get(el);
       const text = p[lang] || record.text;
       if(value!==text){if(placeholder)el.placeholder=text;else el.textContent=text;}
-      record.last = el.textContent;
+      record.last = placeholder ? el.placeholder : el.textContent;
     }
     for (const [name, value] of [ ['color',p.text],['background-color',p.bg],['border-color',p.border],['font-size',p.size!==undefined?`${p.size}px`:null],['border-radius',p.radius!==undefined?`${p.radius}px`:null],['padding',p.pad!==undefined?`${p.pad}px`:null] ]) {
       const token = `--v-${name}`;
@@ -65,8 +64,12 @@ export function paintVisual(visual, lang) {
 
 export function createVisualStudio({repaint, renderRestore, switchView, view, language, seedCatalog, onReturn, onDirty}) {
   const toolbar=$('visualStudioBar'), inspector=$('visualInspector'), fields=$('visualInspectFields'), views=$('visualView'), stage=$('cardStack');
-  let draft=null, selected=null, focusBefore=null, canvas=null, overlay=null, editLang='he';
+  let draft=null, selected=null, focusBefore=null, canvas=null, overlay=null, editLang='he', locked=false;
+  function setLocked(value){locked=!!value;for(const id of ['visualView','visualLang','visualTheme','visualAnnouncement'])$(id).disabled=locked;if(canvas)canvas.inert=locked;}
   const active=()=>Boolean(draft);
+  const measure=()=>{if(active())document.body.style.setProperty('--visual-bar-height',`${toolbar.getBoundingClientRect().bottom}px`);};
+  new ResizeObserver(measure).observe(toolbar);
+  window.addEventListener('scroll',measure,{passive:true});
   function draw(){ if(active()) repaint(draft, editLang); }
   function button(text, run){ const n=mk('button',text,'btn btn-sm btn-glass'); n.type='button'; n.addEventListener('click',run); return n; }
   function addField(label, type, value, set, options={}) {
@@ -107,7 +110,7 @@ export function createVisualStudio({repaint, renderRestore, switchView, view, la
   }
   function clearInspector(restore=true){ inspector.close(); selected=null;updateSelection();if(restore&&focusBefore?.isConnected) focusBefore.focus({preventScroll:true}); }
   function open(key){
-    if(!active()) return;
+    if(!active()||locked) return;
     if(!inspector.open)focusBefore=document.activeElement;
     selected=key;updateSelection(); fields.replaceChildren();
     const target=document.querySelector(`[data-v-key="${esc(key)}"]`);
@@ -194,12 +197,12 @@ export function createVisualStudio({repaint, renderRestore, switchView, view, la
     canvas=mk('section',null,'visual-seed-canvas'); canvasHost.append(canvas);updateCatalogCanvas();
     // Enter selects the outlined object on desktop. Buttons retain their normal tab stops.
     for(const target of document.querySelectorAll('[data-v-key]')) if(!target.matches('button,input,select,textarea,[href],[tabindex]')){ target.dataset.vTempTab='1';target.tabIndex=0; }
-    views.value=view();draw();$('visualReturn').focus();
+    views.value=view();draw();measure();$('visualReview').focus();
   }
   function stop(){
     if(!active())return;
     clearInspector(false);draft=null;toolbar.hidden=true;
-    document.body.classList.remove('director-live-edit');overlay?.classList.remove('director-overlay-preview');overlay=null;canvas?.remove();canvas=null;
+    document.body.classList.remove('director-live-edit');document.body.style.removeProperty('--visual-bar-height');overlay?.classList.remove('director-overlay-preview');overlay=null;canvas?.remove();canvas=null;
     for(const el of document.querySelectorAll('[data-v-temp-tab]')) { delete el.dataset.vTempTab; el.removeAttribute('tabindex'); }
     renderRestore();
   }
@@ -210,5 +213,5 @@ export function createVisualStudio({repaint, renderRestore, switchView, view, la
   $('visualInspectClose').onclick=()=>clearInspector();
   inspector.addEventListener('cancel',e=>{e.preventDefault();clearInspector();});
   document.addEventListener('click',annotation,true);document.addEventListener('keydown',keyHandler,true);
-  return {start,stop,active,draw};
+  return {start,stop,active,draw,setLocked};
 }

@@ -37,8 +37,11 @@
       <label>תצוגה <select id="visualLang" aria-label="שפת התצוגה"><option value="he">עברית</option><option value="en">English</option></select></label>
       <button type="button" id="visualTheme" class="btn btn-sm btn-glass">עיצוב כללי</button>
       <button type="button" id="visualAnnouncement" class="btn btn-sm btn-glass">פס הודעה</button>
-      <button type="button" id="visualReturn" class="btn btn-sm btn-accent">חזרה ל־Studio</button>
+      <button type="button" id="visualSave" class="btn btn-sm btn-glass" disabled>שמור טיוטה</button>
+      <button type="button" id="visualReview" class="btn btn-sm btn-accent">סקירה ופרסום</button>
+      <button type="button" id="visualReturn" class="btn btn-sm btn-glass">Studio</button>
     </div>
+    <p id="visualNotice" class="director-visual-notice" role="status"></p>
   </aside>
 
   <!-- מסך כניסה ראשוני / חיבור לענן -->
@@ -500,7 +503,10 @@
         <div id="accountCmsCard" class="glass panel-box full-span hidden" data-v-key="surface-accountcmscard" data-v-title="כרטיס הגדרות / תוכן">
           <h3 data-v-key="copy-view-account-h3-3" data-v-copy>Studio: עריכת האתר</h3>
           <p class="muted-text" data-v-key="copy-view-account-p-4" data-v-copy>כאן עורכים את האתר האישי שלך. מנהלים מורשים יכולים לערוך גם את התצוגה המשותפת, בלי גישה לעיצובים ולרשימות הפרטיות של אחרים.</p>
-          <button type="button" id="btnAccountCmsStudio" class="btn btn-sm btn-accent">פתח Studio</button>
+          <div class="site-studio-actions">
+            <button type="button" id="btnAccountCmsLive" class="btn btn-sm btn-accent" hidden>עריכה על גבי האתר</button>
+            <button type="button" id="btnAccountCmsStudio" class="btn btn-sm btn-glass">פתח Studio</button>
+          </div>
         </div>
 
         <!-- פאנל ניהול משתמשים והרשאות (מוצג למנהלים בלבד) -->
@@ -674,8 +680,13 @@
       </div>
       <div class="modal-content site-studio-body">
         <label id="siteStudioTargetLabel" class="site-studio-field" hidden>האתר לעריכה<select id="siteStudioTarget" class="input-glass"></select></label>
-        <p class="muted-text">טיוטה נשמרת בנפרד. בדוק למעלה אם אתה עורך את האתר המשותף או את התצוגה הפרטית שלך לפני החלה.</p>
-        <fieldset id="siteStudioForm">
+        <div id="siteStudioSetup" class="site-studio-setup" hidden>
+          <p id="siteStudioSetupDetail"></p>
+          <a href="https://console.firebase.google.com/" target="_blank" rel="noopener noreferrer">פתיחת Firebase Console</a>
+        </div>
+        <button type="button" id="siteStudioRetry" class="btn btn-glass btn-sm" hidden>נסה שוב</button>
+        <button type="button" id="siteStudioUseCurrent" class="btn btn-glass btn-sm" hidden>טען את העיצוב הפעיל במקום הטיוטה</button>
+        <fieldset id="siteStudioForm" hidden disabled>
           <legend>זהות, עיצוב ותפריט</legend><div id="siteStudioFields" class="site-studio-grid"></div>
           <div class="site-studio-section"><h3>קטלוג פתיחה</h3><button id="siteStudioAdd" type="button" class="btn btn-sm btn-accent">הוסף כותר</button></div>
           <p class="muted-text">עד 12 כותרים ברשימת הפתיחה ללא מפתח TMDB. קטלוג ריק מציג את קטלוג ברירת המחדל.</p>
@@ -691,7 +702,7 @@
       </div>
       <div class="site-studio-footer">
         <div id="siteStudioStatus" role="status"></div>
-        <div class="site-studio-actions">
+        <div id="siteStudioEditActions" class="site-studio-actions" hidden>
            <button type="button" id="siteStudioSave" class="btn btn-glass btn-sm">שמור טיוטה</button>
            <button type="button" id="siteStudioLive" class="btn btn-glass btn-sm" hidden>עריכה על גבי האתר</button>
            <button type="button" id="siteStudioShow" class="btn btn-glass btn-sm">תצוגה מקדימה</button>
