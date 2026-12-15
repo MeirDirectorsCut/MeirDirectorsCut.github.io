@@ -1,3 +1,4 @@
+import { createSiteStudio, clean as cleanSite } from "./site-studio.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
 import {
   getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, signOut, onAuthStateChanged
@@ -5,7 +6,7 @@ import {
 import {
   initializeFirestore, persistentLocalCache, memoryLocalCache,
   doc, setDoc, deleteDoc, getDoc, getDocFromServer, getDocs, getDocsFromServer, collection, onSnapshot,
-  terminate, clearIndexedDbPersistence
+  terminate, clearIndexedDbPersistence, runTransaction, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 
 // =========================================================================
@@ -31,6 +32,7 @@ const ADMIN_EMAILS = [
 const TMDB_IMG = "https://image.tmdb.org/t/p/";
 const STORAGE_KEYS = {
   LIBRARY: "mdc_library_v1",
+  LIBRARY_LAYOUT: "mdc_library_layout_v1",
   SETTINGS: "mdc_settings_v1",
   NOTIFIED_EPS: "mdc_notified_eps_v1",
   LOCAL_BYPASS: "mdc_local_bypass_v1",
@@ -43,11 +45,8 @@ const STORAGE_KEYS = {
   KEYS_VAULT: "mdc_keys_vault_v1",
   DISMISSED_NOTIFS: "mdc_dismissed_notifs_v1",
   LEGAL_ACK: "mdc_legal_ack_v1",
-  ADMIN_KNOWN: "mdc_admin_known_v1",
-  CMS: "mdc_cms_config_v1"
+  ADMIN_KNOWN: "mdc_admin_known_v1"
 };
-
-const IS_SAFE_MODE = new URLSearchParams(location.search).get("safemode") === "1";
 
 const DEFAULT_CMS_CONFIG = {
   brandName: "MEIR DIRECTOR’S CUT",
@@ -145,11 +144,6 @@ function mergeCmsConfig(raw = {}) {
   };
 }
 
-function loadLocalCms() {
-  try { return mergeCmsConfig(JSON.parse(localStorage.getItem(STORAGE_KEYS.CMS) || "{}")); }
-  catch { return mergeCmsConfig({}); }
-}
-
 function getActiveStarterCatalog() {
   if (Array.isArray(state.cms?.starterCatalog) && state.cms.starterCatalog.length) {
     return state.cms.starterCatalog;
@@ -162,6 +156,22 @@ function getActiveStarterCatalog() {
 // =========================================================================
 const I18N = {
   he: {
+    libraryLayout: "גודל הכרטיסים",
+    libraryCompact: "קומפקטי",
+    libraryLarge: "גדול",
+    libraryRatings: "סינון לפי דירוג",
+    libraryRatingSource: "מקור הדירוג",
+    libraryMinRating: "ציון מינימלי",
+    libraryRatingAny: "ללא סף",
+    libraryRatingMissing: "ללא ציון",
+    libraryCombined: "ציון משוקלל מהאתרים",
+    libraryRtCritics: "Rotten Tomatoes (מבקרים)",
+    libraryRtAudience: "Rotten Tomatoes (קהל)",
+    libraryClearRating: "נקה סינון דירוג",
+    libraryRatingNote: "הציון המשוקלל כולל רק אתרי דירוג שיש מהם ציון. הדירוג האישי נשאר בנפרד.",
+    libraryNoMatches: "אין פריטים שתואמים את החיפוש והסינון.",
+    libraryResults: "מספר תוצאות",
+    librarySort: "מיון",
     authSubtitle: "מעקב סרטים וסדרות אינסופי, המלצות חכמות וסנכרון מאובטח בענן של גוגל",
     loginWithGoogle: "התחבר עם Google (שמירה בענן)",
     continueLocal: "המשך במצב מקומי (ללא ענן כרגע)",
@@ -271,6 +281,22 @@ const I18N = {
     syncError: "🔴 שגיאת סנכרון"
   },
   en: {
+    libraryLayout: "Card size",
+    libraryCompact: "Compact",
+    libraryLarge: "Large",
+    libraryRatings: "Filter by rating",
+    libraryRatingSource: "Rating source",
+    libraryMinRating: "Minimum score",
+    libraryRatingAny: "No minimum",
+    libraryRatingMissing: "Unrated only",
+    libraryCombined: "Combined site score",
+    libraryRtCritics: "Rotten Tomatoes (critics)",
+    libraryRtAudience: "Rotten Tomatoes (audience)",
+    libraryClearRating: "Clear rating filter",
+    libraryRatingNote: "The combined score uses available site ratings only. Your own rating stays separate.",
+    libraryNoMatches: "No titles match the search and filters.",
+    libraryResults: "Results",
+    librarySort: "Sort",
     authSubtitle: "Endless movie & TV tracking, smart recommendations, and secure Google Cloud sync",
     loginWithGoogle: "Sign in with Google (Cloud Sync)",
     continueLocal: "Continue Locally (No Cloud Yet)",
@@ -529,21 +555,7 @@ const state = {
   uiRefreshScheduled: false,
   adBlockedCount: Number(localStorage.getItem(STORAGE_KEYS.AD_STATS) || 0),
   isApproved: false,
-  // Full CMS State
-  cms: loadLocalCms(),
-  cmsDraft: null,
-  cmsStudioTab: "identity",
-  cmsStudioDirty: false,
-  unsubCms: null,
-  liveEditMode: false,
-  clickTextEditEnabled: true,
-  liveEditSession: null,
-  liveSessionSnapshot: null,
-  liveSessionDirty: false,
-  lastJsonRollback: null,
-  lastCustomHtmlTop: null,
-  lastCustomHtmlBottom: null,
-  lastCustomJs: ""
+  cms: mergeCmsConfig()
 };
 
 // =========================================================================
@@ -1083,6 +1095,7 @@ function applyLanguage() {
     if (I18N[lang][k]) el.placeholder = I18N[lang][k];
   });
 
+  updateLibraryRatingThresholds();
   updateSyncBadge();
   renderLegalCopyrightUI();
   applyCmsToDom();
@@ -1171,7 +1184,6 @@ function initFirebaseIfConfigured() {
         });
       }
 
-      subscribeCmsFromCloud();
 
       getRedirectResult(state.auth).catch((err) => {
         console.error("Google redirect login error:", err);
@@ -1179,6 +1191,8 @@ function initFirebaseIfConfigured() {
       });
 
       onAuthStateChanged(state.auth, async (user) => {
+        resetPersonalStudio();
+        state.isApproved = false;
         state.user = user;
         updateHeaderAvatar();
         updateCmsAdminVisibility();
@@ -1262,6 +1276,7 @@ async function handleSignedInUser(user) {
 
     if (status === "approved") {
       state.isApproved = true;
+      updateCmsAdminVisibility();
       document.getElementById("authGate").classList.add("hidden");
       document.getElementById("btnGateSignOut")?.classList.add("hidden");
       document.getElementById("btnGoogleLoginGate")?.classList.remove("hidden");
@@ -1298,6 +1313,7 @@ async function handleSignedInUser(user) {
         });
       }
       state.isApproved = false;
+      resetPersonalStudio();
       if (state.unsubSnapshot) { state.unsubSnapshot(); state.unsubSnapshot = null; }
       if (state.unsubUserDoc) { state.unsubUserDoc(); state.unsubUserDoc = null; }
       updateSyncBadge(status === "rejected" ? "error" : "pending");
@@ -1864,6 +1880,7 @@ function watchOwnAccessStatus(user) {
       handleSignedInUser(user);
     } else if (newStatus !== "approved" && state.isApproved) {
       state.isApproved = false;
+      resetPersonalStudio();
       if (state.unsubSnapshot) { state.unsubSnapshot(); state.unsubSnapshot = null; }
       if (state.unsubUserDoc) { state.unsubUserDoc(); state.unsubUserDoc = null; }
       showToast("הרשאת הגישה לחשבון בוטלה על ידי המנהל", "error");
@@ -2051,8 +2068,10 @@ async function signInWithGoogle() {
 
 async function signOutAndClean() {
   if (!state.auth) return;
+  const approvedAccount = state.isApproved;
+  resetPersonalStudio();
   try {
-    if (state.isApproved && state.user) {
+    if (approvedAccount && state.user) {
       await flushPendingSync(state.user.uid, false);
       await saveUserProfileToCloud(false);
     }
@@ -2062,7 +2081,7 @@ async function signOutAndClean() {
     if (state.unsubSelfAccess) { state.unsubSelfAccess(); state.unsubSelfAccess = null; }
     if (state.unsubPublicMedia) { state.unsubPublicMedia(); state.unsubPublicMedia = null; }
     await signOut(state.auth);
-    if (state.isApproved) {
+    if (approvedAccount) {
       localStorage.removeItem(STORAGE_KEYS.LIBRARY);
       localStorage.removeItem(STORAGE_KEYS.FEED_MEMORY);
       localStorage.removeItem(STORAGE_KEYS.NOTIFIED_EPS);
@@ -2177,7 +2196,8 @@ async function fetchMdbListRatings(type, tmdbId, imdbId) {
   data.ratings.forEach(r => {
     const src = (r.source || "").toLowerCase();
     const val = r.value ?? r.score;
-    if (val === null || val === undefined || val === "" || val === 0) return;
+    if (val === null || val === undefined || val === "") return;
+    if (val === 0 && !["tomatoes", "tomatoesaudience", "popcorn", "metacritic"].includes(src)) return;
     if (src === "imdb") {
       out.imdb = String(val);
       if (r.url) out.imdbUrl = normalizeMdbUrl("https://www.imdb.com", r.url);
@@ -2589,32 +2609,69 @@ function renderGenresHtml(item, maxCount = 6) {
   ).join("");
 }
 
-function computeUnifiedScore(ratings = {}) {
-  const entries = [
-    { val: parseFloat(ratings.imdb) * 10, w: 1.4, ok: Boolean(ratings.imdb) },
-    { val: parseFloat(ratings.rt), w: 1.1, ok: Boolean(ratings.rt) },
-    { val: parseFloat(ratings.rta), w: 1.0, ok: Boolean(ratings.rta) },
-    { val: parseFloat(ratings.mc), w: 1.0, ok: Boolean(ratings.mc) },
-    { val: parseFloat(ratings.lb) * 20, w: 1.2, ok: Boolean(ratings.lb) },
-    { val: parseFloat(ratings.trakt), w: 0.9, ok: Boolean(ratings.trakt) },
-    { val: parseFloat(ratings.mal) * 10, w: 1.3, ok: Boolean(ratings.mal) },
-    { val: parseFloat(ratings.tmdb) * 10, w: 0.85, ok: Boolean(ratings.tmdb) }
-  ].filter(e => e.ok && Number.isFinite(e.val) && e.val > 0);
+// Keep the original Director Score weights in one place for cards, details and filters.
+const PUBLIC_RATING_SOURCES = Object.freeze({
+  tmdb: { max: 10, weight: 0.85 },
+  imdb: { max: 10, weight: 1.4 },
+  rt: { max: 100, weight: 1.1 },
+  rta: { max: 100, weight: 1 },
+  mc: { max: 100, weight: 1 },
+  lb: { max: 5, weight: 1.2 },
+  trakt: { max: 100, weight: 0.9 },
+  mal: { max: 10, weight: 1.3 }
+});
+const LIBRARY_RATING_MAX = Object.freeze({
+  unified: 100, own: 10,
+  ...Object.fromEntries(Object.entries(PUBLIC_RATING_SOURCES).map(([key, { max }]) => [key, max]))
+});
 
-  if (entries.length === 0) return null;
-  const wSum = entries.reduce((s, e) => s + e.val * e.w, 0);
-  const wTotal = entries.reduce((s, e) => s + e.w, 0);
-  return { score: Math.min(100, Math.round(wSum / wTotal)), sources: entries.length };
+function readRatingValue(value, max, allowZero = false) {
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  const str = String(value).trim();
+  if (!/^\d+(?:\.\d+)?%?$/.test(str) || (max !== 100 && str.endsWith("%"))) return null;
+  const number = Number(str.replace(/%$/, ""));
+  return number <= max && (number > 0 || allowZero) ? number : null;
+}
+
+function getPublicRating(item, source) {
+  if (!Object.prototype.hasOwnProperty.call(PUBLIC_RATING_SOURCES, source)) return null;
+  const { max } = PUBLIC_RATING_SOURCES[source];
+  // These sources can explicitly report 0. TMDB's zero is an unrated sentinel.
+  const allowZero = source === "rt" || source === "rta" || source === "mc";
+  return readRatingValue(item.ratings?.[source], max, allowZero)
+    ?? (source === "tmdb" ? readRatingValue(item.vote_average, 10) : null);
+}
+
+function computeUnifiedScore(ratings = {}) {
+  let weightedSum = 0, weights = 0, sources = 0;
+  for (const [key, { max, weight }] of Object.entries(PUBLIC_RATING_SOURCES)) {
+    const value = getPublicRating({ ratings }, key);
+    if (value === null) continue;
+    weightedSum += value * 100 / max * weight;
+    weights += weight;
+    sources++;
+  }
+  return sources ? { score: Math.round(weightedSum / weights), sources } : null;
+}
+
+function getUnifiedScore(item) {
+  const ratings = item.ratings || {};
+  const tmdb = getPublicRating(item, "tmdb");
+  const computed = computeUnifiedScore({ ...ratings, tmdb });
+  if (computed) return computed;
+  // Older imports may carry only the combined score, without the raw scores.
+  const legacyScore = readRatingValue(ratings.unified, 100);
+  return legacyScore === null ? null : { score: legacyScore, sources: 0 };
 }
 
 function renderRatingsChipsHtml(item) {
   const r = item.ratings || {};
-  const unifiedObj = r.unified ? { score: r.unified, sources: r.sourcesCount || 1 } : computeUnifiedScore(r);
+  const unifiedObj = getUnifiedScore(item);
   const makeLink = (src, cls, label, tip) =>
     `<a class="rating-chip ${cls}" href="${escapeHtml(getRatingSourceUrl(src, item))}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(tip)}">${label}</a>`;
 
   return [
-    unifiedObj ? makeLink("unified", "rating-unified", `🏆 ${unifiedObj.score}/100`, `ציון משוקלל מ-${unifiedObj.sources} מקורות — לחץ לפתיחה`) : "",
+    unifiedObj ? makeLink("unified", "rating-unified", `🏆 ${unifiedObj.score}/100`, unifiedObj.sources ? `ציון משוקלל מ-${unifiedObj.sources} מקורות` : t("libraryCombined")) : "",
     r.tmdb ? makeLink("tmdb", "rating-tmdb", `TMDB ⭐ ${r.tmdb}`, "פתח ב-TMDB") : "",
     r.imdb ? makeLink("imdb", "rating-imdb", `IMDb ${r.imdb}`, "פתח ב-IMDb") : "",
     r.rt ? makeLink("rt", "rating-rt", `🍅 ${r.rt}`, "פתח ב-Rotten Tomatoes") : "",
@@ -3404,9 +3461,13 @@ async function enrichMediaItem(raw) {
       raw.original_title || raw.original_name || detail.title || detail.name || ""
     ).trim();
 
-    const [mdblist, omdb, tvMazeNext, malData, finalOverview, directLinks] = await Promise.all([
-      fetchMdbListRatings(type, detail.id, imdbId),
-      state.settings.mdblistKey.trim() ? Promise.resolve(null) : fetchOmdbRatings(imdbId),
+    const publicRatingsPromise = (async () => {
+      const mdb = await fetchMdbListRatings(type, detail.id, imdbId);
+      const needsOmdb = !mdb || ["imdb", "rt", "mc"].some(key => getPublicRating({ ratings: mdb }, key) === null);
+      return [mdb, needsOmdb ? await fetchOmdbRatings(imdbId || mdb?.imdbId) : null];
+    })();
+    const [[mdblist, omdb], tvMazeNext, malData, finalOverview, directLinks] = await Promise.all([
+      publicRatingsPromise,
       isOngoingTv ? fetchTvMazeNextEpisode(imdbId, enTitle || detail.original_name || detail.name) : Promise.resolve(null),
       isJapaneseAnime ? fetchJikanMalRating(enTitle || detail.original_title || detail.original_name) : Promise.resolve({ score: "", url: "" }),
       needsTranslation(rawOverview, state.settings.lang)
@@ -3418,13 +3479,13 @@ async function enrichMediaItem(raw) {
     const finalImdbId = imdbId || mdblist?.imdbId || "";
     const ratings = {
       tmdb: detail.vote_average ? detail.vote_average.toFixed(1) : "",
-      imdb: mdblist?.imdb || omdb?.imdb || "",
+      imdb: getPublicRating({ ratings: mdblist }, "imdb") !== null ? mdblist.imdb : omdb?.imdb || "",
       imdbId: finalImdbId,
       imdbUrl: mdblist?.imdbUrl || "",
-      rt: mdblist?.rt || omdb?.rt || "",
+      rt: getPublicRating({ ratings: mdblist }, "rt") !== null ? mdblist.rt : omdb?.rt || "",
       rtUrl: mdblist?.rtUrl || "",
       rta: mdblist?.rta || "",
-      mc: mdblist?.mc || omdb?.mc || "",
+      mc: getPublicRating({ ratings: mdblist }, "mc") !== null ? mdblist.mc : omdb?.mc || "",
       mcUrl: mdblist?.mcUrl || "",
       lb: mdblist?.lb || "",
       lbUrl: mdblist?.lbUrl || "",
@@ -4159,7 +4220,6 @@ function renderDeck() {
   });
 
   document.getElementById("btnUndoSwipe").disabled = state.swipeHistory.length === 0;
-  if (state.liveEditMode) mountLiveEditPencils();
 }
 
 function attachSwipeHandlers(card, item) {
@@ -5520,7 +5580,7 @@ async function drawShareCard(item) {
 
   // 7) שורת דירוגים מעוצבת (ציון במאי + אתרים + דירוג אישי)
   const r = item.ratings || {};
-  const unified = r.unified ? { score: r.unified } : computeUnifiedScore(r);
+  const unified = getUnifiedScore(item);
   const ratingBadges = [
     unified ? { txt: `🏆 ${unified.score}/100`, col: "#fde68a", bg: "rgba(245,158,11,0.28)" } : null,
     r.imdb ? { txt: `IMDb ${r.imdb}`, col: "#fbbf24", bg: "rgba(255,255,255,0.1)" } : null,
@@ -5656,7 +5716,7 @@ function buildSharePlainText(item) {
   const pubLinks = (state.currentModalItem?.key === item.key ? state.publicEntries.filter(e => e.type === "link") : []);
   const allLinks = pubLinks.length > 0 ? pubLinks : (item.links || []);
   const r = item.ratings || {};
-  const unified = r.unified ? { score: r.unified } : computeUnifiedScore(r);
+  const unified = getUnifiedScore(item);
 
   const ratingParts = [
     unified ? `🏆 ${unified.score}/100` : "",
@@ -6009,13 +6069,40 @@ function renderContinueWatchingSection(allItems) {
 // =========================================================================
 // 📚 דף 2: הספרייה שלי לפי קטגוריות + עריכה מלאה
 // =========================================================================
+function getLibraryScore(item, source) {
+  if (source === "own") return readRatingValue(item.userRating, 10);
+  if (source === "unified") return getUnifiedScore(item)?.score ?? null;
+  return getPublicRating(item, source);
+}
+
+function updateLibraryRatingThresholds({ preserve = true } = {}) {
+  const select = document.getElementById("libraryMinRating");
+  const source = document.getElementById("libraryRatingSource");
+  const max = LIBRARY_RATING_MAX[source?.value];
+  if (!select || !max) return;
+  const oldValue = preserve ? select.value : "";
+  const step = max === 100 ? 5 : max === 5 ? 0.5 : 1;
+  select.replaceChildren(new Option(t("libraryRatingAny"), ""), new Option(t("libraryRatingMissing"), "unrated"));
+  for (let min = step; min <= max; min += step) {
+    select.add(new Option(`\u2066${min}/${max}\u2069`, String(min)));
+  }
+  if (Array.from(select.options).some(option => option.value === oldValue)) select.value = oldValue;
+}
+
+function applyLibraryLayout(layout, persist = false) {
+  const normalized = layout === "large" ? "large" : "compact";
+  document.getElementById("libraryGrid").dataset.layout = normalized;
+  document.getElementById("libraryLayoutSelect").value = normalized;
+  if (persist) safeStorageSet(STORAGE_KEYS.LIBRARY_LAYOUT, normalized);
+}
+
 function renderLibrary() {
   const allItems = Object.values(state.library);
   renderContinueWatchingSection(allItems);
 
   const counts = { like: 0, watching: 0, watched: 0, nope: 0, hide: 0, tracked: 0, all: allItems.length };
   allItems.forEach(i => {
-    if (counts[i.category] !== undefined) counts[i.category]++;
+    if (["like", "watched", "nope", "hide"].includes(i.category)) counts[i.category]++;
     if (i.tracked) counts.tracked++;
     if (getTvWatchingProgress(i)) counts.watching++;
   });
@@ -6028,13 +6115,31 @@ function renderLibrary() {
   const q = (document.getElementById("librarySearchInput")?.value || "").trim().toLowerCase();
   const sortBy = document.getElementById("librarySortSelect")?.value || "updated";
 
-  let filtered = allItems.filter(item => {
+  const sourceSelect = document.getElementById("libraryRatingSource");
+  const ratingSource = sourceSelect.value;
+  const sourceLabel = sourceSelect.selectedOptions[0]?.textContent || "";
+  const filterValue = document.getElementById("libraryMinRating").value;
+  const activeRating = document.getElementById("libraryRatingActive");
+  const clearRating = document.getElementById("libraryClearRating");
+  activeRating.hidden = !filterValue;
+  activeRating.textContent = filterValue === "unrated" ? t("libraryRatingMissing") : filterValue ? `${sourceLabel} · \u2066${filterValue}+\u2069` : "";
+  clearRating.disabled = !filterValue;
+  const libraryScoreCache = new Map();
+  const combinedScore = item => {
+    if (!libraryScoreCache.has(item)) libraryScoreCache.set(item, getLibraryScore(item, "unified"));
+    return libraryScoreCache.get(item);
+  };
+  const filtered = allItems.filter(item => {
     if (state.activeLibraryCat === "watching") {
       if (!getTvWatchingProgress(item)) return false;
     } else if (state.activeLibraryCat === "tracked") {
       if (!item.tracked) return false;
     } else if (state.activeLibraryCat !== "all" && item.category !== state.activeLibraryCat) {
       return false;
+    }
+    if (filterValue) {
+      const score = ratingSource === "unified" ? combinedScore(item) : getLibraryScore(item, ratingSource);
+      if (filterValue === "unrated" ? score !== null : score === null || score < Number(filterValue)) return false;
     }
     if (!q) return true;
     const hay = [
@@ -6046,24 +6151,23 @@ function renderLibrary() {
   });
 
   filtered.sort((a, b) => {
-    if (sortBy === "myrating") return Number(b.userRating || 0) - Number(a.userRating || 0);
-    if (sortBy === "rating") {
-      const scoreA = a.ratings?.unified || (Number(a.vote_average || 0) * 10);
-      const scoreB = b.ratings?.unified || (Number(b.vote_average || 0) * 10);
-      return scoreB - scoreA;
-    }
+    if (sortBy === "myrating") return (getLibraryScore(b, "own") ?? -1) - (getLibraryScore(a, "own") ?? -1);
+    if (sortBy === "rating") return (combinedScore(b) ?? -1) - (combinedScore(a) ?? -1);
     if (sortBy === "title") return (a.title || "").localeCompare(b.title || "");
     if (sortBy === "year") return Number(b.release_year || 0) - Number(a.release_year || 0);
     return new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0);
   });
 
   const grid = document.getElementById("libraryGrid");
+  const resultText = document.getElementById("libraryResultCount");
+  const label = state.isCloudSyncingMedia && allItems.length === 0 ? "" : `${t("libraryResults")}: ${filtered.length}`;
+  if (resultText.textContent !== label) resultText.textContent = label;
   if (filtered.length === 0) {
     if (state.isCloudSyncingMedia && allItems.length === 0) {
       grid.innerHTML = `<div style="grid-column:1/-1;margin-bottom:8px;">${renderInlineLoader("טוען את הרשימות שלך מהענן...")}</div>${renderSkeletonCards(6)}`;
       return;
     }
-    grid.innerHTML = `<div class="empty-state">${t("emptyLibrary")}</div>`;
+    grid.innerHTML = `<div class="empty-state">${t(q || filterValue ? "libraryNoMatches" : "emptyLibrary")}</div>`;
     return;
   }
 
@@ -6072,18 +6176,22 @@ function renderLibrary() {
     const epBadge = item.media_type === "tv" && watchedEpsCount > 0
       ? `<span class="badge badge-ongoing">👁️ ${watchedEpsCount}/${item.number_of_episodes || "?"}</span>` : "";
     const noteDot = (item.notes || (item.links?.length > 0)) ? "📝" : "";
+    const publicScore = combinedScore(item);
+    const ownScore = getLibraryScore(item, "own");
+    const selectedScore = filterValue && ratingSource !== "unified" && ratingSource !== "own" ? getLibraryScore(item, ratingSource) : null;
 
     return `
       <div class="media-card">
         <div class="media-poster-wrap" data-open-key="${escapeHtml(item.key)}">
-          <img src="${posterUrl(item.poster_path)}" alt="${escapeHtml(item.title)}" loading="lazy" />
+          <img src="${escapeHtml(posterUrl(item.poster_path))}" alt="${escapeHtml(item.title)}" loading="lazy" />
           <span class="badge media-poster-badge ${item.media_type === "tv" ? "badge-tv" : "badge-movie"}">${item.media_type === "tv" ? t("series") : t("movie")}</span>
-          <span class="media-rating-badge">${item.ratings?.unified ? `🏆 ${item.ratings.unified}` : `⭐ ${item.ratings?.tmdb || item.vote_average || "-"}`}</span>
+          ${publicScore !== null ? `<span class="media-rating-badge" title="${escapeHtml(t("libraryCombined"))}">🏆 <bdi>${publicScore}/100</bdi></span>` : ""}
           ${item.tracked ? `<span class="media-track-badge" title="במעקב עדכונים פעיל">🔔</span>` : ""}
         </div>
         <div class="media-body">
-          <div class="media-title" data-open-key="${escapeHtml(item.key)}">${escapeHtml(item.title)} ${noteDot}</div>
-          <div class="media-sub">${escapeHtml(item.release_year || "")} ${item.userRating ? `<span class="media-user-rate">⭐ ${item.userRating}/10</span>` : ""} ${epBadge}</div>
+          <button type="button" class="media-title library-card-title" data-open-key="${escapeHtml(item.key)}">${escapeHtml(item.title)} ${noteDot}</button>
+          <div class="media-sub">${escapeHtml(item.release_year || "")} ${ownScore !== null ? `<span class="media-user-rate" title="${escapeHtml(t("sortMyRating"))}">⭐ <bdi>${ownScore}/10</bdi></span>` : ""} ${epBadge}</div>
+          ${selectedScore !== null ? `<div class="media-sub">${escapeHtml(sourceLabel)}: <bdi>${selectedScore}/${LIBRARY_RATING_MAX[ratingSource]}</bdi></div>` : ""}
           <div class="media-card-actions">
             <select class="media-cat-select" data-change-cat="${escapeHtml(item.key)}">
               <option value="like" ${item.category === "like" ? "selected" : ""}>💚 LIKE</option>
@@ -6143,7 +6251,6 @@ function renderLibrary() {
   });
   updateNotifBellBadge();
   tryApplyPendingScroll();
-  if (state.liveEditMode) mountLiveEditPencils();
 }
 
 // =========================================================================
@@ -7710,7 +7817,6 @@ function exportJsonBackup() {
     exportedAt: new Date().toISOString(),
     settings: state.settings,
     feedMemory: loadFeedMemory(),
-    cms: state.cms,
     items: state.library
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
@@ -7745,9 +7851,6 @@ async function importJsonBackup(file) {
         await saveItemToCloud(val);
         count++;
       }
-    }
-    if (parsed.cms && typeof parsed.cms === "object") {
-      await saveCmsConfig(parsed.cms, "");
     }
     await saveUserProfileToCloud(true, true);
     renderLibrary();
@@ -7890,8 +7993,7 @@ async function exportTxtBackup() {
       exportedAt: new Date().toISOString(),
       settings: state.settings,
       feedMemory: loadFeedMemory(),
-      cms: state.cms,
-      items: state.library,
+        items: state.library,
       publicMedia: publicMap
     };
 
@@ -7997,9 +8099,6 @@ async function importTxtBackup(file) {
       }
     }
 
-    if (payload?.cms && typeof payload.cms === "object") {
-      await saveCmsConfig(payload.cms, "");
-    }
     await saveUserProfileToCloud(true, true);
     scheduleUiRefresh();
     showToast(
@@ -8091,24 +8190,8 @@ function initAppBackNavigation() {
     backExitArmedUntil = 0;
 
    // 1) אם יש חלון CMS או בועה פתוחה — סוגר אותם לפי שכבה
-    if (!document.getElementById("cmsCtxBackdrop")?.hidden) {
-      closeCmsContextMenu();
-      if (history.state?.mdcRoot) {
-        hasUserActivatedGuard = false;
-        try { history.pushState({ mdcGuard: true, seq: ++backNavSeq }, "", location.href); } catch {}
-      }
-      return;
-    }
-    if (!document.getElementById("liveEditDrawer")?.hidden) {
-      closeLiveEditDrawer(true);
-      if (history.state?.mdcRoot) {
-        hasUserActivatedGuard = false;
-        try { history.pushState({ mdcGuard: true, seq: ++backNavSeq }, "", location.href); } catch {}
-      }
-      return;
-    }
     if (!document.getElementById("cmsStudioModal")?.classList.contains("hidden")) {
-      closeCmsStudioModal({ fromBack: true });
+      closeCmsStudioModal();
       if (history.state?.mdcRoot) {
         hasUserActivatedGuard = false;
         try { history.pushState({ mdcGuard: true, seq: ++backNavSeq }, "", location.href); } catch {}
@@ -8274,7 +8357,6 @@ function bindEvents() {
     btn.addEventListener("click", () => switchView(btn.getAttribute("data-view")));
   });
   document.getElementById("btnHeaderAccount").addEventListener("click", () => {
-    closeCmsQuickMenu();
     closeDetailModal({ skipHistoryBack: true });
     closeTonightModal({ skipHistoryBack: true });
     closeNotifModal({ skipHistoryBack: true });
@@ -8306,10 +8388,7 @@ function bindEvents() {
   // קיצורי מקלדת לדסקטופ
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
-      if (!document.getElementById("cmsCtxBackdrop")?.hidden) { closeCmsContextMenu(); return; }
-      if (!document.getElementById("liveEditDrawer")?.hidden) { closeLiveEditDrawer(true); return; }
-      if (!document.getElementById("cmsStudioModal")?.classList.contains("hidden")) { document.getElementById("btnDiscardCmsStudio")?.click(); return; }
-      closeCmsQuickMenu();
+        if (!document.getElementById("cmsStudioModal")?.classList.contains("hidden")) { closeCmsStudioModal(); return; }
       const legalOverlay = document.getElementById("legalModalOverlay");
       if (legalOverlay && !legalOverlay.classList.contains("hidden")) {
         if (localStorage.getItem(STORAGE_KEYS.LEGAL_ACK) === "1") closeLegalModal();
@@ -8400,6 +8479,22 @@ function bindEvents() {
   });
   document.getElementById("librarySortSelect").addEventListener("change", (e) => {
     saveSessionState({ librarySort: e.target.value || "updated" });
+    renderLibrary();
+  });
+
+  const layoutSelect = document.getElementById("libraryLayoutSelect");
+  let storedLayout;
+  try { storedLayout = localStorage.getItem(STORAGE_KEYS.LIBRARY_LAYOUT); } catch { /* use compact */ }
+  applyLibraryLayout(storedLayout);
+  layoutSelect.addEventListener("change", () => applyLibraryLayout(layoutSelect.value, true));
+  document.getElementById("libraryRatingSource").addEventListener("change", () => {
+    updateLibraryRatingThresholds({ preserve: false });
+    renderLibrary();
+  });
+  document.getElementById("libraryMinRating").addEventListener("change", renderLibrary);
+  document.getElementById("libraryClearRating").addEventListener("click", () => {
+    document.getElementById("libraryMinRating").value = "";
+    document.getElementById("libraryMinRating").focus();
     renderLibrary();
   });
 
@@ -8960,87 +9055,93 @@ function initCopyrightAndLegal() {
 // =========================================================================
 // 🛠️ מערכת עריכה מלאה ללא קוד (Full CMS + Live Edit — ברמת HADAD-360 ומעלה)
 // =========================================================================
-function canEditCms() {
-  return Boolean(isCurrentUserAdmin() || !state.user);
-}
+let personalStudio, studioIdentity, studioLoad = 0, appliedSite = null;
+const siteRef = (db, uid, name) => doc(db, 'directorSiteV2', uid, 'state', name);
+const snapshotValue = snap => snap.exists() ? snap.data() : null;
 
-function setCmsSyncStatus(status, label) {
-  const dot = document.getElementById("cmsSyncDot");
-  const txt = document.getElementById("cmsSyncStatusLabel");
-  const badge = document.getElementById("accountCmsStatusBadge");
-  if (dot) dot.className = `cms-dot ${status === "online" ? "" : status}`.trim();
-  if (txt) txt.textContent = label;
-  if (badge) badge.textContent = label;
+function resetPersonalStudio(){
+  studioLoad++;
+  studioIdentity=null;
+  personalStudio?.setIdentity(null);
+  if(appliedSite!==null) applyPersonalAppearance(null);
 }
-
-function closeCmsQuickMenu() {
-  document.getElementById("cmsQuickMenu")?.classList.add("hidden");
-}
-
-function updateCmsAdminVisibility() {
-  const allow = canEditCms();
-  document.getElementById("btnHeaderCmsMenu")?.classList.toggle("hidden", !allow);
-  document.getElementById("accountCmsCard")?.classList.toggle("hidden", !allow);
-  if (!allow) {
-    closeCmsQuickMenu();
-    if (state.liveEditMode) setLiveEditMode(false);
+function applyPersonalAppearance(raw){
+  if(JSON.stringify(raw)===JSON.stringify(appliedSite))return;
+  appliedSite=raw;
+  if(!raw)state.cms=mergeCmsConfig();
+  else {
+    const d=cleanSite(raw);
+    const seeds=d.catalog.map(c=>({...STARTER_CATALOG.find(x=>x.id===c.id&&x.media_type===c.type),key:itemKey(c.type,c.id),id:c.id,media_type:c.type,title:c.title,original_title:c.title,overview:c.summary,release_year:c.year?String(c.year):'',poster_path:c.poster,trailer_key:c.trailer,total_runtime_mins:c.runtime,ratings:STARTER_CATALOG.find(x=>x.id===c.id&&x.media_type===c.type)?.ratings||{},genres:[],cast:[],providers:[]}));
+    state.cms=mergeCmsConfig({brandName:d.brand.name,pageTitle:d.brand.pageTitle,announcement:{enabled:d.brand.announcementVisible,text:d.brand.announcement},theme:{bg:d.style.bg,bgCard:d.style.bgCard,primary:d.style.primary,accent:d.style.accent,text:d.style.text},layout:{cardMinWidth:d.style.cardMinWidth,fontScale:d.style.fontScale,radius:d.style.radius},navTabs:{recs:{visible:d.navigation.recommendations},search:{visible:d.navigation.search},stats:{visible:d.navigation.stats}},starterCatalog:seeds.length?seeds:null});
   }
-  const lbl = document.getElementById("cmsAdminLabel");
-  if (lbl) lbl.textContent = isCurrentUserAdmin() ? "👑 ניהול האתר (ענן)" : "🛠️ עריכת האתר (מקומי)";
-  setCmsSyncStatus("online", isCurrentUserAdmin() ? "מסונכרן לענן ✓" : "שמירה מקומית ✓");
-}
-
-function subscribeCmsFromCloud() {
-  if (!state.db) return;
-  if (state.unsubCms) { state.unsubCms(); state.unsubCms = null; }
-  state.unsubCms = onSnapshot(doc(state.db, "siteConfig", "main"), (snap) => {
-    if (!snap.exists() || state.liveEditSession) return;
-    state.cms = mergeCmsConfig(snap.data());
-    safeStorageSet(STORAGE_KEYS.CMS, JSON.stringify(state.cms));
-    applyCmsToDom();
-    setCmsSyncStatus("online", "מסונכרן לענן ✓");
-  }, () => {});
-}
-
-async function saveCmsConfig(nextCms = state.cms, msg = "✅ שינויי העריכה נשמרו ופורסמו!") {
-  state.cms = mergeCmsConfig(nextCms);
-  safeStorageSet(STORAGE_KEYS.CMS, JSON.stringify(state.cms));
   applyCmsToDom();
-  if (state.db && isCurrentUserAdmin()) {
-    if (new Blob([JSON.stringify(state.cms)]).size > 950000) {
-      showToast("⚠️ הגדרות האתר חורגות ממגבלת 1MB בענן (הקטן תמונה ונסה שוב)", "error");
-      return;
-    }
-    setCmsSyncStatus("saving", "שומר לענן...");
-    try {
-      await setDoc(doc(state.db, "siteConfig", "main"), sanitizeForFirestore(state.cms));
-      setCmsSyncStatus("online", "מסונכרן לענן ✓");
-    } catch (e) {
-      setCmsSyncStatus("error", "שגיאת שמירה");
-      showToast(`❌ שמירת CMS לענן נכשלה (פרסם firestore.rules המעודכן): ${e.message}`, "error");
-      return;
-    }
-  }
-  if (msg) showToast(msg, "success");
+  if(!state.settings.tmdbKey){state.deck=[];refillDeckIfNeeded();}
 }
-
-async function compressCmsImage(file, maxW = 800, maxLen = 240000) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const sc = Math.min(1, maxW / img.width);
-        const cv = document.createElement("canvas");
-        cv.width = Math.round(img.width * sc); cv.height = Math.round(img.height * sc);
-        cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
-        let q = 0.82, out = cv.toDataURL("image/jpeg", q);
-        while (out.length > maxLen && q > 0.35) { q -= 0.1; out = cv.toDataURL("image/jpeg", q); }
-        resolve(out);
-      };
-      img.onerror = reject; img.src = reader.result;
-    };
-    reader.onerror = reject; reader.readAsDataURL(file);
+function updateCmsAdminVisibility(){
+  const user=state.user;
+  if(!personalStudio||!user||!state.isApproved||!user.emailVerified||!user.providerData?.some(x=>x.providerId==='google.com'))return;
+  if (studioIdentity?.uid===user.uid)return;
+  const op=++studioLoad;
+  user.getIdTokenResult().then(async token=>{
+    if(op!==studioLoad||state.user?.uid!==user.uid||!state.isApproved||token.signInProvider!=='google.com'||token.claims.email_verified!==true)return;
+    studioIdentity={uid:user.uid,admin:isCurrentUserAdmin()};personalStudio.setIdentity(studioIdentity);
+    try{
+      const snap=await getDocFromServer(siteRef(state.db,user.uid,'current'));
+      if(op===studioLoad&&state.user?.uid===user.uid&&state.isApproved)applyPersonalAppearance(snapshotValue(snap)?.snapshot||null);
+    }catch{ /* Rules may not yet be deployed; leave shared defaults visible. */ }
+  }).catch(()=>{});
+}
+function closeCmsStudioModal(){personalStudio?.close();}
+function studioActor(uid){
+  const actor=studioIdentity;
+  if(!actor||actor.uid!==state.auth?.currentUser?.uid||!state.isApproved||(!actor.admin&&uid!==actor.uid))throw Error('studio-denied');
+  return actor;
+}
+function initPersonalStudio(){
+  const seedCatalog=()=>STARTER_CATALOG.map(c=>({id:c.id,type:c.media_type,title:c.title,year:Number(c.release_year)||0,summary:c.overview||'',poster:c.poster_path||'',trailer:c.trailer_key||'',runtime:c.total_runtime_mins||0}));
+  personalStudio=createSiteStudio({apply:applyPersonalAppearance,seedCatalog,cloud:{
+    async targets(){
+      const actor=studioActor(studioIdentity.uid);
+      if(!actor.admin)return [];
+      const users=await getDocsFromServer(collection(state.db,'allowedUsers'));
+      if(studioActor(actor.uid)!==actor)throw Error('studio-denied');
+      const ids=new Set();return users.docs.flatMap(s=>{const u=s.data();if(typeof u.uid!=='string'||!u.uid||u.uid.includes('/')||ids.has(u.uid)||u.status!=='approved')return [];ids.add(u.uid);return [{uid:u.uid,label:s.id}];});
+    },
+    async read(uid){
+      const actor=studioActor(uid);
+      const [current,draft]=await Promise.all(['current','draft'].map(name=>getDocFromServer(siteRef(state.db,uid,name))));
+      if(studioActor(uid)!==actor)throw Error('studio-denied');
+      return {current:snapshotValue(current),draft:snapshotValue(draft)};
+    },
+    async write(uid,mode,safe,baseVersion,baseDraft){
+      const actor=studioActor(uid), db=state.db;
+      const cr=siteRef(db,uid,'current'), dr=siteRef(db,uid,'draft');
+      return runTransaction(db,async tx=>{
+        const current= snapshotValue(await tx.get(cr));
+        const draft= snapshotValue(await tx.get(dr));
+        if(studioActor(uid)!==actor)throw Error('studio-denied');
+        if((current?.version||0)!==baseVersion||(draft?.revision||0)!==baseDraft)throw Error('studio-conflict');
+        const snapshot={...safe,catalog:JSON.stringify(safe.catalog)};
+        const meta={actorUid:actor.uid,updatedAt:serverTimestamp()};
+        if(mode==='draft'){
+          const write={...meta,snapshot,baseVersion,revision:baseDraft+1};tx.set(dr,write);return write;
+        }
+        if(mode==='rollback'&&!current?.previous)throw Error('studio-conflict');
+        const write={...meta,snapshot:mode==='rollback'?current.previous:snapshot,version:baseVersion+1,previous:current?.snapshot||null};
+        tx.set(cr,write);
+        // Retire the draft only after applying exactly this version, in the same transaction.
+        if(draft)tx.delete(dr);
+        return write;
+      });
+    }
+  }});
+  for(const id of ['btnHeaderCmsMenu','btnAccountCmsStudio'])document.getElementById(id)?.addEventListener('click',()=>personalStudio.show());
+  document.addEventListener('visibilitychange',()=>{
+    const identity=studioIdentity, op=studioLoad;
+    if(document.visibilityState!=='visible'||!identity||!navigator.onLine)return;
+    getDocFromServer(siteRef(state.db,identity.uid,'current')).then(snap=>{
+      if(studioLoad===op&&studioIdentity===identity)applyPersonalAppearance(snapshotValue(snap)?.snapshot||null);
+    }).catch(()=>{});
   });
 }
 
@@ -9049,7 +9150,6 @@ function applyCmsTheme(cms = state.cms) {
   if (!st) { st = document.createElement("style"); st.id = "cmsDynamicThemeStyle"; document.head.appendChild(st); }
   const th = cms.theme || {};
   const ly = cms.layout || {};
-  const safeCss = IS_SAFE_MODE ? "" : String(th.customCss || "").replace(/<\/style/gi, "");
   st.textContent = `
     html { font-size: ${Math.max(85, Math.min(120, Number(ly.fontScale) || 100))}%; background-color: ${th.bg || "#090d16"}; }
     :root {
@@ -9060,133 +9160,13 @@ function applyCmsTheme(cms = state.cms) {
       --hide: ${th.hide || "#a855f7"}; --radius: ${Math.max(8, Math.min(32, Number(ly.radius) || 20))}px;
     }
     body { background: radial-gradient(circle at top right, color-mix(in srgb, var(--primary) 20%, var(--bg)) 0%, var(--bg) 56%, #05070d 100%); }
-    .media-grid { grid-template-columns: repeat(auto-fill, minmax(${Math.max(130, Math.min(280, Number(ly.cardMinWidth) || 175))}px, 1fr)); }
+    :root { --cms-card-min: ${Math.max(130, Math.min(280, Number(ly.cardMinWidth) || 175))}px; }
     .media-card, .panel-box { border-radius: var(--radius); }
-    ${safeCss}
   `;
-}
-
-function wrapCmsTextPreservingControls(el) {
-  let slot = el.querySelector(":scope > .cms-text-slot");
-  if (!slot) {
-    const isPreserved = (node) =>
-      node.nodeType === 1 && node.matches("input, select, textarea, .count-badge, .live-edit-pencil");
-    const movable = Array.from(el.childNodes).filter(n => !isPreserved(n));
-    slot = document.createElement("span");
-    slot.className = "cms-text-slot";
-    const anchor = movable[0] || null;
-    if (anchor) el.insertBefore(slot, anchor);
-    else el.appendChild(slot);
-    movable.forEach(n => slot.appendChild(n));
-  }
-  el.dataset.cmsPreserveChildren = "1";
-  if (!el.dataset.cmsDefaultHtml) el.dataset.cmsDefaultHtml = slot.innerHTML;
-  if (!el.dataset.cmsDefaultText) el.dataset.cmsDefaultText = slot.textContent.trim();
-  return slot;
-}
-
-function getCmsCleanText(el) {
-  if (!el) return "";
-  if (el.dataset.cmsPreserveChildren === "1") {
-    const slot = el.querySelector(":scope > .cms-text-slot");
-    return (slot ? slot.textContent : el.dataset.cmsDefaultText || "").trim();
-  }
-  return Array.from(el.childNodes)
-    .filter(n => !(n.nodeType === 1 && n.matches(".live-edit-pencil, .count-badge")))
-    .map(n => n.textContent || "")
-    .join("")
-    .trim();
-}
-
-function registerInlineCmsTargets() {
-  const skipInside = "#cmsStudioModal, #liveEditDrawer, #cmsQuickMenu, #cmsCtxBackdrop, #floatingEditDock, #cardStack, #libraryGrid, #recsSections, #aiRecsResults, #searchResultsGrid, #detailModalContent, #adminUsersList .admin-user-row, #statsKpiGrid, #statsGenresChart, #statsUpcomingList, #statsBadgesGrid, #continueWatchingStrip, #accountUserCard";
-  const skipIds = new Set(["syncBadge", "notifBellBadge", "adShieldCounterBadge", "apiTestOutput", "notifStatusLabel", "searchResultsStatus", "aiRecsStatus", "cwSummaryBadge"]);
-  let idx = 0;
-
-  document.querySelectorAll(
-    "main h2, main h3, main p, main label, main button, main a, .swipe-hints, .cw-header strong, " +
-    "#apiNoticeBanner span, #apiNoticeBanner button, #settingsCopyrightText, #btnOpenLegalFromSettings, #adminUsersSummary, #adListsStatus"
-  ).forEach(el => {
-    if (el.dataset.cmsText || el.closest(skipInside)) return;
-    if (el.id && skipIds.has(el.id)) return;
-    if (el.matches(".action-fab") || el.querySelector(".fab-icon")) return;
-    if (el.parentElement?.closest("[data-cms-text]")) return;
-
-    const hasControls = Boolean(el.querySelector("input, select, textarea, .count-badge"));
-    if (!hasControls && el.children.length > 0 && !el.matches("button, a, label, .cat-tab, .pill, .chip-btn, p")) return;
-
-    const stableKey = el.id ? `id:${el.id}`
-      : el.getAttribute("data-admin-filter") ? `admTab:${el.getAttribute("data-admin-filter")}`
-      : el.getAttribute("data-cat") ? `libTab:${el.getAttribute("data-cat")}`
-      : el.getAttribute("data-deck-type") ? `deck:${el.getAttribute("data-deck-type")}`
-      : el.querySelector("input[id]") ? `lblFor:${el.querySelector("input[id]").id}`
-      : el.getAttribute("for") ? `for:${el.getAttribute("for")}`
-      : el.getAttribute("data-i18n") ? `i18n:${el.getAttribute("data-i18n")}`
-      : `auto:${el.tagName}:${idx++}`;
-
-    if (hasControls) {
-      const slot = wrapCmsTextPreservingControls(el);
-      if (!slot.textContent.trim()) return;
-      el.dataset.cmsText = stableKey;
-    } else {
-      const txt = getCmsCleanText(el);
-      if (txt.length < 2) return;
-      el.dataset.cmsText = stableKey;
-      el.dataset.cmsDefaultText = txt;
-    }
-    if (el.tagName === "A" && !el.dataset.cmsDefaultHref) {
-      el.dataset.cmsDefaultHref = el.getAttribute("href") || "";
-    }
-  });
-
-  document.querySelectorAll("main input[placeholder], main textarea[placeholder]").forEach(inp => {
-    if (!inp.id || inp.dataset.cmsPhKey || inp.closest("#cmsStudioModal, #liveEditDrawer")) return;
-    inp.dataset.cmsPhKey = `ph:${inp.id}`;
-    inp.dataset.cmsDefaultPh = inp.placeholder || "";
-  });
-
-  document.querySelectorAll("main select[id]").forEach(sel => {
-    if (sel.dataset.cmsSelectKey || sel.closest("#cmsStudioModal, #liveEditDrawer")) return;
-    sel.dataset.cmsSelectKey = `sel:${sel.id}`;
-    Array.from(sel.options).forEach(o => {
-      if (!o.dataset.cmsDefaultText) o.dataset.cmsDefaultText = o.textContent.trim();
-    });
-  });
-
-  document.querySelectorAll("main .panel-box, main .search-panel, main .taste-summary, main .continue-watching-box").forEach((panel, pIdx) => {
-    if (panel.dataset.cmsPanelKey || panel.closest("#cmsStudioModal, #liveEditDrawer")) return;
-    const secId = panel.closest("section")?.id || "main";
-    panel.dataset.cmsPanelKey = panel.id ? `id:${panel.id}` : `panel:${secId}:${pIdx}`;
-  });
-}
-
-function applyCmsCustomCode(forceRun = false) {
-  const cc = state.cms?.customCode || {};
-  const on = cc.enabled !== false && !IS_SAFE_MODE;
-  const topHost = document.getElementById("cmsCustomHtmlTop");
-  if (topHost) {
-    const html = on ? String(cc.htmlTop || "").trim() : "";
-    topHost.hidden = !html;
-    if (state.lastCustomHtmlTop !== html) { topHost.innerHTML = html; state.lastCustomHtmlTop = html; }
-  }
-  const botHost = document.getElementById("cmsCustomHtmlBottom");
-  if (botHost) {
-    const html = on ? String(cc.htmlBottom || "").trim() : "";
-    botHost.hidden = !html;
-    if (state.lastCustomHtmlBottom !== html) { botHost.innerHTML = html; state.lastCustomHtmlBottom = html; }
-  }
-  window.MDC_API = { state, applyCmsToDom, showToast, openCmsStudio, setLiveEditMode };
-  const jsCode = on ? String(cc.js || "").trim() : "";
-  if (jsCode && (forceRun || jsCode !== state.lastCustomJs)) {
-    state.lastCustomJs = jsCode;
-    try { new Function("api", jsCode)(window.MDC_API); }
-    catch (err) { showToast(`⚠️ שגיאת JS מותאם: ${err.message}`, "error"); }
-  } else if (!jsCode) state.lastCustomJs = "";
 }
 
 function applyCmsToDom() {
   const cms = state.cms || DEFAULT_CMS_CONFIG;
-  registerInlineCmsTargets();
   applyCmsTheme(cms);
 
   if (cms.pageTitle) document.title = cms.pageTitle;
@@ -9239,7 +9219,6 @@ function applyCmsToDom() {
     ).join("");
     chipsWrap.querySelectorAll("[data-ai-preset]").forEach(chip => {
       chip.addEventListener("click", () => {
-        if (state.liveEditMode) return;
         const inp = document.getElementById("aiAskInput");
         if (inp) inp.value = chip.getAttribute("data-ai-preset") || "";
         runAiDirectorQuery();
@@ -9263,924 +9242,6 @@ function applyCmsToDom() {
 
   renderLegalCopyrightUI();
 
-  const ov = cms.textOverrides || {};
-  const linkOv = cms.linkOverrides || {};
-  const pStyles = cms.panelStyles || {};
-
-  document.querySelectorAll("[data-cms-text]").forEach(el => {
-    const key = el.dataset.cmsText;
-    const val = ov[key];
-
-    if (el.id === "adminUsersSummary") {
-      if (val !== undefined && val !== "") {
-        const c = { pending: 0, approved: 0, rejected: 0, all: state.adminUsers.length };
-        state.adminUsers.forEach(u => { if (c[u.status] !== undefined) c[u.status]++; });
-        el.textContent = val
-          .replace(/\{pending\}/g, c.pending)
-          .replace(/\{approved\}/g, c.approved)
-          .replace(/\{rejected\}/g, c.rejected)
-          .replace(/\{all\}/g, c.all);
-      } else if (el.dataset.cmsDefaultText) {
-        el.textContent = el.dataset.cmsDefaultText;
-      }
-    } else if (el.dataset.cmsPreserveChildren === "1") {
-      const slot = el.querySelector(":scope > .cms-text-slot");
-      if (slot) {
-        if (val !== undefined && val !== "") {
-          slot.textContent = val;
-        } else {
-          if (el.dataset.cmsDefaultHtml) slot.innerHTML = el.dataset.cmsDefaultHtml;
-          slot.querySelectorAll("[data-i18n]").forEach(sp => {
-            const k = sp.getAttribute("data-i18n");
-            if (I18N[state.settings.lang]?.[k]) sp.textContent = I18N[state.settings.lang][k];
-          });
-        }
-      }
-    } else if (val !== undefined && val !== "") {
-      el.textContent = val;
-    } else if (el.hasAttribute("data-i18n")) {
-      const k = el.getAttribute("data-i18n");
-      if (I18N[state.settings.lang]?.[k]) el.textContent = I18N[state.settings.lang][k];
-    } else if (el.dataset.cmsDefaultText) {
-      el.textContent = el.dataset.cmsDefaultText;
-    }
-
-    if (el.tagName === "A") {
-      const customHref = linkOv[key];
-      if (customHref) el.setAttribute("href", customHref);
-      else if (el.dataset.cmsDefaultHref !== undefined) el.setAttribute("href", el.dataset.cmsDefaultHref);
-    }
-  });
-
-  document.querySelectorAll("[data-cms-ph-key]").forEach(inp => {
-    const val = ov[inp.dataset.cmsPhKey];
-    inp.placeholder = (val !== undefined && val !== "") ? val : (inp.dataset.cmsDefaultPh || "");
-  });
-
-  document.querySelectorAll("[data-cms-select-key]").forEach(sel => {
-    Array.from(sel.options).forEach(opt => {
-      const optKey = `opt:${sel.id}:${opt.value}`;
-      const val = ov[optKey];
-      if (val !== undefined && val !== "") {
-        opt.textContent = val;
-      } else if (opt.hasAttribute("data-i18n")) {
-        const k = opt.getAttribute("data-i18n");
-        if (I18N[state.settings.lang]?.[k]) opt.textContent = I18N[state.settings.lang][k];
-      } else if (opt.dataset.cmsDefaultText) {
-        opt.textContent = opt.dataset.cmsDefaultText;
-      }
-    });
-  });
-
-  document.querySelectorAll("[data-cms-panel-key]").forEach(panel => {
-    const st = pStyles[panel.dataset.cmsPanelKey] || {};
-    panel.classList.toggle("cms-panel-hidden", st.hidden === true);
-    panel.style.background = st.bg || "";
-    panel.style.borderColor = st.border || "";
-  });
-
-  applyCmsCustomCode(false);
-  if (state.liveEditMode) mountLiveEditPencils();
-}
-
-function setLiveEditMode(on) {
-  const next = Boolean(on && canEditCms());
-  if (next && !state.liveEditMode) {
-    state.liveSessionSnapshot = JSON.parse(JSON.stringify(state.cms));
-    state.liveSessionDirty = false;
-    state.clickTextEditEnabled = true;
-  } else if (!next) {
-    state.liveSessionSnapshot = null; state.liveSessionDirty = false;
-    closeCmsContextMenu(); closeLiveEditDrawer(true);
-  }
-  state.liveEditMode = next;
-  document.body.classList.toggle("live-edit-mode", next);
-  document.body.classList.toggle("cms-text-edit-mode", next && state.clickTextEditEnabled);
-  const dock = document.getElementById("floatingEditDock");
-  if (dock) dock.hidden = !next;
-  const btn = document.getElementById("btnToggleLiveEdit");
-  if (btn) btn.textContent = next ? "✅ שמור וצא מעריכה" : "🪄 מצב עריכה חי בדף";
-  const accBtn = document.getElementById("btnAccountLiveEdit");
-  if (accBtn) accBtn.textContent = next ? "✅ שמור וצא מעריכה" : "🪄 הפעל מצב עריכה חי בדף";
-  document.getElementById("btnHeaderCmsMenu")?.classList.toggle("is-editing", next);
-  closeCmsQuickMenu();
-
-  if (next) {
-    mountLiveEditPencils();
-    showToast("✏️ מצב עריכה חי פעיל — לחץ על עיפרון, טקסט או לחיצה ארוכה/קליק ימני על כל אלמנט!", "success");
-  } else {
-    document.querySelectorAll(".live-edit-pencil").forEach(p => p.remove());
-    document.querySelectorAll("[data-live-editable]").forEach(e => e.removeAttribute("data-live-editable"));
-  }
-}
-
-function attachLivePencil(el, label, onClick) {
-  if (!el) return;
-  el.setAttribute("data-live-editable", "1");
-  el.querySelector(":scope > .live-edit-pencil")?.remove();
-  const pen = document.createElement("span");
-  pen.className = "live-edit-pencil"; pen.title = `ערוך: ${label}`; pen.textContent = "✏️";
-  pen.onclick = (e) => { e.preventDefault(); e.stopPropagation(); onClick(el); };
-  el.appendChild(pen);
-}
-
-function openQuickMediaLiveEditor(el, item) {
-  openLiveEditDrawer({
-    el, title: `עריכת כותר: ${item.title || ""}`,
-    fields: [
-      { label: "שם הסרט/סדרה", get: () => item.title || "", set: v => item.title = v },
-      { label: "שנה", get: () => item.release_year || "", set: v => item.release_year = v },
-      { label: "תקציר", type: "textarea", get: () => item.overview || "", set: v => item.overview = v },
-      { label: "פוסטר (קישור או העלאה)", type: "image", get: () => item.poster_path || "", set: v => item.poster_path = v },
-      { label: "מזהה טריילר YouTube (או קישור מלא)", dir: "ltr", get: () => item.trailer_key || "", set: v => {
-        const m = String(v || "").match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|shorts\/))([A-Za-z0-9_-]{6,20})/);
-        item.trailer_key = m ? m[1] : String(v || "").trim();
-      }}
-    ],
-    onSave: async () => {
-      const starters = getActiveStarterCatalog();
-      const sIdx = starters.findIndex(x => itemKey(x.media_type, x.id) === item.key || (x.id === item.id && x.media_type === item.media_type));
-      if (sIdx >= 0) {
-        const nextStarters = JSON.parse(JSON.stringify(starters));
-        nextStarters[sIdx] = { ...nextStarters[sIdx], ...item };
-        state.cms.starterCatalog = nextStarters;
-        await saveCmsConfig(state.cms, "✅ הכותר עודכן בקטלוג הפתיחה!");
-      }
-      if (state.library[item.key]) await saveItemToCloud(item);
-      const dIdx = state.deck.findIndex(x => (x.key || itemKey(x.media_type, x.id)) === item.key);
-      if (dIdx >= 0) state.deck[dIdx] = { ...state.deck[dIdx], ...item };
-      renderDeck(); renderLibrary();
-    }
-  });
-}
-
-function mountLiveEditPencils() {
-  if (!state.liveEditMode) return;
-  attachLivePencil(document.getElementById("btnHeaderHome"), "לוגו ושם האתר", (el) => openLiveEditDrawer({
-    el, title: "עריכת זהות ולוגו האתר",
-    fields: [
-      { label: "שם המותג בכותרת", get: () => state.cms.brandName, set: v => state.cms.brandName = v },
-      { label: "כותרת דף הדפדפן", get: () => state.cms.pageTitle, set: v => state.cms.pageTitle = v },
-      { label: "לוגו האתר", type: "image", get: () => state.cms.brandLogo, set: v => state.cms.brandLogo = v }
-    ]
-  }));
-  document.querySelectorAll(".bottom-nav .nav-item").forEach(btn => {
-    const k = btn.getAttribute("data-view");
-    if (!state.cms.navTabs?.[k]) return;
-    attachLivePencil(btn, `לשונית ${state.cms.navTabs[k].label}`, (el) => openLiveEditDrawer({
-      el, title: `עריכת לשונית תפריט (${k})`,
-      fields: [
-        { label: "אייקון", get: () => state.cms.navTabs[k].icon, set: v => state.cms.navTabs[k].icon = v },
-        { label: "שם הלשונית", get: () => state.cms.navTabs[k].label, set: v => state.cms.navTabs[k].label = v },
-        { label: "הצג לשונית", type: "checkbox", get: () => state.cms.navTabs[k].visible !== false, set: v => state.cms.navTabs[k].visible = v }
-      ]
-    }));
-  });
-  const topSwipe = document.querySelector("#cardStack .tinder-card.top-card");
-  if (topSwipe && state.deck[0]) {
-    attachLivePencil(topSwipe, "עריכת כותר זה", () => openQuickMediaLiveEditor(topSwipe, state.deck[0]));
-  }
-  document.querySelectorAll("#libraryGrid .media-card").forEach(card => {
-    const k = card.querySelector("[data-open-key]")?.getAttribute("data-open-key");
-    if (k && state.library[k]) {
-      attachLivePencil(card, "עריכת כותר, פוסטר וטריילר", () => openQuickMediaLiveEditor(card, state.library[k]));
-    }
-  });
-  document.querySelectorAll("main [data-cms-panel-key]").forEach(panel => {
-    if (panel.id === "accountCmsCard") return;
-    const h = panel.querySelector("h2, h3, .cw-header strong")?.textContent?.trim() || "פאנל";
-    attachLivePencil(panel, `עיצוב והצגת פאנל: ${h.slice(0, 26)}`, () => openPanelStyleEditor(panel));
-  });
-  attachLivePencil(document.getElementById("siteAnnouncementBar"), "פס הודעה עליון", () => openCmsStudio("identity"));
-  attachLivePencil(document.getElementById("settingsCopyrightFooter"), "פוטר וזכויות יוצרים", () => openCmsStudio("identity"));
-}
-
-function openPlaceholderEditor(inp) {
-  const phKey = inp?.dataset?.cmsPhKey;
-  if (!phKey) return;
-  openLiveEditDrawer({
-    el: inp, title: "עריכת טקסט רמז בשדה (Placeholder)",
-    fields: [{
-      label: "טקסט רמז חדש (השאר ריק לאיפוס)",
-      get: () => state.cms.textOverrides?.[phKey] ?? inp.placeholder ?? "",
-      set: v => { if (v.trim()) state.cms.textOverrides[phKey] = v.trim(); else delete state.cms.textOverrides[phKey]; }
-    }]
-  });
-}
-
-function openSelectOptionsEditor(sel) {
-  if (!sel?.id) return;
-  openLiveEditDrawer({
-    el: sel, title: "עריכת האפשרויות ברשימה הנפתחת",
-    fields: Array.from(sel.options).map((opt, i) => {
-      const optKey = `opt:${sel.id}:${opt.value}`;
-      return {
-        label: `אפשרות #${i + 1} (ריק = ברירת מחדל)`,
-        get: () => state.cms.textOverrides?.[optKey] ?? opt.textContent.trim(),
-        set: v => { if (v.trim()) state.cms.textOverrides[optKey] = v.trim(); else delete state.cms.textOverrides[optKey]; }
-      };
-    })
-  });
-}
-
-function openPanelStyleEditor(panel) {
-  const key = panel?.dataset?.cmsPanelKey;
-  if (!key) return;
-  state.cms.panelStyles = state.cms.panelStyles || {};
-  const ensureEntry = () => {
-    if (!state.cms.panelStyles[key]) state.cms.panelStyles[key] = {};
-    return state.cms.panelStyles[key];
-  };
-  const h = panel.querySelector("h2, h3, .cw-header strong")?.textContent?.trim() || "פאנל";
-  openLiveEditDrawer({
-    el: panel, title: `עריכת פאנל: ${h.slice(0, 32)}`,
-    fields: [
-      {
-        label: "הסתר פאנל זה מהמבקרים (נשאר גלוי בעמעום במצב עריכה)", type: "checkbox",
-        get: () => state.cms.panelStyles?.[key]?.hidden === true,
-        set: v => { ensureEntry().hidden = Boolean(v); }
-      },
-      {
-        label: "צבע רקע מותאם לפאנל (CSS או #HEX — ריק לאיפוס)", dir: "ltr",
-        get: () => state.cms.panelStyles?.[key]?.bg || "",
-        set: v => { ensureEntry().bg = v.trim(); }
-      },
-      {
-        label: "צבע מסגרת מותאם לפאנל (#HEX — ריק לאיפוס)", dir: "ltr",
-        get: () => state.cms.panelStyles?.[key]?.border || "",
-        set: v => { ensureEntry().border = v.trim(); }
-      }
-    ]
-  });
-}
-
-function openSwipeActionEditor(fabBtn) {
-  const act = fabBtn?.getAttribute("data-swipe-action");
-  if (!act || !state.cms.swipeActions?.[act]) return;
-  openLiveEditDrawer({
-    el: fabBtn, title: `עריכת כפתור החלקה (${act.toUpperCase()})`,
-    fields: [
-      { label: "אייקון", get: () => state.cms.swipeActions[act].icon, set: v => state.cms.swipeActions[act].icon = v },
-      { label: "כיתוב", get: () => state.cms.swipeActions[act].label, set: v => state.cms.swipeActions[act].label = v }
-    ]
-  });
-}
-
-function openLiveEditDrawer(spec) {
-  if (state.liveEditSession) closeLiveEditDrawer(true);
-  state.liveEditSession = { spec, snapCms: JSON.parse(JSON.stringify(state.cms)) };
-  spec.el?.classList.add("live-editing-active");
-  document.getElementById("liveEditTitle").textContent = `✏️ ${spec.title}`;
-  const body = document.getElementById("liveEditFields");
-  body.innerHTML = "";
-
-  spec.fields.forEach(f => {
-    const wrap = document.createElement("div");
-    if (f.type === "checkbox") {
-      wrap.innerHTML = `<label class="toggle-row"><input type="checkbox" ${f.get() ? "checked" : ""} /><span>${escapeHtml(f.label)}</span></label>`;
-      wrap.querySelector("input").onchange = (e) => { f.set(e.target.checked); applyCmsToDom(); };
-    } else if (f.type === "image") {
-      wrap.innerHTML = `<label class="muted-text">${escapeHtml(f.label)}</label><div class="btn-row"><input class="input-glass" dir="ltr" style="flex:1;" value="${escapeHtml(f.get() || "")}" /><label class="btn btn-sm btn-primary" style="cursor:pointer;">📷 העלה<input type="file" accept="image/*" hidden /></label></div>`;
-      const txt = wrap.querySelector('input:not([type="file"])');
-      txt.oninput = () => { f.set(txt.value); applyCmsToDom(); };
-      wrap.querySelector('input[type="file"]').onchange = async (e) => {
-        const file = e.target.files?.[0]; if (!file) return;
-        const dataUrl = await compressCmsImage(file, 800, 220000);
-        f.set(dataUrl); txt.value = dataUrl; applyCmsToDom();
-      };
-    } else {
-      wrap.innerHTML = `<label class="muted-text">${escapeHtml(f.label)}</label>${f.type === "textarea" ? `<textarea rows="3" class="input-glass"></textarea>` : `<input class="input-glass" />`}`;
-      const inp = wrap.querySelector("input, textarea");
-      if (f.dir) inp.dir = f.dir;
-      inp.value = f.get() ?? "";
-      inp.oninput = () => { f.set(inp.value); applyCmsToDom(); };
-    }
-    body.appendChild(wrap);
-  });
-
-  document.getElementById("btnLiveEditSave").onclick = async () => {
-    if (spec.onSave) await spec.onSave();
-    else await saveCmsConfig(state.cms);
-    state.liveSessionDirty = true;
-    state.liveEditSession = null;
-    closeLiveEditDrawer(false);
-  };
-  document.getElementById("liveEditDrawer").hidden = false;
-}
-
-function closeLiveEditDrawer(revert = false) {
-  if (revert && state.liveEditSession) {
-    state.cms = mergeCmsConfig(state.liveEditSession.snapCms);
-    applyCmsToDom();
-  }
-  state.liveEditSession = null;
-  document.querySelectorAll(".live-editing-active").forEach(e => e.classList.remove("live-editing-active"));
-  const d = document.getElementById("liveEditDrawer");
-  if (d) d.hidden = true;
-}
-
-function openDirectTextEditor(el) {
-  const key = el?.dataset?.cmsText;
-  if (!key) return;
-  const labelHint = el.id === "adminUsersSummary"
-    ? "טקסט חדש (אפשר {approved}, {pending}, {rejected}, {all} • ריק לאיפוס)"
-    : "טקסט חדש (השאר ריק לאיפוס לברירת המחדל)";
-  const fields = [{
-    label: labelHint, type: "textarea",
-    get: () => state.cms.textOverrides?.[key] ?? getCmsCleanText(el),
-    set: (v) => { if (v.trim()) state.cms.textOverrides[key] = v.trim(); else delete state.cms.textOverrides[key]; }
-  }];
-  if (el.tagName === "A") {
-    fields.push({
-      label: "קישור יעד (URL — השאר ריק לאיפוס)", dir: "ltr",
-      get: () => state.cms.linkOverrides?.[key] ?? el.getAttribute("href") ?? "",
-      set: (v) => {
-        state.cms.linkOverrides = state.cms.linkOverrides || {};
-        if (v.trim()) state.cms.linkOverrides[key] = v.trim();
-        else delete state.cms.linkOverrides[key];
-      }
-    });
-  }
-  openLiveEditDrawer({ el, title: "עריכת טקסט ישירה", fields });
-}
-
-let activeInspectedCmsEl = null;
-function closeCmsContextMenu() {
-  const b = document.getElementById("cmsCtxBackdrop");
-  if (b) b.hidden = true;
-  if (activeInspectedCmsEl) { activeInspectedCmsEl.classList.remove("cms-inspected-target"); activeInspectedCmsEl = null; }
-}
-
-function openCmsContextMenu(target, x, y) {
-  if (!target || target.closest("#cmsStudioModal, #liveEditDrawer, #cmsCtxBackdrop, #floatingEditDock, #cmsQuickMenu")) return;
-  closeCmsContextMenu();
-  const card = target.closest(".media-card, .tinder-card.top-card");
-  const fab = target.closest(".action-fab[data-swipe-action]");
-  const phEl = target.closest("[data-cms-ph-key]");
-  const selEl = target.closest("[data-cms-select-key]");
-  const txt = target.closest("[data-cms-text]");
-  const panel = target.closest("[data-cms-panel-key]");
-  const actions = [];
-
-  if (fab) actions.push({ icon: "🔥", label: "ערוך כפתור החלקה (אייקון וטקסט)", primary: true, run: () => openSwipeActionEditor(fab) });
-  if (phEl) actions.push({ icon: "✏️", label: "ערוך טקסט רמז בשדה (Placeholder)", primary: !fab, run: () => openPlaceholderEditor(phEl) });
-  if (selEl) actions.push({ icon: "📋", label: "ערוך אפשרויות ברשימה הנפתחת", primary: !fab && !phEl, run: () => openSelectOptionsEditor(selEl) });
-  if (txt) actions.push({ icon: "✏️", label: `ערוך טקסט: "${getCmsCleanText(txt).slice(0, 28)}"`, primary: !fab && !phEl && !selEl, run: () => openDirectTextEditor(txt) });
-  if (card) {
-    const k = card.dataset.key || card.querySelector("[data-open-key]")?.getAttribute("data-open-key");
-    const it = (k && state.library[k]) || (k && state.deck.find(d => (d.key || itemKey(d.media_type, d.id)) === k));
-    if (it) actions.push({ icon: "🎬", label: "ערוך כותר, פוסטר וטריילר", primary: !txt, run: () => openQuickMediaLiveEditor(card, it) });
-  }
-  if (panel && panel.id !== "accountCmsCard") {
-    actions.push({ icon: "📦", label: "ערוך עיצוב / הסתר פאנל זה", run: () => openPanelStyleEditor(panel) });
-  }
-  actions.push(
-    { sep: true },
-    { icon: "🎨", label: "צבעים, פריסה ו-CSS חי", run: () => openCmsStudio("design") },
-    { icon: "🧭", label: "תפריטים, כפתורי החלקה ו-AI", run: () => openCmsStudio("layout") },
-    { icon: "🎛️", label: "פתח סטודיו עריכת הכל", run: () => openCmsStudio("identity") }
-  );
-
-  const el = fab || phEl || selEl || txt || card || panel || target;
-  activeInspectedCmsEl = el; el.classList.add("cms-inspected-target");
-  document.getElementById("cmsCtxTitle").textContent = card ? "🎬 כרטיס סרט/סדרה" : (phEl ? "⌨️ שדה קלט" : (selEl ? "📋 רשימה נפתחת" : (txt ? "✏️ אלמנט טקסט" : (panel ? "📦 פאנל" : "🛠️ עריכת אלמנט"))));
-  document.getElementById("cmsCtxSub").textContent = (txt ? getCmsCleanText(txt) : (phEl?.placeholder || card?.querySelector(".media-title, .card-big-title")?.textContent || "שליטה מלאה ללא קוד")).trim().slice(0, 48);
-  const host = document.getElementById("cmsCtxActions");
-  host.innerHTML = "";
-  actions.forEach(a => {
-    if (a.sep) { host.insertAdjacentHTML("beforeend", `<div class="cms-ctx-sep"></div>`); return; }
-    const b = document.createElement("button");
-    b.type = "button"; b.className = `cms-ctx-btn ${a.primary ? "is-primary" : ""}`;
-    b.innerHTML = `<span>${a.icon}</span><span>${escapeHtml(a.label)}</span>`;
-    b.onclick = () => { closeCmsContextMenu(); a.run(); };
-    host.appendChild(b);
-  });
-
-  const backdrop = document.getElementById("cmsCtxBackdrop");
-  const menu = document.getElementById("cmsCtxMenu");
-  backdrop.hidden = false;
-  if (window.innerWidth > 640) {
-    menu.style.left = `${Math.max(12, Math.min(window.innerWidth - 332, x))}px`;
-    menu.style.top = `${Math.max(12, Math.min(window.innerHeight - 280, y))}px`;
-  }
-}
-
-function closeCmsStudioModal(opts = {}) {
-  const modal = document.getElementById("cmsStudioModal");
-  const wasOpen = modal && !modal.classList.contains("hidden");
-  if (!wasOpen) return;
-  if (!opts.skipConfirm && state.cmsStudioDirty && !confirm("לצאת ללא שמירה?")) return;
-  state.cmsStudioDirty = false;
-  applyCmsTheme(state.cms);
-  modal.classList.add("hidden");
-  if (!opts.fromBack && !opts.skipHistoryBack) popModalHistoryIfTop("cmsStudio");
-}
-
-function openCmsStudio(tab = "identity") {
-  if (!canEditCms()) return;
-  closeCmsQuickMenu();
-  state.cmsDraft = JSON.parse(JSON.stringify(state.cms));
-  state.cmsStudioTab = tab;
-  state.cmsStudioDirty = false;
-  const modal = document.getElementById("cmsStudioModal");
-  const wasHidden = modal.classList.contains("hidden");
-  modal.classList.remove("hidden");
-  if (wasHidden) pushNavHistoryEntry("modal", "cmsStudio");
-  renderCmsStudioTab(tab);
-}
-
-function renderCmsStudioTab(tab) {
-  state.cmsStudioTab = tab;
-  document.querySelectorAll("#cmsStudioTabsBar [data-cms-tab]").forEach(b => b.classList.toggle("active", b.dataset.cmsTab === tab));
-  const body = document.getElementById("cmsStudioBody");
-  const d = state.cmsDraft;
-  const markDirty = () => {
-    state.cmsStudioDirty = true;
-    const st = document.getElementById("cmsStudioStatus");
-    if (st) { st.textContent = "🟡 יש שינויים שטרם נשמרו"; st.style.color = "#fbbf24"; }
-  };
-
-  if (tab === "identity") {
-    body.innerHTML = `
-      <div class="cms-sub-card">
-        <h4>🏷️ זהות, לוגו והגנת וידאו</h4>
-        <div class="cms-form-row">
-          <div><label class="muted-text">שם האתר בכותרת</label><input id="cmsBrandName" class="input-glass" value="${escapeHtml(d.brandName)}" /></div>
-          <div><label class="muted-text">כותרת בלשונית הדפדפן</label><input id="cmsPageTitle" class="input-glass" value="${escapeHtml(d.pageTitle)}" /></div>
-        </div>
-        <div class="btn-row">
-          <img id="cmsLogoPrev" src="${escapeHtml(d.brandLogo)}" style="width:46px;height:46px;border-radius:10px;object-fit:cover;border:1px solid rgba(251,191,36,0.5);" />
-          <input id="cmsBrandLogo" dir="ltr" class="input-glass" style="flex:1;" value="${escapeHtml(d.brandLogo)}" />
-          <button type="button" id="cmsPickLogoBtn" class="btn btn-sm btn-primary">📷 העלה לוגו</button>
-        </div>
-        <div>
-          <label class="muted-text">🛡️ מצב נגן טריילרים וחסימת פרסומות</label>
-          <select id="cmsVidAdMode" class="input-glass">
-            <option value="adfree" ${d.videoAdBlockMode !== "nocookie" ? "selected" : ""}>🛡️ מקסימלי: זרם ישיר ללא פרסומות (Piped/Invidious) + גיבוי No-Cookie</option>
-            <option value="nocookie" ${d.videoAdBlockMode === "nocookie" ? "selected" : ""}>🎬 נגן YouTube No-Cookie מאובטח בלבד</option>
-          </select>
-        </div>
-      </div>
-      <div class="cms-sub-card">
-        <h4>📢 פס הודעה עליון</h4>
-        <label class="toggle-row"><input type="checkbox" id="cmsAnnOn" ${d.announcement?.enabled ? "checked" : ""} /><span>הצג פס הודעה בראש האתר</span></label>
-        <div class="cms-form-row">
-          <input id="cmsAnnTxt" class="input-glass" placeholder="טקסט ההודעה..." value="${escapeHtml(d.announcement?.text || "")}" />
-          <select id="cmsAnnTone" class="input-glass">
-            <option value="gold" ${d.announcement?.tone === "gold" ? "selected" : ""}>✨ זהב</option>
-            <option value="success" ${d.announcement?.tone === "success" ? "selected" : ""}>✅ ירוק</option>
-            <option value="danger" ${d.announcement?.tone === "danger" ? "selected" : ""}>⚠️ אדום</option>
-          </select>
-        </div>
-      </div>
-      <div class="cms-sub-card">
-        <h4>⚖️ פוטר וחלון זכויות יוצרים (ריק = ברירת מחדל לפי שפה)</h4>
-        <div class="cms-form-row">
-          <input id="cmsFooterTxt" class="input-glass" placeholder="טקסט פוטר ({year} לשנה)" value="${escapeHtml(d.legal?.footerText || "")}" />
-          <input id="cmsLegalLink" class="input-glass" placeholder="כיתוב קישור זכויות" value="${escapeHtml(d.legal?.footerLink || "")}" />
-        </div>
-        <div class="cms-form-row">
-          <input id="cmsLegalTitle" class="input-glass" placeholder="כותרת חלון זכויות" value="${escapeHtml(d.legal?.modalTitle || "")}" />
-          <input id="cmsLegalAccept" class="input-glass" placeholder="כיתוב כפתור אישור" value="${escapeHtml(d.legal?.acceptBtn || "")}" />
-        </div>
-        <textarea id="cmsLegalBody1" rows="2" class="input-glass" placeholder="טקסט זכויות יוצרים">${escapeHtml(d.legal?.body1 || "")}</textarea>
-        <textarea id="cmsLegalDisc" rows="2" class="input-glass" placeholder="הבהרת אחריות">${escapeHtml(d.legal?.disclaimer || "")}</textarea>
-        <label class="toggle-row"><input type="checkbox" id="cmsLegalPopup" ${d.legal?.showPopupToGuests !== false ? "checked" : ""} /><span>הצג חלון זכויות אוטומטית בכניסה ראשונה לאורח</span></label>
-      </div>
-      <div class="cms-sub-card">
-        <h4>🔐 מסך התחברות (ריק = ברירת מחדל לפי שפה)</h4>
-        <input id="cmsAuthSub" class="input-glass" placeholder="תיאור מתחת ללוגו במסך הכניסה" value="${escapeHtml(d.authGate?.subtitle || "")}" />
-        <div class="cms-form-row">
-          <input id="cmsAuthLogin" class="input-glass" placeholder="טקסט כפתור Google" value="${escapeHtml(d.authGate?.loginBtn || "")}" />
-          <input id="cmsAuthLocal" class="input-glass" placeholder="טקסט כפתור מצב מקומי" value="${escapeHtml(d.authGate?.localBtn || "")}" />
-        </div>
-      </div>`;
-    const sync = () => {
-      d.brandName = document.getElementById("cmsBrandName").value;
-      d.pageTitle = document.getElementById("cmsPageTitle").value;
-      d.brandLogo = document.getElementById("cmsBrandLogo").value || "./icon.png";
-      document.getElementById("cmsLogoPrev").src = d.brandLogo;
-      d.videoAdBlockMode = document.getElementById("cmsVidAdMode").value;
-      d.announcement = { enabled: document.getElementById("cmsAnnOn").checked, text: document.getElementById("cmsAnnTxt").value, tone: document.getElementById("cmsAnnTone").value };
-      d.legal = {
-        ...d.legal,
-        footerText: document.getElementById("cmsFooterTxt").value.trim(),
-        footerLink: document.getElementById("cmsLegalLink").value.trim(),
-        modalTitle: document.getElementById("cmsLegalTitle").value.trim(),
-        acceptBtn: document.getElementById("cmsLegalAccept").value.trim(),
-        body1: document.getElementById("cmsLegalBody1").value.trim(),
-        disclaimer: document.getElementById("cmsLegalDisc").value.trim(),
-        showPopupToGuests: document.getElementById("cmsLegalPopup").checked
-      };
-      d.authGate = {
-        subtitle: document.getElementById("cmsAuthSub").value.trim(),
-        loginBtn: document.getElementById("cmsAuthLogin").value.trim(),
-        localBtn: document.getElementById("cmsAuthLocal").value.trim()
-      };
-      markDirty();
-    };
-    body.querySelectorAll("input, select, textarea").forEach(el => { el.oninput = sync; el.onchange = sync; });
-    document.getElementById("cmsPickLogoBtn").onclick = () => document.getElementById("cmsLogoUploadInput").click();
-  }
-
-  else if (tab === "catalog") {
-    const list = Array.isArray(d.starterCatalog) && d.starterCatalog.length ? d.starterCatalog : JSON.parse(JSON.stringify(STARTER_CATALOG));
-    d.starterCatalog = list;
-    body.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
-        <span class="muted-text">ערוך ישירות את כותרי הפתיחה, הפוסטרים והטריילרים (ללא קוד):</span>
-        <button type="button" id="cmsAddStarterItem" class="btn btn-sm btn-accent">➕ הוסף כותר חדש</button>
-      </div>
-      ${list.map((it, i) => `
-        <div class="cms-sub-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-            <strong>#${i + 1} ${escapeHtml(it.title)}</strong>
-            <div class="btn-row">
-              <button type="button" class="btn btn-sm btn-glass" data-ci-mv="${i}:-1">↑</button>
-              <button type="button" class="btn btn-sm btn-glass" data-ci-mv="${i}:1">↓</button>
-              <button type="button" class="btn btn-sm btn-glass" data-ci-dup="${i}">📑</button>
-              <button type="button" class="btn btn-sm btn-danger" data-ci-del="${i}">🗑️</button>
-            </div>
-          </div>
-          <div class="cms-form-row">
-            <input class="input-glass" data-ci-i="${i}" data-ci-f="title" value="${escapeHtml(it.title || "")}" placeholder="שם הכותר" />
-            <input class="input-glass" dir="ltr" data-ci-i="${i}" data-ci-f="trailer_key" value="${escapeHtml(it.trailer_key || "")}" placeholder="מזהה/קישור YouTube" />
-          </div>
-          <div class="btn-row">
-            <input class="input-glass" dir="ltr" style="flex:1;" data-ci-i="${i}" data-ci-f="poster_path" value="${escapeHtml(it.poster_path || "")}" placeholder="קישור פוסטר..." />
-            <button type="button" class="btn btn-sm btn-primary" data-ci-up="${i}">📷 העלה פוסטר</button>
-          </div>
-          <textarea rows="2" class="input-glass" data-ci-i="${i}" data-ci-f="overview" placeholder="תקציר...">${escapeHtml(it.overview || "")}</textarea>
-        </div>`).join("")}`;
-    body.querySelectorAll("[data-ci-i]").forEach(inp => {
-      inp.oninput = () => {
-        const idx = Number(inp.dataset.ciI), f = inp.dataset.ciF;
-        let val = inp.value;
-        if (f === "trailer_key") {
-          const m = String(val || "").match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|shorts\/))([A-Za-z0-9_-]{6,20})/);
-          if (m) val = m[1];
-        }
-        d.starterCatalog[idx][f] = val;
-        markDirty();
-      };
-    });
-    body.querySelectorAll("[data-ci-mv]").forEach(b => b.onclick = () => {
-      const [iStr, dStr] = b.dataset.ciMv.split(":");
-      const i = Number(iStr), tIdx = i + Number(dStr);
-      if (tIdx < 0 || tIdx >= d.starterCatalog.length) return;
-      [d.starterCatalog[i], d.starterCatalog[tIdx]] = [d.starterCatalog[tIdx], d.starterCatalog[i]];
-      markDirty(); renderCmsStudioTab("catalog");
-    });
-    body.querySelectorAll("[data-ci-dup]").forEach(b => b.onclick = () => {
-      const i = Number(b.dataset.ciDup);
-      const copy = JSON.parse(JSON.stringify(d.starterCatalog[i]));
-      copy.id = Date.now(); copy.title += " (עותק)";
-      d.starterCatalog.splice(i + 1, 0, copy);
-      markDirty(); renderCmsStudioTab("catalog");
-    });
-    body.querySelectorAll("[data-ci-del]").forEach(b => b.onclick = () => { d.starterCatalog.splice(Number(b.dataset.ciDel), 1); markDirty(); renderCmsStudioTab("catalog"); });
-    body.querySelectorAll("[data-ci-up]").forEach(b => b.onclick = () => {
-      const inp = document.getElementById("cmsItemPosterUploadInput");
-      inp.dataset.targetIdx = b.dataset.ciUp;
-      inp.click();
-    });
-    document.getElementById("cmsAddStarterItem").onclick = () => {
-      d.starterCatalog.unshift({
-        id: Date.now(), media_type: "movie", title: "כותר חדש", original_title: "New Title",
-        release_year: String(new Date().getFullYear()), vote_average: 8.0, ratings: { tmdb: "8.0" },
-        poster_path: "./icon.png", backdrop_path: "", overview: "", genres: [], status: "Released",
-        collection_count: 1, total_runtime_mins: 120, providers: [], trailer_key: "", cast: []
-      });
-      markDirty(); renderCmsStudioTab("catalog");
-    };
-  }
-
-  else if (tab === "layout") {
-    const v = d.visibility || {}, ly = d.layout || {};
-    body.innerHTML = `
-      <div class="cms-sub-card">
-        <h4>🧭 תפריט ניווט תחתון (5 לשוניות)</h4>
-        ${Object.keys(d.navTabs).map(k => `
-          <div class="btn-row">
-            <label class="toggle-row" style="padding:5px 9px;"><input type="checkbox" data-nt-vis="${k}" ${d.navTabs[k].visible !== false ? "checked" : ""} /><span>הצג</span></label>
-            <input class="input-glass" style="width:62px;text-align:center;" data-nt-ic="${k}" value="${escapeHtml(d.navTabs[k].icon)}" />
-            <input class="input-glass" style="flex:1;" data-nt-lb="${k}" value="${escapeHtml(d.navTabs[k].label)}" />
-          </div>`).join("")}
-      </div>
-      <div class="cms-sub-card">
-        <h4>🔥 כפתורי ההחלקה (אייקון ותווית)</h4>
-        ${["like","watched","hide","nope"].map(k => `
-          <div class="btn-row">
-            <span class="badge" style="min-width:74px;justify-content:center;">${k.toUpperCase()}</span>
-            <input class="input-glass" style="width:62px;text-align:center;" data-sa-ic="${k}" value="${escapeHtml(d.swipeActions?.[k]?.icon || "")}" />
-            <input class="input-glass" style="flex:1;" data-sa-lb="${k}" value="${escapeHtml(d.swipeActions?.[k]?.label || "")}" />
-          </div>`).join("")}
-      </div>
-      <div class="cms-sub-card">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
-          <h4>🧠 כפתורים מהירים של במאי Gemini AI</h4>
-          <button type="button" id="cmsAddAiChip" class="btn btn-sm btn-accent">➕ הוסף כפתור</button>
-        </div>
-        ${(d.aiQuickChips || []).map((c, i) => `
-          <div class="btn-row">
-            <input class="input-glass" style="flex:1;min-width:130px;" data-ac-i="${i}" data-ac-f="label" value="${escapeHtml(c.label)}" placeholder="כיתוב" />
-            <input class="input-glass" style="flex:2;min-width:170px;" data-ac-i="${i}" data-ac-f="prompt" value="${escapeHtml(c.prompt)}" placeholder="הנחיה ל-Gemini AI" />
-            <button type="button" class="btn btn-sm btn-danger" data-ac-del="${i}">🗑️</button>
-          </div>`).join("")}
-      </div>
-      <div class="cms-sub-card">
-        <h4>👁️ הצגה/הסתרה ופריסה</h4>
-        <div class="ubo-toggles-grid">
-          <label class="toggle-row"><input type="checkbox" data-vis="showTonightBtn" ${v.showTonightBtn !== false ? "checked" : ""} /><span>🎲 כפתור "מה לראות הערב"</span></label>
-          <label class="toggle-row"><input type="checkbox" data-vis="showNotifBtn" ${v.showNotifBtn !== false ? "checked" : ""} /><span>🔔 פעמון התראות</span></label>
-          <label class="toggle-row"><input type="checkbox" data-vis="showSyncBadge" ${v.showSyncBadge !== false ? "checked" : ""} /><span>🟢 תגית סנכרון בכותרת</span></label>
-          <label class="toggle-row"><input type="checkbox" data-vis="showSwipeHints" ${v.showSwipeHints !== false ? "checked" : ""} /><span>💡 רמזי החלקה</span></label>
-          <label class="toggle-row"><input type="checkbox" data-vis="showSwipeActions" ${v.showSwipeActions !== false ? "checked" : ""} /><span>🎛️ 4 כפתורי החלקה</span></label>
-          <label class="toggle-row"><input type="checkbox" data-vis="showAiBox" ${v.showAiBox !== false ? "checked" : ""} /><span>🧠 תיבת Gemini AI בהמלצות</span></label>
-          <label class="toggle-row"><input type="checkbox" data-vis="showContinueWatching" ${v.showContinueWatching !== false ? "checked" : ""} /><span>▶️ אזור "ממשיך לצפות"</span></label>
-          <label class="toggle-row"><input type="checkbox" data-vis="showFooter" ${v.showFooter !== false ? "checked" : ""} /><span>📄 שורת זכויות יוצרים</span></label>
-        </div>
-        <div class="cms-form-row" style="margin-top:8px;">
-          <div><label class="muted-text">רוחב מינ׳ לכרטיס: <b id="vCardW">${ly.cardMinWidth || 175}px</b></label><input type="range" id="cmsCardW" min="130" max="260" value="${ly.cardMinWidth || 175}" style="width:100%;" /></div>
-          <div><label class="muted-text">עיגול פינות: <b id="vRad">${ly.radius || 20}px</b></label><input type="range" id="cmsRad" min="8" max="32" value="${ly.radius || 20}" style="width:100%;" /></div>
-          <div><label class="muted-text">גודל גופן: <b id="vFnt">${ly.fontScale || 100}%</b></label><input type="range" id="cmsFnt" min="85" max="120" value="${ly.fontScale || 100}" style="width:100%;" /></div>
-        </div>
-        <div class="btn-row" style="margin-top:6px;">
-          <button type="button" id="cmsClearTextOv" class="btn btn-sm btn-danger">↩️ אפס טקסטים וקישורים (${Object.keys(d.textOverrides || {}).length + Object.keys(d.linkOverrides || {}).length})</button>
-          <button type="button" id="cmsResetPanels" class="btn btn-sm btn-glass">📦 שחזר פאנלים מוסתרים ועיצובם (${Object.keys(d.panelStyles || {}).length})</button>
-        </div>
-      </div>`;
-    const sync = () => {
-      Object.keys(d.navTabs).forEach(k => {
-        d.navTabs[k] = {
-          visible: body.querySelector(`[data-nt-vis="${k}"]`).checked,
-          icon: body.querySelector(`[data-nt-ic="${k}"]`).value,
-          label: body.querySelector(`[data-nt-lb="${k}"]`).value
-        };
-      });
-      ["like","watched","hide","nope"].forEach(k => {
-        d.swipeActions[k] = {
-          icon: body.querySelector(`[data-sa-ic="${k}"]`).value,
-          label: body.querySelector(`[data-sa-lb="${k}"]`).value
-        };
-      });
-      body.querySelectorAll("[data-ac-i]").forEach(inp => {
-        const idx = Number(inp.dataset.acI);
-        if (d.aiQuickChips[idx]) d.aiQuickChips[idx][inp.dataset.acF] = inp.value;
-      });
-      body.querySelectorAll("[data-vis]").forEach(cb => d.visibility[cb.dataset.vis] = cb.checked);
-      d.layout = { cardMinWidth: Number(document.getElementById("cmsCardW").value), radius: Number(document.getElementById("cmsRad").value), fontScale: Number(document.getElementById("cmsFnt").value) };
-      document.getElementById("vCardW").textContent = `${d.layout.cardMinWidth}px`;
-      document.getElementById("vRad").textContent = `${d.layout.radius}px`;
-      document.getElementById("vFnt").textContent = `${d.layout.fontScale}%`;
-      applyCmsTheme(d); markDirty();
-    };
-    body.querySelectorAll("input").forEach(el => { el.oninput = sync; el.onchange = sync; });
-    body.querySelectorAll("[data-ac-del]").forEach(b => b.onclick = () => { d.aiQuickChips.splice(Number(b.dataset.acDel), 1); markDirty(); renderCmsStudioTab("layout"); });
-    document.getElementById("cmsAddAiChip").onclick = () => { d.aiQuickChips.push({ label: "🎬 רעיון חדש", prompt: "המלצה לסרט מעולה" }); markDirty(); renderCmsStudioTab("layout"); };
-    document.getElementById("cmsClearTextOv").onclick = () => { d.textOverrides = {}; d.linkOverrides = {}; markDirty(); applyLanguage(); renderCmsStudioTab("layout"); };
-    document.getElementById("cmsResetPanels").onclick = () => { d.panelStyles = {}; markDirty(); applyCmsToDom(); renderCmsStudioTab("layout"); };
-  }
-
-  else if (tab === "design") {
-    const th = d.theme || {};
-    const cols = [["bg","רקע ראשי"],["bgCard","רקע כרטיסים"],["primary","צבע ראשי"],["accent","צבע הדגשה (זהב)"],["text","צבע טקסט"],["like","צבע LIKE"],["watched","צבע WATCHED"],["nope","צבע NOPE"],["hide","צבע HIDE"]];
-    body.innerHTML = `
-      <div class="cms-sub-card">
-        <div style="display:flex;justify-content:space-between;align-items:center;"><h4>🎨 צבעי האתר ו-CSS חי</h4><button type="button" id="cmsResetTheme" class="btn btn-sm btn-danger">↩️ אפס עיצוב</button></div>
-        <div class="cms-color-grid">
-          ${cols.map(([k, lbl]) => `<label class="cms-color-box"><span>${lbl}</span><input type="color" data-th="${k}" value="${escapeHtml(th[k] || "#6366f1")}" /></label>`).join("")}
-        </div>
-        <label class="muted-text">CSS מותאם אישית (חל מיידית על כל האתר)</label>
-        <textarea id="cmsCustomCss" class="input-glass cms-code-area">${escapeHtml(th.customCss || "")}</textarea>
-      </div>`;
-    const sync = () => {
-      body.querySelectorAll("[data-th]").forEach(c => d.theme[c.dataset.th] = c.value);
-      d.theme.customCss = document.getElementById("cmsCustomCss").value;
-      applyCmsTheme(d); markDirty();
-    };
-    body.querySelectorAll("input, textarea").forEach(el => el.oninput = sync);
-    document.getElementById("cmsResetTheme").onclick = () => { d.theme = JSON.parse(JSON.stringify(DEFAULT_CMS_CONFIG.theme)); applyCmsTheme(d); markDirty(); renderCmsStudioTab("design"); };
-  }
-
-  else if (tab === "firebase") {
-    const cc = d.customCode || { enabled: true, htmlTop: "", htmlBottom: "", js: "" };
-    const cfg = getActiveFirebaseConfig() || DEFAULT_FIREBASE_CONFIG;
-    const projId = cfg?.projectId || "meirdirectorscut";
-    const snippetRules = `    // הגדרות עריכת האתר המלאה (CMS) — כולם קוראים, רק אדמין עורך\n    match /siteConfig/{docId} {\n      allow read: if true;\n      allow write: if isAdmin();\n    }`;
-
-    body.innerHTML = `
-      <div class="cms-sub-card">
-        <h4>🔥 עורך מסמכי Firebase Firestore חי</h4>
-        <div class="btn-row">
-          <select id="cmsFbDocSel" class="input-glass" style="flex:1;min-width:200px;">
-            <option value="siteConfig::main">🌐 siteConfig / main (הגדרות ה-CMS של האתר)</option>
-            ${state.user ? `<option value="users::${escapeHtml(state.user.uid)}">👤 users / ${escapeHtml(state.user.email)} (הגדרות ומפתחות)</option>` : ""}
-          </select>
-          <button type="button" id="cmsFbLoadBtn" class="btn btn-sm btn-glass">⬇️ טען מ-Firebase</button>
-        </div>
-        <div id="cmsFbDocMeta" class="small-status"></div>
-        <textarea id="cmsFbDocArea" class="input-glass cms-code-area" placeholder="לחץ 'טען מ-Firebase'..."></textarea>
-        <div class="btn-row">
-          <button type="button" id="cmsFbSaveBtn" class="btn btn-sm btn-accent">🔥 שמור ישירות ל-Firebase</button>
-          <button type="button" id="cmsFbFmtBtn" class="btn btn-sm btn-glass">✨ סדר פורמט</button>
-        </div>
-      </div>
-
-      <div class="cms-sub-card">
-        <h4>⚡ קוד חי בענן (HTML / JS — חירום: הוסף <code>?safemode=1</code> לכתובת)</h4>
-        <label class="toggle-row"><input type="checkbox" id="cmsCcOn" ${cc.enabled !== false ? "checked" : ""} /><span>הפעל קוד HTML / JS מותאם</span></label>
-        <label class="muted-text">HTML בראש הדף</label><textarea id="cmsCcTop" class="input-glass cms-code-area" style="min-height:70px;">${escapeHtml(cc.htmlTop || "")}</textarea>
-        <label class="muted-text">HTML בתחתית הדף</label><textarea id="cmsCcBot" class="input-glass cms-code-area" style="min-height:70px;">${escapeHtml(cc.htmlBottom || "")}</textarea>
-        <label class="muted-text">JavaScript חי (מקבל <code>api</code>)</label><textarea id="cmsCcJs" class="input-glass cms-code-area" style="min-height:95px;">${escapeHtml(cc.js || "")}</textarea>
-      </div>
-
-      <div class="cms-sub-card">
-        <h4>🛡️ שורת הרשאה ל-<code>firestore.rules</code> (להוספה חד-פעמית ב-Firebase Console לשמירת CMS)</h4>
-        <textarea id="cmsRulesArea" class="input-glass cms-code-area" style="min-height:95px;">${escapeHtml(snippetRules)}</textarea>
-        <div class="btn-row">
-          <button type="button" id="cmsCopyRulesBtn" class="btn btn-sm btn-glass">📋 העתק שורת Rules</button>
-          <a href="https://console.firebase.google.com/project/${encodeURIComponent(projId)}/firestore/rules" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary">🔗 פתח Rules ב-Firebase Console ↗</a>
-        </div>
-      </div>`;
-
-    const sync = () => {
-      d.customCode = { enabled: document.getElementById("cmsCcOn").checked, htmlTop: document.getElementById("cmsCcTop").value, htmlBottom: document.getElementById("cmsCcBot").value, js: document.getElementById("cmsCcJs").value };
-      markDirty();
-    };
-    ["cmsCcOn", "cmsCcTop", "cmsCcBot", "cmsCcJs"].forEach(id => {
-      const el = document.getElementById(id);
-      if (el) { el.oninput = sync; el.onchange = sync; }
-    });
-
-    const loadFbDoc = async () => {
-      if (!state.db) return showToast("⚠️ אין חיבור Firebase פעיל", "error");
-      const [col, docId] = (document.getElementById("cmsFbDocSel").value || "").split("::");
-      document.getElementById("cmsFbDocMeta").textContent = "⏳ טוען...";
-      try {
-        const snap = await getDoc(doc(state.db, col, docId));
-        const txt = snap.exists() ? JSON.stringify(snap.data(), null, 2) : "{}";
-        document.getElementById("cmsFbDocArea").value = txt;
-        document.getElementById("cmsFbDocMeta").textContent = `✅ ${col}/${docId} • ${(new Blob([txt]).size / 1024).toFixed(1)} KB`;
-      } catch (err) { document.getElementById("cmsFbDocMeta").textContent = `❌ ${err.message}`; }
-    };
-    document.getElementById("cmsFbLoadBtn").onclick = loadFbDoc;
-    document.getElementById("cmsFbDocSel").onchange = loadFbDoc;
-    document.getElementById("cmsFbFmtBtn").onclick = () => {
-      try { document.getElementById("cmsFbDocArea").value = JSON.stringify(JSON.parse(document.getElementById("cmsFbDocArea").value), null, 2); }
-      catch (err) { showToast(`❌ ${err.message}`, "error"); }
-    };
-    document.getElementById("cmsFbSaveBtn").onclick = async () => {
-      if (!state.db || !isCurrentUserAdmin()) return showToast("⚠️ שמירה ישירה ל-Firebase זמינה לאדמין מחובר", "error");
-      const [col, docId] = (document.getElementById("cmsFbDocSel").value || "").split("::");
-      try {
-        const parsed = JSON.parse(document.getElementById("cmsFbDocArea").value);
-        if (!confirm(`לשמור ישירות למסמך ${col}/${docId} ב-Firebase?`)) return;
-        await setDoc(doc(state.db, col, docId), parsed);
-        if (col === "siteConfig" && docId === "main") {
-          state.cmsDraft = mergeCmsConfig(parsed);
-          state.cmsStudioDirty = false;
-        }
-        showToast(`🔥 ${col}/${docId} נשמר ישירות ב-Firebase!`, "success");
-      } catch (err) { showToast(`❌ ${err.message}`, "error"); }
-    };
-    document.getElementById("cmsCopyRulesBtn").onclick = () => navigator.clipboard.writeText(document.getElementById("cmsRulesArea").value).then(() => showToast("📋 הועתק!", "success"));
-    setTimeout(loadFbDoc, 60);
-  }
-
-  else if (tab === "json") {
-    body.innerHTML = `
-      <div class="cms-sub-card">
-        <h4>🧬 עורך JSON מלא (שליטה ב-100% בכל הגדרות האתר)</h4>
-        <textarea id="cmsRawJson" class="input-glass cms-code-area" style="min-height:280px;">${escapeHtml(JSON.stringify(d, null, 2))}</textarea>
-        <div class="btn-row">
-          <button type="button" id="cmsApplyJson" class="btn btn-sm btn-accent">✅ החל JSON לטיוטה</button>
-          <button type="button" id="cmsFmtJson" class="btn btn-sm btn-glass">✨ סדר פורמט</button>
-          ${state.lastJsonRollback ? `<button type="button" id="cmsRollJson" class="btn btn-sm btn-danger">↩️ שחזר קודם</button>` : ""}
-        </div>
-      </div>`;
-    document.getElementById("cmsFmtJson").onclick = () => { try { document.getElementById("cmsRawJson").value = JSON.stringify(JSON.parse(document.getElementById("cmsRawJson").value), null, 2); } catch (e) { showToast(`❌ ${e.message}`, "error"); } };
-    document.getElementById("cmsApplyJson").onclick = () => {
-      try {
-        state.lastJsonRollback = JSON.parse(JSON.stringify(state.cmsDraft));
-        state.cmsDraft = mergeCmsConfig(JSON.parse(document.getElementById("cmsRawJson").value));
-        applyCmsTheme(state.cmsDraft); markDirty(); showToast("✅ JSON הוחל לטיוטה — לחץ שמור ופרסם", "success");
-      } catch (e) { showToast(`❌ ${e.message}`, "error"); }
-    };
-    document.getElementById("cmsRollJson")?.addEventListener("click", () => { state.cmsDraft = state.lastJsonRollback; state.lastJsonRollback = null; renderCmsStudioTab("json"); });
-  }
-}
-
-function initFullCmsEngine() {
-  updateCmsAdminVisibility();
-  applyCmsToDom();
-
-  const quickMenu = document.getElementById("cmsQuickMenu");
-  document.getElementById("btnHeaderCmsMenu")?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    quickMenu?.classList.toggle("hidden");
-  });
-  document.addEventListener("click", (e) => {
-    if (quickMenu && !quickMenu.classList.contains("hidden") && !e.target.closest("#cmsQuickMenu, #btnHeaderCmsMenu")) {
-      closeCmsQuickMenu();
-    }
-  });
-
-  const toggleLive = async () => {
-    closeCmsQuickMenu();
-    if (state.liveEditMode) { await saveCmsConfig(state.cms, "✅ שינויי העריכה החיה נשמרו!"); setLiveEditMode(false); }
-    else setLiveEditMode(true);
-  };
-  document.getElementById("btnToggleLiveEdit")?.addEventListener("click", toggleLive);
-  document.getElementById("btnAccountLiveEdit")?.addEventListener("click", toggleLive);
-  document.getElementById("btnOpenCmsStudio")?.addEventListener("click", () => openCmsStudio("identity"));
-  document.getElementById("btnAccountCmsStudio")?.addEventListener("click", () => openCmsStudio("identity"));
-  document.getElementById("btnQuickCmsCatalog")?.addEventListener("click", () => openCmsStudio("catalog"));
-  document.getElementById("btnQuickCmsLayout")?.addEventListener("click", () => openCmsStudio("layout"));
-  document.getElementById("btnQuickCmsDesign")?.addEventListener("click", () => openCmsStudio("design"));
-  document.getElementById("btnQuickCmsFirebase")?.addEventListener("click", () => openCmsStudio("firebase"));
-
-  document.getElementById("dockStudioBtn")?.addEventListener("click", () => openCmsStudio("identity"));
-  document.getElementById("dockSaveExitBtn")?.addEventListener("click", async () => {
-    if (!document.getElementById("liveEditDrawer").hidden) await document.getElementById("btnLiveEditSave").onclick?.();
-    await saveCmsConfig(state.cms, "✅ כל השינויים נשמרו ויצאת ממצב עריכה!");
-    setLiveEditMode(false);
-  });
-  document.getElementById("dockDiscardBtn")?.addEventListener("click", async () => {
-    if (state.liveSessionDirty && !confirm("לבטל את כל השינויים ולצאת ללא שמירה?")) return;
-    if (state.liveSessionSnapshot) {
-      if (state.liveSessionDirty) await saveCmsConfig(state.liveSessionSnapshot, "");
-      else { state.cms = mergeCmsConfig(state.liveSessionSnapshot); safeStorageSet(STORAGE_KEYS.CMS, JSON.stringify(state.cms)); applyCmsToDom(); }
-    }
-    setLiveEditMode(false); showToast("↩️ יצאת ללא שמירה — האתר חזר למצב הקודם", "info");
-  });
-  document.getElementById("dockClickTextBtn")?.addEventListener("click", (e) => {
-    state.clickTextEditEnabled = !state.clickTextEditEnabled;
-    document.body.classList.toggle("cms-text-edit-mode", state.liveEditMode && state.clickTextEditEnabled);
-    e.currentTarget.classList.toggle("active-cms-btn", state.clickTextEditEnabled);
-  });
-  document.getElementById("btnLiveEditCancel")?.addEventListener("click", () => closeLiveEditDrawer(true));
-  document.getElementById("btnLiveEditCancelX")?.addEventListener("click", () => closeLiveEditDrawer(true));
-  document.getElementById("btnCmsCtxClose")?.addEventListener("click", closeCmsContextMenu);
-  document.getElementById("cmsCtxBackdrop")?.addEventListener("click", (e) => { if (e.target.id === "cmsCtxBackdrop") closeCmsContextMenu(); });
-
-  document.querySelectorAll("#cmsStudioTabsBar [data-cms-tab]").forEach(b => b.onclick = () => renderCmsStudioTab(b.dataset.cmsTab));
-  document.getElementById("btnCloseCmsStudio")?.addEventListener("click", () => closeCmsStudioModal());
-  document.getElementById("btnDiscardCmsStudio")?.addEventListener("click", () => closeCmsStudioModal());
-  document.getElementById("btnSaveCmsStudio")?.addEventListener("click", async () => {
-    state.cmsStudioDirty = false;
-    await saveCmsConfig(state.cmsDraft, "✅ כל שינויי הסטודיו נשמרו ופורסמו!");
-    closeCmsStudioModal({ skipConfirm: true });
-    renderDeck(); renderLibrary();
-  });
-
-  document.getElementById("cmsLogoUploadInput")?.addEventListener("change", async (e) => {
-    const f = e.target.files?.[0]; if (!f) return;
-    const url = await compressCmsImage(f, 256, 160000);
-    if (state.cmsDraft) { state.cmsDraft.brandLogo = url; renderCmsStudioTab("identity"); state.cmsStudioDirty = true; }
-    e.target.value = "";
-  });
-  document.getElementById("cmsItemPosterUploadInput")?.addEventListener("change", async (e) => {
-    const f = e.target.files?.[0]; const idx = Number(e.target.dataset.targetIdx);
-    if (!f || !state.cmsDraft?.starterCatalog?.[idx]) return;
-    state.cmsDraft.starterCatalog[idx].poster_path = await compressCmsImage(f, 600, 200000);
-    state.cmsStudioDirty = true; renderCmsStudioTab("catalog");
-    e.target.value = "";
-  });
-
-  // עריכה בלחיצה ישירה על טקסט + לחיצה ארוכה / קליק ימני על כל אלמנט
-  let holdTimer = null, sx = 0, sy = 0;
-  const ring = document.getElementById("cmsHoldRing");
-  const clearHold = () => { clearTimeout(holdTimer); holdTimer = null; if (ring) ring.hidden = true; };
-  document.addEventListener("pointerdown", (e) => {
-    if (!state.liveEditMode || (e.pointerType === "mouse" && e.button !== 0)) return;
-    if (e.target.closest("#cmsStudioModal, #liveEditDrawer, #cmsCtxBackdrop, #floatingEditDock, #cmsQuickMenu")) return;
-    if (!state.clickTextEditEnabled && e.target.closest("input, textarea, select")) return;
-    sx = e.clientX; sy = e.clientY;
-    const target = e.target;
-    if (ring) { ring.style.left = `${sx}px`; ring.style.top = `${sy}px`; ring.hidden = false; }
-    holdTimer = setTimeout(() => { clearHold(); navigator.vibrate?.(20); openCmsContextMenu(target, sx, sy); }, 450);
-  }, { passive: true });
-  document.addEventListener("pointermove", (e) => { if (holdTimer && Math.hypot(e.clientX - sx, e.clientY - sy) > 10) clearHold(); }, { passive: true });
-  document.addEventListener("pointerup", clearHold, { passive: true });
-  document.addEventListener("pointercancel", clearHold, { passive: true });
-  document.addEventListener("contextmenu", (e) => {
-    if (!state.liveEditMode) return;
-    if (e.target.closest("#cmsStudioModal, #liveEditDrawer, #cmsCtxBackdrop, #floatingEditDock, #cmsQuickMenu")) return;
-    e.preventDefault(); clearHold(); openCmsContextMenu(e.target, e.clientX, e.clientY);
-  });
-  document.addEventListener("click", (e) => {
-    if (!state.liveEditMode || !state.clickTextEditEnabled) return;
-    if (e.target.closest("#cmsStudioModal, #liveEditDrawer, #cmsCtxBackdrop, #floatingEditDock, #cmsQuickMenu, #btnHeaderCmsMenu, .live-edit-pencil")) return;
-    const fab = e.target.closest(".action-fab[data-swipe-action]");
-    if (fab) { e.preventDefault(); e.stopPropagation(); openSwipeActionEditor(fab); return; }
-    const phEl = e.target.closest("[data-cms-ph-key]");
-    if (phEl) { e.preventDefault(); e.stopPropagation(); openPlaceholderEditor(phEl); return; }
-    const selEl = e.target.closest("[data-cms-select-key]");
-    if (selEl) { e.preventDefault(); e.stopPropagation(); openSelectOptionsEditor(selEl); return; }
-    const txt = e.target.closest("[data-cms-text]");
-    if (txt) { e.preventDefault(); e.stopPropagation(); openDirectTextEditor(txt); }
-  }, true);
 }
 
 // הפעלה ראשית — חוזרת בדיוק למסך, ללשונית, לכרטיס ולגלילה שבהם עצרת!
@@ -10198,7 +9259,7 @@ function initFullCmsEngine() {
   bindEvents();
   populateSettingsInputs();
   initCopyrightAndLegal();
-  initFullCmsEngine();
+  initPersonalStudio();
 
   // שחזור סינון הפיד, לשונית הרשימות, חיפוש, מיון ולשונית האדמין
   document.querySelectorAll("[data-deck-type]").forEach(p => {
