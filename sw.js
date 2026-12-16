@@ -1,5 +1,5 @@
-// גרסה 5.9 — Meir Director's Cut (Full CMS, Ad-Free Trailer Stream & Fixed uBO Ad-Shield)
-const CACHE_NAME = 'MeirDirectorsCut-v5.9';
+// גרסה 5.9.2 — Meir Director's Cut (Full CMS, Ad-Free Trailer Stream & Fixed uBO Ad-Shield)
+const CACHE_NAME = 'MeirDirectorsCut-v5.9.2';
 const ADLIST_CACHE_NAME = 'MeirDirectorsCut-AdLists-v1';
 let adBlockEnabled = true;
 let uboStrictMode = true;

@@ -2504,9 +2504,8 @@ function displayTitleParts(item, lang=state.settings.lang){
 }
 function mediaDisplayTitle(item){return displayTitleParts(item).primary;}
 function englishLine(parts, tag='div', extra=''){
-  const lab=parts.enTranslated?searchLanguage('תרגום לאנגלית','English translation'):searchLanguage('שם באנגלית','English title');
-  const text=parts.en||searchLanguage('לא נמצא','Unavailable');
-  return `<${tag} ${extra}><span class="title-line-label">${lab}:</span> <bdi${parts.en?' lang="en" dir="ltr"':''}>${escapeHtml(text)}</bdi></${tag}>`;
+  // The English title stands on its own line without a label; the line is hidden until an English title is known.
+  return `<${tag} ${extra}${parts.en?'':' hidden'}><bdi${parts.en?' lang="en" dir="ltr"':''}>${escapeHtml(parts.en)}</bdi></${tag}>`;
 }
 function titlePrimaryHtml(parts){
   return `<bdi>${escapeHtml(parts.primary)}</bdi>${parts.translated?` <span class="title-translation-label">${searchLanguage('תרגום','Translation')}</span>`:''}`;
@@ -2557,6 +2556,7 @@ function updateTitleNodes(host,item){
     const template=document.createElement('template');
     template.innerHTML=englishLine(parts);
     secondary.replaceChildren(...template.content.firstElementChild.childNodes);
+    secondary.hidden=!parts.en;
     if(secondary.tagName==='BUTTON')secondary.disabled=!parts.en;
   }
   const poster=host.querySelector('[data-title-poster]');

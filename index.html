@@ -81,7 +81,7 @@
       </div>
     </div>
     <div class="header-actions">
-      <button type="button" id="btnHeaderCmsMenu" class="icon-btn cms-admin-btn hidden" title="ניהול ועריכת האתר (CMS)" aria-label="ניהול ועריכת האתר">🛠️</button>
+      <button type="button" id="btnHeaderCmsMenu" class="icon-btn cms-admin-btn hidden" title="עריכה על גבי האתר המשותף" aria-label="עריכה על גבי האתר המשותף">✏️</button>
       <button id="btnQuickTonight" class="icon-btn" title="מה לראות הערב?" data-v-key="quick-tonight" data-v-title="מה לראות הערב" data-v-hide>🎲</button>
       <button id="btnInstallPwa" class="icon-btn hidden" title="התקן אפליקציה">📲</button>
       <button id="btnQuickNotif" class="icon-btn notif-bell-btn" title="מרכז התראות ועדכונים" data-v-key="quick-notif" data-v-title="מרכז התראות" data-v-hide>🔔<span id="notifBellBadge" class="notif-bell-badge hidden">0</span></button>
@@ -502,10 +502,10 @@
        <!-- כרטיס עריכה וניהול מלא של האתר (ללא קוד) -->
         <div id="accountCmsCard" class="glass panel-box full-span hidden" data-v-key="surface-accountcmscard" data-v-title="כרטיס הגדרות / תוכן">
           <h3 data-v-key="copy-view-account-h3-3" data-v-copy>Studio: עריכת האתר</h3>
-          <p class="muted-text" data-v-key="copy-view-account-p-4" data-v-copy>כאן עורכים את האתר האישי שלך. מנהלים מורשים יכולים לערוך גם את התצוגה המשותפת, בלי גישה לעיצובים ולרשימות הפרטיות של אחרים.</p>
+          <p class="muted-text" data-v-key="copy-view-account-p-4" data-v-copy>עריכה על גבי האתר פתוחה למנהלים ומשפיעה על המבקרים רק אחרי פרסום. עריכת תצוגה פרטית משפיעה על החשבון שלך בלבד.</p>
           <div class="site-studio-actions">
-            <button type="button" id="btnAccountCmsLive" class="btn btn-sm btn-accent" hidden>עריכה על גבי האתר</button>
-            <button type="button" id="btnAccountCmsStudio" class="btn btn-sm btn-glass">פתח Studio</button>
+            <button type="button" id="btnAccountCmsLive" class="btn btn-sm btn-accent">עריכה על גבי האתר המשותף</button>
+            <button type="button" id="btnAccountCmsStudio" class="btn btn-sm btn-glass">עריכת התצוגה הפרטית שלי</button>
           </div>
         </div>
 
@@ -679,11 +679,11 @@
         <button type="button" id="siteStudioClose" class="btn btn-glass btn-sm" aria-label="סגור">✕</button>
       </div>
       <div class="modal-content site-studio-body">
-        <label id="siteStudioTargetLabel" class="site-studio-field" hidden>האתר לעריכה<select id="siteStudioTarget" class="input-glass"></select></label>
         <div id="siteStudioSetup" class="site-studio-setup" hidden>
           <p id="siteStudioSetupDetail"></p>
           <a href="https://console.firebase.google.com/" target="_blank" rel="noopener noreferrer">פתיחת Firebase Console</a>
         </div>
+        <button type="button" id="siteStudioPrivate" class="btn btn-glass btn-sm" hidden>עריכת התצוגה הפרטית שלי</button>
         <button type="button" id="siteStudioRetry" class="btn btn-glass btn-sm" hidden>נסה שוב</button>
         <button type="button" id="siteStudioUseCurrent" class="btn btn-glass btn-sm" hidden>טען את העיצוב הפעיל במקום הטיוטה</button>
         <fieldset id="siteStudioForm" hidden disabled>

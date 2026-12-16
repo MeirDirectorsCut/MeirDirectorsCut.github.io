@@ -50,14 +50,18 @@ export function createSiteStudio({ cloud, apply, seedCatalog, visual }) {
     return 'לא ניתן לטעון את העיצוב כרגע. נסה שוב; לא נעשה שינוי בענן.';
   }
   const ruleHelp='בעל הפרויקט: בדוק את חוקי מסד ברירת המחדל מול firestore.rules שבחבילה. אל תחליף חוקים מותאמים בלי להשוות.';
-  const roleHelp='לפתיחת עריכה משותפת, בדוק את ה־UID תחת Authentication → Users ואת הרשאת directorAdminsV1 לפי מדריך ההתקנה. לאחר תיקון, רענן.';
-  function ordinarySetup(){
-    if(state.identity?.admin)return '';
+  const roleHelp='אם זה חשבון המנהל, בדוק את ה־UID תחת Authentication → Users ואת המסמך ב־directorAdminsV1. לאחר תיקון ההרשאה, רענן את האתר.';
+  function showBlocked(){
     const role=cloud.roleStatus();
-    if(role==='permission-denied'||role==='unauthenticated')return 'Firebase לא אישר לקרוא את הרשאת המנהל. '+ruleHelp+' '+roleHelp;
-    if(role==='missing')return 'מחובר כמשתמש רגיל. ניתן לערוך רק את התצוגה הפרטית. '+roleHelp;
-    if(role==='unknown')return 'לא הצלחנו לאמת הרשאת מנהל מול Firebase. בדוק את החיבור ורענן את האתר לפני ניסיון לערוך את האתר המשותף.';
-    return '';
+    $('siteStudioTitle').textContent='עריכה משותפת לא זמינה';
+    $('siteStudioScope').textContent='האתר המשותף · עריכה למנהלים בלבד';
+    $('siteStudioPrivate').hidden=false;
+    const message=role==='permission-denied'||role==='unauthenticated'
+      ? 'Firebase לא אישר לקרוא את הרשאת המנהל.\n\n'+roleHelp+' '+ruleHelp
+      : role==='missing'
+        ? 'לחשבון הזה אין הרשאת מנהל פעילה. '+roleHelp
+        : 'לא ניתן היה לאמת את הרשאת המנהל מול Firebase. בדוק את החיבור ורענן.';
+    setup(message);status('לא נפתח עורך ולא בוצע שינוי באתר.',true);
   }
   function isOpen(){ return !root.classList.contains('hidden') || visual.active(); }
   const shared=()=>state.target?.uid==='@shared';
@@ -65,18 +69,15 @@ export function createSiteStudio({ cloud, apply, seedCatalog, visual }) {
   function targetLabel() {return state.target?.label || '';}
   function reset(){
     root.classList.add('hidden');visual.stop();state.op++;state.selected=null;state.target=null;state.current=null;state.draft=null;state.working=defaults();state.preview=false;state.busy=false;state.writing=false;state.dirty=false;state.stale=false;
-    list.replaceChildren();fields.replaceChildren();$('siteStudioTarget').replaceChildren();$('siteStudioScope').textContent='';$('siteStudioPreview').replaceChildren();$('siteStudioImport').value='';setup('');status('');renderButtons();
+    list.replaceChildren();fields.replaceChildren();$('siteStudioPrivate').hidden=true;$('siteStudioScope').textContent='';$('siteStudioPreview').replaceChildren();$('siteStudioImport').value='';setup('');status('');renderButtons();
   }
   function setIdentity(identity) {
     if(state.identity?.uid!==identity?.uid || state.identity?.admin!==identity?.admin) reset();
     state.identity=identity;
     $('accountCmsCard').classList.toggle('hidden',!identity);
     $('btnHeaderCmsMenu').classList.toggle('hidden',!identity);
-    $('btnHeaderCmsMenu').title=identity?.admin?'עריכה על גבי האתר המשותף':'עריכת התצוגה הפרטית שלי';
-    $('btnHeaderCmsMenu').setAttribute('aria-label',$('btnHeaderCmsMenu').title);
-    $('btnAccountCmsLive').hidden=!identity?.admin;
   }
-  function close(force=false){ if(state.writing&&!force)return false; if(state.dirty&&!force&&!confirm('לסגור בלי לשמור את השינויים בטיוטה?'))return false; reset();$('btnHeaderCmsMenu').focus();return true; }
+  function close(force=false){ if(state.writing&&!force)return false; if(state.dirty&&!force&&!confirm('לסגור בלי לשמור את השינויים בטיוטה?'))return false; const opener=state.opener;reset();if(opener?.isConnected)opener.focus();return true; }
   function element(tag, text, cls) {const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e;}
   function control(host,title,type,value,onInput,limits={}){
     const label=element('label',title,'site-studio-field');
@@ -120,7 +121,6 @@ export function createSiteStudio({ cloud, apply, seedCatalog, visual }) {
     $('siteStudioAdd').disabled=!active||state.working.catalog.length>=12;
     $('siteStudioApply').disabled=!active||!state.preview;
     $('siteStudioRollback').disabled=!active||!state.current?.previous;
-    $('siteStudioTarget').disabled=state.busy;
     $('siteStudioLegacy').disabled=!active||shared();
     $('siteStudioLegacy').hidden=shared();$('siteStudioImportLabel').hidden=shared();
     $('siteStudioLive').hidden=!shared();$('siteStudioLive').disabled=!active;
@@ -172,13 +172,16 @@ export function createSiteStudio({ cloud, apply, seedCatalog, visual }) {
   }
   async function open(uid,direct=false){
     if(!state.identity || !isOpen() || state.busy)return;
-    if(state.dirty&&!confirm('לעבור לאתר אחר בלי לשמור את השינויים הנוכחיים?')){$('siteStudioTarget').value=state.selected;return;}
-    const scope=state.targets.find(t=>t.uid===uid);if(!scope)return;
+    if(uid==='@shared'?!state.identity.admin:uid!==state.identity.uid)return;
+    const scope={uid,label:uid==='@shared'?'האתר המשותף':'התצוגה הפרטית שלי'};
     const op=++state.op;
     Object.assign(state,{selected:uid,busy:true,preview:false,target:null,current:null,draft:null,working:defaults(),dirty:false,stale:false});
     const sharedScope=uid==='@shared';
     $('siteStudioScope').textContent=sharedScope?'האתר המשותף · פרסום משפיע על כל המבקרים':'התצוגה הפרטית שלי · רק לחשבון הזה';
-    setup(ordinarySetup());renderForm();status('טוען את העיצוב מ־Firebase…');
+    state.direct=direct;
+    $('siteStudioPrivate').hidden=true;
+    $('siteStudioTitle').textContent=sharedScope?'עריכת האתר המשותף':'עריכת התצוגה הפרטית';
+    setup('');renderForm();status('טוען את העיצוב מ־Firebase…');
     let ready=false;
     try{
       const {current,draft}=await cloud.read(uid);
@@ -198,11 +201,10 @@ export function createSiteStudio({ cloud, apply, seedCatalog, visual }) {
   function show(direct=false){
     if(!state.identity||isOpen())return;
     const actor=state.identity;
-    state.targets=[...(actor.admin?[{uid:'@shared',label:'האתר המשותף · מנהלים'}]:[]),{uid:actor.uid,label:'התצוגה הפרטית שלי'}];
-    $('siteStudioTarget').replaceChildren(...state.targets.map(x=>new Option(x.label,x.uid)));
-    $('siteStudioTargetLabel').hidden=state.targets.length===1;
+
     root.classList.remove('hidden');$('siteStudioClose').focus();
-    return open(state.targets[0].uid,direct);
+    if(direct&&!actor.admin){showBlocked();return;}
+    return open(direct?'@shared':actor.uid,direct);
   }
   async function save(mode){
     if(!state.target||state.busy||state.stale||(mode==='apply'&&!state.preview))return;
@@ -230,17 +232,19 @@ export function createSiteStudio({ cloud, apply, seedCatalog, visual }) {
   $('siteStudioLive').onclick=startVisual;
   $('visualSave').onclick=()=>save('draft');
   $('visualReview').onclick=()=>{if(visual.active()&&!state.busy){returnFromVisual();preview();}};
-  $('siteStudioRetry').onclick=()=>open(state.selected,false);
+  $('siteStudioRetry').onclick=()=>open(state.selected,state.direct);
+  $('siteStudioPrivate').onclick=()=>{const actor=state.identity;if(actor)open(actor.uid,false);};
   $('siteStudioUseCurrent').onclick=()=>{
     if(!state.stale||state.busy||!confirm('להתחיל מהעיצוב הפעיל? הטיוטה הישנה תוחלף רק אם תשמור או תפרסם במפורש.'))return;
     state.working=clean(state.current?.snapshot);state.stale=false;renderForm();status('העיצוב הפעיל נטען לעריכה. לא נעשה שינוי בענן.');
+    if(state.direct)startVisual();
   };
   function returnFromVisual(){
     if(!visual.active()||state.writing)return;
     visual.stop();root.classList.remove('hidden');renderForm();$('siteStudioLive').focus();
     if($('siteStudioStatus').dataset.bad!=='true')status(state.dirty?'השינויים נשארו בטיוטה הפתוחה ואינם מוצגים למבקרים.':'אפשר לערוך על גבי האתר או לסקור את הטיוטה לפני פרסום.');
   }
-  $('siteStudioClose').onclick=()=>close();$('siteStudioTarget').onchange=e=>open(e.target.value);
+  $('siteStudioClose').onclick=()=>close();
   $('siteStudioSave').onclick=()=>save('draft');$('siteStudioApply').onclick=()=>save('apply');$('siteStudioRollback').onclick=()=>save('rollback');$('siteStudioShow').onclick=preview;
   $('siteStudioReset').onclick=()=>{if(confirm('לטעון עיצוב וקטלוג ברירת מחדל לטיוטה בלבד?')){state.working=defaults();state.dirty=true;state.preview=false;renderForm();}};
   $('siteStudioLoadExamples').onclick=()=>{if(!state.working.catalog.length||confirm('להחליף את הקטלוג בטיוטה בקטלוג ברירת המחדל?')){state.working.catalog=clean({catalog:seedCatalog()}).catalog;changed();}};
@@ -250,7 +254,7 @@ export function createSiteStudio({ cloud, apply, seedCatalog, visual }) {
   $('siteStudioLegacy').onclick=()=>{try{const raw=localStorage.getItem('mdc_cms_config_v1');if(!raw)return status('לא נמצאו הגדרות Studio ישנות בדפדפן הזה.',true);importDraft(JSON.parse(raw));}catch{status('לא ניתן לקרוא את ההגדרות הישנות.',true);}};
     root.addEventListener('keydown',e=>{
     if(e.key!=='Tab')return;
-    const available=[...root.querySelectorAll('button,input,select,textarea')].filter(el=>!el.matches(':disabled')&&el.getClientRects().length);
+    const available=[...root.querySelectorAll('button,input,select,textarea,a[href]')].filter(el=>!el.matches(':disabled')&&el.getClientRects().length);
     if(!available.length)return;
     const first=available[0],last=available.at(-1);
     if(e.shiftKey&&document.activeElement===first){ e.preventDefault();last.focus(); }
