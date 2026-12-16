@@ -1,0 +1,92 @@
+// OPTIONAL: merge inside match /databases/{database}/documents.
+// Only if none of the three shared paths already has a rules block.
+// Keep existing rules. Audit any overlapping wildcard allows first.
+// For legacy rules, keep the existing admin policy and add a UID grant
+// only for an operator already authorized by the project owner.
+    function dcSharedIsLoggedIn() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && request.auth.token.email is string && request.auth.token.email.size() > 0;
+    }
+    function dcSharedIsAdmin() {
+      return dcSharedIsLoggedIn()
+        && exists(/databases/$(database)/documents/directorAdminsV1/$(request.auth.uid))
+        && get(/databases/$(database)/documents/directorAdminsV1/$(request.auth.uid)).data.enabled == true;
+    }
+    match /directorAdminsV1/{uid} {
+      allow get: if dcSharedIsLoggedIn() && request.auth.uid == uid;
+      // The project operator creates/removes the grant in the Firebase console, never the client.
+    }
+
+    function dcSharedSiteText(value, size) {
+      return value is string && value.size() <= size;
+    }
+    function dcSharedSiteColor(value) {
+      return value is string && value.matches('^#[0-9A-Fa-f]{6}$');
+    }
+    function dcSharedSiteStyle(d) {
+      return d is map && d.keys().hasOnly(['primary','accent','bg','bgCard','text','cardMinWidth','fontScale','radius'])
+        && dcSharedSiteColor(d.primary) && dcSharedSiteColor(d.accent) && dcSharedSiteColor(d.bg) && dcSharedSiteColor(d.bgCard) && dcSharedSiteColor(d.text)
+        && d.cardMinWidth is int && d.cardMinWidth >= 130 && d.cardMinWidth <= 260
+        && d.fontScale is int && d.fontScale >= 85 && d.fontScale <= 120
+        && d.radius is int && d.radius >= 8 && d.radius <= 32;
+    }
+    function dcSharedSiteBrand(d) {
+      return d is map && d.keys().hasOnly(['name','pageTitle','announcement','announcementVisible'])
+        && dcSharedSiteText(d.name,80) && d.name.size() > 0 && dcSharedSiteText(d.pageTitle,80) && d.pageTitle.size() > 0
+        && dcSharedSiteText(d.announcement,400) && d.announcementVisible is bool;
+    }
+    function dcSharedSiteNavigation(d) {
+      return d is map && d.keys().hasOnly(['recommendations','search','stats'])
+        && d.recommendations is bool && d.search is bool && d.stats is bool;
+    }
+    function dcSharedSiteSnapshot(d, shared) {
+      return d is map && d.keys().hasOnly(['brand','style','navigation','catalog','visual'])
+        && dcSharedSiteBrand(d.brand) && dcSharedSiteStyle(d.style) && dcSharedSiteNavigation(d.navigation)
+        // Bounded JSON, parsed and validated as typed data before rendering. No executable code, raw HTML or CSS.
+        && dcSharedSiteText(d.catalog,24000)
+        && (shared ? dcSharedSiteText(d.visual,180000) : !('visual' in d));
+    }
+    function dcSharedSiteDraft(shared) {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['snapshot','baseVersion','revision','updatedAt','actorUid'])
+        && dcSharedSiteSnapshot(d.snapshot,shared) && d.baseVersion is int && d.baseVersion >= 0
+        && d.revision is int && d.revision > 0 && d.updatedAt == request.time && d.actorUid == request.auth.uid;
+    }
+    function dcSharedSitePublishDoc(shared) {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['snapshot','version','updatedAt','actorUid','previous'])
+        && dcSharedSiteSnapshot(d.snapshot,shared) && d.version is int && d.version > 0
+        && d.updatedAt == request.time && d.actorUid == request.auth.uid;
+    }
+    match /directorStudioV1/site/state/draft {
+      allow get: if dcSharedIsAdmin();
+      allow create: if dcSharedIsAdmin() && dcSharedSiteDraft(true) && request.resource.data.revision == 1;
+      allow update: if dcSharedIsAdmin() && dcSharedSiteDraft(true) && request.resource.data.revision == resource.data.revision + 1;
+      allow delete: if dcSharedIsAdmin()
+        && getAfter(/databases/$(database)/documents/directorStudioV1/site/state/current).data.updatedAt == request.time;
+    }
+    function dcSharedPublicMatchesCurrent() {
+      let published = getAfter(/databases/$(database)/documents/directorPublicSiteV1/site).data;
+      let d = request.resource.data;
+      return published.updatedAt == request.time && published.snapshot == d.snapshot && published.version == d.version;
+    }
+    match /directorStudioV1/site/state/current {
+      allow get: if dcSharedIsAdmin();
+      allow create: if dcSharedIsAdmin() && dcSharedSitePublishDoc(true) && dcSharedPublicMatchesCurrent()
+        && request.resource.data.version == 1 && request.resource.data.previous == null;
+      allow update: if dcSharedIsAdmin() && dcSharedSitePublishDoc(true) && dcSharedPublicMatchesCurrent()
+        && request.resource.data.version == resource.data.version + 1 && request.resource.data.previous == resource.data.snapshot;
+    }
+    function dcSharedProjectionAllowed() {
+      let d = request.resource.data;
+      let internal = getAfter(/databases/$(database)/documents/directorStudioV1/site/state/current).data;
+      return d.keys().hasOnly(['snapshot','version','updatedAt']) && d.updatedAt == request.time
+        && internal.updatedAt == request.time && internal.actorUid == request.auth.uid
+        && d.version == internal.version && d.snapshot == internal.snapshot;
+    }
+    match /directorPublicSiteV1/site {
+      allow get: if true;
+      allow create, update: if dcSharedIsAdmin() && dcSharedProjectionAllowed();
+    }

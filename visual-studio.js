@@ -65,7 +65,7 @@ export function paintVisual(visual, lang) {
 export function createVisualStudio({repaint, renderRestore, switchView, view, language, seedCatalog, onReturn, onDirty}) {
   const toolbar=$('visualStudioBar'), inspector=$('visualInspector'), fields=$('visualInspectFields'), views=$('visualView'), stage=$('cardStack');
   let draft=null, selected=null, focusBefore=null, canvas=null, overlay=null, editLang='he', locked=false;
-  function setLocked(value){locked=!!value;for(const id of ['visualView','visualLang','visualTheme','visualAnnouncement'])$(id).disabled=locked;if(canvas)canvas.inert=locked;}
+  function setLocked(value){locked=!!value;for(const id of ['visualView','visualLang','visualTheme','visualAnnouncement','visualCatalog'])$(id).disabled=locked;if(canvas)canvas.inert=locked;}
   const active=()=>Boolean(draft);
   const measure=()=>{if(active())document.body.style.setProperty('--visual-bar-height',`${toolbar.getBoundingClientRect().bottom}px`);};
   new ResizeObserver(measure).observe(toolbar);
@@ -125,7 +125,7 @@ export function createVisualStudio({repaint, renderRestore, switchView, view, la
       const input=addField(label,'color',obj[k]||effective,put(obj,k));input.parentElement.append(button('איפוס',()=>{delete obj[k];onDirty();draw();open(key);}));};
     const number=(label,obj,k,min,max)=>addField(label,'number',obj[k],put(obj,k),{min,max});
     if(key==='page'){
-      text('כותרת בלשונית',brand,'pageTitle',80);
+      text('שם האתר',brand,'name',80);text('כותרת בלשונית',brand,'pageTitle',80);
       for (const [k,label] of [['bg','רקע'],['bgCard','רקע כרטיס'],['primary','צבע ראשי'],['accent','צבע הדגשה'],['text','טקסט']]) addField(label,'color',style[k],put(style,k));
       number('רוחב כרטיס במחשב',style,'cardMinWidth',130,260);number('גודל גופן (%)',style,'fontScale',85,120);number('עיגול פינות',style,'radius',8,32);
     } else if(key==='brand'){
@@ -138,9 +138,17 @@ export function createVisualStudio({repaint, renderRestore, switchView, view, la
       addField('טקסט ההודעה','textarea',brand.announcement,v=>{brand.announcement=v;},{max:400});
     } else if(key==='starter'){
       fields.append(mk('p','עריכת כותר אינה משנה סרט אמיתי, רשימה אישית או נתוני ספק.', 'muted-text'));
-      if(!draft.catalog.length)fields.append(button('טען עותק של ברירת המחדל לעריכה',()=>{draft.catalog=seedCatalog();onDirty();updateCatalogCanvas();open('starter');}));
-      draft.catalog.forEach(item=>fields.append(button(item.title,()=>open(`catalog-${item.id}`))));
-      if(draft.catalog.length<12) fields.append(button('הוסף כותר',()=>{let id=Date.now();while(draft.catalog.some(item=>item.id===id))id++;draft.catalog.push({id,type:'movie',title:'כותר חדש',poster:'',summary:'',trailer:'',year:0,runtime:0});onDirty();updateCatalogCanvas();open(`catalog-${id}`);}));
+      const entries=draft.catalog.length?draft.catalog:seedCatalog();
+      entries.forEach(item=>fields.append(button(item.title,()=>{
+        if(!draft.catalog.length){draft.catalog=structuredClone(entries);updateCatalogCanvas();}
+        open(`catalog-${item.id}`);
+      })));
+      if(entries.length<12)fields.append(button('הוסף כותר',()=>{
+        if(!draft.catalog.length)draft.catalog=structuredClone(entries);
+        let id=Date.now();while(draft.catalog.some(item=>item.id===id))id++;
+        draft.catalog.push({id,type:'movie',title:'כותר חדש',poster:'',summary:'',trailer:'',year:0,runtime:0});
+        onDirty();updateCatalogCanvas();open(`catalog-${id}`);
+      }));else fields.append(mk('p','הקטלוג מוגבל ל־12 כותרים. הסר כותר לפני הוספת כותר נוסף.'));
     } else if(key.startsWith('catalog-')){
       const index=draft.catalog.findIndex(c=>`catalog-${c.id}`===key), item=draft.catalog[index];
       if(!item)return open('starter');
@@ -151,7 +159,7 @@ export function createVisualStudio({repaint, renderRestore, switchView, view, la
       addField('כתובת פוסטר (HTTPS)','url',item.poster,put(item,'poster'),{max:800}).addEventListener('change',updateCatalogCanvas);
       text('מזהה טריילר YouTube',item,'trailer',11);
       for(const [step,label] of [[-1,'הזז למעלה'],[1,'הזז למטה']]) if(draft.catalog[index+step])fields.append(button(label,()=>{[draft.catalog[index+step],draft.catalog[index]]=[item,draft.catalog[index+step]];onDirty();updateCatalogCanvas();open(key);}));
-      fields.append(button('הסר כותר מהקטלוג',()=>{draft.catalog.splice(index,1);onDirty();updateCatalogCanvas();open('starter');}));
+      if(draft.catalog.length>1)fields.append(button('הסר כותר מהקטלוג',()=>{if(draft.catalog.length===1)return;draft.catalog.splice(index,1);onDirty();updateCatalogCanvas();open('starter');}));
     } else if(target){
       const p=draft.visual.objects[key] ||= {};
       if(target.hasAttribute('data-v-copy')||target.hasAttribute('data-v-placeholder')){
@@ -209,7 +217,7 @@ export function createVisualStudio({repaint, renderRestore, switchView, view, la
   views.replaceChildren(...[...sections,...Object.keys(previewOverlays)].map(k=>new Option(captions[k],k)));
   views.onchange=()=>selectView(views.value);
   $('visualLang').onchange=e=>{ editLang=e.target.value; draw(); };
-  $('visualTheme').onclick=()=>open('page');$('visualAnnouncement').onclick=()=>open('announcement');$('visualReturn').onclick=()=>onReturn();
+  $('visualTheme').onclick=()=>open('page');$('visualAnnouncement').onclick=()=>open('announcement');$('visualCatalog').onclick=()=>open('starter');$('visualReturn').onclick=()=>onReturn();
   $('visualInspectClose').onclick=()=>clearInspector();
   inspector.addEventListener('cancel',e=>{e.preventDefault();clearInspector();});
   document.addEventListener('click',annotation,true);document.addEventListener('keydown',keyHandler,true);

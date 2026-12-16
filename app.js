@@ -1166,6 +1166,7 @@ function getActiveFirebaseConfig() {
 // Existing untouched 5.7 caches have no owner stamp; the existing session claims them on first approved sync.
 const actorCacheParts = ['LIBRARY','LIBRARY_LAYOUT','FEED_MEMORY','NOTIFIED_EPS','DISMISSED_NOTIFS','SETTINGS','KEYS_VAULT','SYNC_QUEUE','SESSION_STATE','LAST_TRACK_CHECK'];
 let authEpoch=0, stopAdminRole=null, stopSharedSite=null, privilegedUid=null, studioRoleStatus='unknown';
+const studioReadRoleError=err=>{const code=err?.code?.split('/').pop();return ['permission-denied','unauthenticated'].includes(code)?code:'unknown';};
 // A stalled Firebase read must not leave the setup dialog spinning indefinitely. These reads never write.
 function studioReadFromServer(ref){
   let timeout;
@@ -1204,12 +1205,12 @@ function clearIdentityWatchers(){
   document.getElementById('adminUsersPanel')?.classList.add('hidden');
 }
 async function resolveAdminRole(user, epoch) {
-  const token=await user.getIdTokenResult().catch(()=>null);
+  const token=await Promise.race([user.getIdTokenResult().catch(()=>null),new Promise(resolve=>setTimeout(resolve,3500,null))]);
   if(epoch!==authEpoch||state.user?.uid!==user.uid||token?.signInProvider!=='google.com'||token.claims.email_verified!==true)return;
   const ref=doc(state.db,ADMIN_COLLECTION,user.uid);
   let role;
   try{role=await studioReadFromServer(ref);}catch(err){
-    if(epoch===authEpoch&&state.user?.uid===user.uid)studioRoleStatus=['permission-denied','unauthenticated'].includes(err?.code)?err.code:'unknown';
+    if(epoch===authEpoch&&state.user?.uid===user.uid)studioRoleStatus=studioReadRoleError(err);
   }
   if(epoch!==authEpoch||state.user?.uid!==user.uid)return;
   privilegedUid=role?.exists()&&role.data().enabled===true?user.uid:null;
@@ -1226,13 +1227,34 @@ async function resolveAdminRole(user, epoch) {
     handleSignedInUser(user);
   },err=>{
     if(epoch!==authEpoch||state.user?.uid!==user.uid)return;
-    studioRoleStatus=['permission-denied','unauthenticated'].includes(err?.code)?err.code:'unknown';
+    studioRoleStatus=studioReadRoleError(err);
     if(!privilegedUid)return;
     privilegedUid=null;resetPersonalStudio();state.unsubAdminUsers?.();state.unsubAdminUsers=null;
     document.getElementById('adminUsersList')?.replaceChildren();
     document.getElementById('adminUsersPanel')?.classList.add('hidden');
     handleSignedInUser(user);
   });
+}
+
+// Retry a rejected listener after a rules or grant fix. Never infer a grant from cache.
+async function recheckAdminRole(){
+  const user=state.auth?.currentUser, epoch=authEpoch;
+  if(!user||!state.db||state.user?.uid!==user.uid)return;
+  stopAdminRole?.();stopAdminRole=null;
+  privilegedUid=null;studioRoleStatus='unknown';
+  await resolveAdminRole(user,epoch);
+  if(epoch!==authEpoch||state.auth?.currentUser?.uid!==user.uid)return;
+  if(isCurrentUserAdmin()){
+    // Set Studio identity immediately for an already-approved Google session.
+    // Normal account sync still follows the account's existing approval path.
+    if(state.isApproved){
+      studioIdentity={uid:user.uid,admin:true};personalStudio?.setIdentity(studioIdentity);
+      startAdminUsersListener();
+    }else{void handleSignedInUser(user);}
+  }else if(studioIdentity?.admin){
+    resetPersonalStudio();void handleSignedInUser(user);
+  }
+  return studioRoleStatus;
 }
 
 function initFirebaseIfConfigured() {
@@ -10040,7 +10062,7 @@ function refreshStudioPresentation(raw=null, lang=state.settings.lang, preview=f
   if(design){
     const seeds=catalog?.map(c=>{
       const original=STARTER_CATALOG.find(x=>x.id===c.id&&x.media_type===c.type);
-      return {...original,key:itemKey(c.type,c.id),id:c.id,media_type:c.type,title:c.title,original_title:original?.original_title||c.title,overview:c.summary,release_year:c.year?String(c.year):'',poster_path:c.poster,trailer_key:c.trailer,total_runtime_mins:c.runtime,ratings:original?.ratings||{},genres:original?.genres||[],cast:original?.cast||[],providers:original?.providers||[]};
+      return {...original,key:itemKey(c.type,c.id),id:c.id,media_type:c.type,title:c.title,original_title:original?.original_title||c.title,overview:c.summary,release_year:c.year?String(c.year):'',poster_path:c.poster,trailer_key:c.trailer,total_runtime_mins:c.runtime||(original?.total_runtime_mins>600?original.total_runtime_mins:0),ratings:original?.ratings||{},genres:original?.genres||[],cast:original?.cast||[],providers:original?.providers||[]};
     });
     incoming={brandName:design.brand.name,pageTitle:design.brand.pageTitle,brandLogo:visual?.logo||'./icon.png',announcement:{enabled:design.brand.announcementVisible,text:design.brand.announcement},theme:design.style,layout:design.style,navTabs:{recs:{visible:design.navigation.recommendations},search:{visible:design.navigation.search},stats:{visible:design.navigation.stats}},starterCatalog:seeds?.length?seeds:null};
   }
@@ -10050,8 +10072,9 @@ function refreshStudioPresentation(raw=null, lang=state.settings.lang, preview=f
     state.cms=mergeCmsConfig(incoming);applyCmsToDom(lang,visual);state.cms=previous;
     return;
   }
+  if(visualStudio?.active())return;
   state.cms=mergeCmsConfig(incoming);
-  if(!visualStudio?.active())applyCmsToDom(lang,visual);
+  applyCmsToDom(lang,visual);
   if(!state.settings.tmdbKey && oldCatalog!==JSON.stringify(state.cms.starterCatalog) && !visualStudio?.active()){
     state.deck=[];state.demoExhausted=false;state.usedSeedKeys.clear();refillDeckIfNeeded();
   }
@@ -10100,6 +10123,7 @@ function initPersonalStudio(){
   visualStudio.start=working=>{studioSavedView=currentActiveView;studioSavedScroll=window.scrollY;live(working);};
   personalStudio=createSiteStudio({apply:applyStudioAppearance,seedCatalog,visual:visualStudio,cloud:{
     roleStatus:()=>studioRoleStatus,
+    recheck:()=>recheckAdminRole(),
     async read(uid){
       const actor=studioActor(uid);
       const [current,draft]=await Promise.all(['current','draft'].map(name=>studioReadFromServer(siteRef(state.db,uid,name))));

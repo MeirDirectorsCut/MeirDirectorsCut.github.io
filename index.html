@@ -37,8 +37,10 @@
       <label>תצוגה <select id="visualLang" aria-label="שפת התצוגה"><option value="he">עברית</option><option value="en">English</option></select></label>
       <button type="button" id="visualTheme" class="btn btn-sm btn-glass">עיצוב כללי</button>
       <button type="button" id="visualAnnouncement" class="btn btn-sm btn-glass">פס הודעה</button>
+      <button type="button" id="visualCatalog" class="btn btn-sm btn-glass">קטלוג פתיחה</button>
       <button type="button" id="visualSave" class="btn btn-sm btn-glass" disabled>שמור טיוטה</button>
-      <button type="button" id="visualReview" class="btn btn-sm btn-accent">סקירה ופרסום</button>
+      <button type="button" id="visualPublish" class="btn btn-sm btn-accent" disabled>שמור ופרסם עכשיו</button>
+      <button type="button" id="visualReview" class="btn btn-sm btn-glass">סקירה ופרסום</button>
       <button type="button" id="visualReturn" class="btn btn-sm btn-glass">Studio</button>
     </div>
     <p id="visualNotice" class="director-visual-notice" role="status"></p>
@@ -681,10 +683,14 @@
       <div class="modal-content site-studio-body">
         <div id="siteStudioSetup" class="site-studio-setup" hidden>
           <p id="siteStudioSetupDetail"></p>
-          <a href="https://console.firebase.google.com/" target="_blank" rel="noopener noreferrer">פתיחת Firebase Console</a>
+          <details id="siteStudioSetupMore" hidden>
+            <summary>לבעל האתר: מה לבדוק ב־Firebase</summary>
+            <p id="siteStudioSetupGuide"></p>
+            <a href="https://console.firebase.google.com/" target="_blank" rel="noopener noreferrer">פתיחת Firebase Console</a>
+          </details>
         </div>
         <button type="button" id="siteStudioPrivate" class="btn btn-glass btn-sm" hidden>עריכת התצוגה הפרטית שלי</button>
-        <button type="button" id="siteStudioRetry" class="btn btn-glass btn-sm" hidden>נסה שוב</button>
+        <button type="button" id="siteStudioRetry" class="btn btn-glass btn-sm" hidden>בדוק שוב</button>
         <button type="button" id="siteStudioUseCurrent" class="btn btn-glass btn-sm" hidden>טען את העיצוב הפעיל במקום הטיוטה</button>
         <fieldset id="siteStudioForm" hidden disabled>
           <legend>זהות, עיצוב ותפריט</legend><div id="siteStudioFields" class="site-studio-grid"></div>
