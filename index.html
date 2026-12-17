@@ -2,7 +2,7 @@
 <html lang="he" dir="rtl">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#090d16" />
   <meta name="description" content="Meir Director's Cut — אפליקציית מעקב סרטים וסדרות חכמה בסגנון טינדר עם סנכרון ענן" />
   <title>Meir Director's Cut</title>
@@ -31,28 +31,33 @@
 </head>
 <body>
   <aside id="visualStudioBar" class="director-visual-bar" dir="rtl" lang="he" aria-label="כלי עריכה חזותית" hidden>
-    <div class="director-visual-meta"><strong>✏️ עריכה ישירה</strong><span>לחץ על פריט באתר כדי לערוך אותו</span></div>
-    <div class="director-visual-actions">
-      <label>מסך <select id="visualView" aria-label="מסך לעריכה"></select></label>
-      <label>תצוגה <select id="visualLang" aria-label="שפת התצוגה"><option value="he">עברית</option><option value="en">English</option></select></label>
-      <button type="button" id="visualTargets" class="btn btn-sm btn-glass">פריטים במסך</button>
-      <button type="button" id="visualTheme" class="btn btn-sm btn-glass">עיצוב כללי</button>
-      <button type="button" id="visualAnnouncement" class="btn btn-sm btn-glass">פס הודעה</button>
-      <button type="button" id="visualCatalog" class="btn btn-sm btn-glass">קטלוג פתיחה</button>
-      <button type="button" id="visualSave" class="btn btn-sm btn-glass" disabled>שמור במכשיר</button>
-      <button type="button" id="visualPublish" class="btn btn-sm btn-accent" disabled>פרסם באתר</button>
-      <button type="button" id="visualReview" class="btn btn-sm btn-glass">עוד כלים</button>
-      <button type="button" id="visualReturn" class="btn btn-sm btn-glass">סיום עריכה</button>
+    <div class="dc-bar-row">
+      <div class="dc-edit-title">✎ <strong>עריכה חיה</strong><small>תצוגה מקדימה</small></div>
+      <label class="dc-view-label"><span class="dc-wide">מסך</span><select id="visualView" aria-label="מסך או חלון לעריכה"></select></label>
+      <button type="button" id="visualInteract" class="dc-btn" aria-pressed="false" title="פתח חלונות ומדורים בלי לבצע פעולות בחשבון">פתח חלונות</button>
+      <div class="dc-bar-spacer"></div>
+      <button type="button" id="visualQuick" class="dc-btn" aria-controls="visualExtras" aria-expanded="false">כלים</button>
+      <button type="button" id="visualSave" class="dc-btn dc-primary" disabled>שמור במכשיר</button>
+      <button type="button" id="visualReturn" class="dc-btn dc-exit" aria-label="סיום עריכה" title="סיום עריכה">✕</button>
     </div>
-    <p id="visualNotice" class="director-visual-notice" role="status"></p>
+    <div id="visualExtras" class="dc-extra" hidden>
+      <label>שפת תצוגה <select id="visualLang" aria-label="שפת התצוגה"><option value="he">עברית</option><option value="en">English</option></select></label>
+      <button type="button" id="visualTargets" class="dc-btn">פריטים במסך</button>
+      <button type="button" id="visualTheme" class="dc-btn">עיצוב האתר</button>
+      <button type="button" id="visualAnnouncement" class="dc-btn">פס הודעה</button>
+      <button type="button" id="visualCatalog" class="dc-btn">קטלוג פתיחה</button>
+      <button type="button" id="visualReview" class="dc-btn">גיבוי ושחזור</button>
+      <button type="button" id="visualPublish" class="dc-btn dc-publish" disabled>פרסם למבקרים</button>
+    </div>
+    <div class="dc-bar-note"><span id="visualHint">בחר פריט עם מסגרת כתומה לעריכה</span><button type="button" id="visualBack" class="dc-link" hidden>‹ חזרה מחלון</button><span id="visualNotice" class="director-visual-notice" role="status"></span></div>
   </aside>
 
   <!-- מסך כניסה ראשוני / חיבור לענן -->
   <div id="authGate" class="auth-gate hidden" data-v-key="auth-gate" data-v-title="מסך התחברות Google">
     <div class="auth-card glass" data-v-key="surface-authgate-auth-card" data-v-title="כרטיס התחברות">
-      <img src="./icon.png" onerror="this.onerror=null;this.src='./icon.svg'" alt="Meir Director's Cut" class="auth-logo" />
+      <img src="./icon.png" onerror="this.onerror=null;this.src='./icon.svg'" alt="Meir Director's Cut" class="auth-logo" data-v-key="logo" data-v-title="לוגו האתר" />
       <h1 class="brand-title" dir="ltr">
-        <span class="brand-cut-pill-lg">MEIR DIRECTOR’S CUT</span>
+        <span class="brand-cut-pill-lg" data-v-key="brand" data-v-title="שם ומיתוג האתר">MEIR DIRECTOR’S CUT</span>
       </h1>
       <p class="auth-subtitle" data-i18n="authSubtitle" data-v-key="copy-auth-subtitle" data-v-copy>מעקב סרטים וסדרות אינסופי, המלצות חכמות וסנכרון מאובטח בענן של גוגל</p>
       <div id="authStatusMsg" class="auth-status-msg hidden"></div>
@@ -60,7 +65,7 @@
         <span>🔐</span> <span data-i18n="loginWithGoogle" data-v-key="copy-login-with-google" data-v-copy>התחבר עם Google (שמירה בענן)</span>
       </button>
       <button id="btnGateSignOut" class="btn btn-danger full-width hidden">
-        🚪 <span>התנתק / החלף חשבון Google</span>
+        🚪 <span data-v-fixed="gate-switch-account">התנתק / החלף חשבון Google</span>
       </button>
       <button id="btnContinueLocal" class="btn btn-ghost full-width">
         <span data-i18n="continueLocal" data-v-key="copy-continue-local" data-v-copy>המשך במצב מקומי (ללא ענן כרגע)</span>
@@ -437,7 +442,7 @@
         <!-- מקורות חינמיים אוטומטיים -->
         <div class="glass panel-box" data-v-key="surface-view-account-panel-box-4" data-v-title="כרטיס הגדרות / תוכן">
           <h3 data-v-key="copy-view-account-h3" data-v-copy>⚡ מקורות חכמים פעילים אוטומטית (ללא צורך במפתח)</h3>
-          <p class="muted-text" data-v-key="copy-view-account-p" data-v-copy>• <strong>TVMaze API</strong> — תאריך ושעת שידור מדויקים לפרק הבא בסדרות רצות.<br>• <strong>Jikan / MyAnimeList API</strong> — דירוג MAL אמיתי אוטומטי לכל תוכן אנימה.<br>• <strong>ציון הבמאי המשוקלל</strong> — שקלול אוטומטי של כל אתרי הדירוג הפעילים.</p>
+          <p class="muted-text" data-v-key="copy-view-account-p" data-v-copy><strong data-v-fixed="source-tvmaze-brand">TVMaze API</strong> <span data-v-fixed="source-tvmaze-body">: תאריך ושעת שידור מדויקים לפרק הבא בסדרות רצות.</span><br><strong data-v-fixed="source-mal-brand">Jikan / MyAnimeList API</strong> <span data-v-fixed="source-mal-body">: דירוג MAL אמיתי לכל תוכן אנימה.</span><br><strong data-v-fixed="source-ratings-name">ציון הבמאי המשוקלל</strong> <span data-v-fixed="source-ratings-body">: שקלול אוטומטי של כל אתרי הדירוג הפעילים.</span></p>
         </div>
 
         <!-- חוסם פרסומות מובנה (נקי ופשוט) -->
@@ -449,7 +454,7 @@
           <p class="muted-text" data-v-key="copy-view-account-p-2" data-v-copy>חוסם טרקרים ופרסומות לפי רשימות AdGuard + uBlock Origin, מנקה קישורים, ומעדיף נגני טריילר ללא פרסומות.</p>
           <label class="toggle-row">
             <input id="settingAdBlock" type="checkbox" checked />
-            <span>הפעל חסימת פרסומות ונגן נקי</span>
+            <span data-v-fixed="ad-shield-toggle">הפעל חסימת פרסומות ונגן נקי</span>
           </label>
           <div id="adListsStatus" class="small-status">📡 רשימות AdGuard + uBlock Origin מתעדכנות אוטומטית</div>
           <div class="btn-row">
@@ -494,7 +499,7 @@
               <input id="inputGeminiKey" type="password" class="input-glass" placeholder="הדבק כאן מפתח Gemini (AIza...)..." />
             </div>
           </div>
-          <p class="small-status" data-v-key="copy-view-account-p-3" data-v-copy>✅ מקורות חינמיים פעילים אוטומטית ללא צורך במפתח: <strong>TVMaze</strong> (תאריך ושעת פרק הבא) + <strong>MyAnimeList / Jikan</strong> (דירוג אנימה).</p>
+          <p class="small-status" data-v-key="copy-view-account-p-3" data-v-copy><span data-v-fixed="api-sources-note">✅ מקורות חינמיים פעילים אוטומטית ללא צורך במפתח:</span> <strong data-v-fixed="api-sources-tvmaze">TVMaze</strong> <span data-v-fixed="api-sources-timing">(תאריך ושעת פרק הבא)</span> + <strong data-v-fixed="api-sources-mal">MyAnimeList / Jikan</strong> <span data-v-fixed="api-sources-rating">(דירוג אנימה).</span></p>
 
           <div class="btn-row">
             <button id="btnSaveApiSettings" class="btn btn-primary">💾 <span data-i18n="saveSettings" data-v-key="copy-save-settings" data-v-copy>שמור הגדרות</span></button>
@@ -662,7 +667,7 @@
   <div id="pwaInstallBanner" class="pwa-install-banner glass hidden" role="status" aria-live="polite">
     <button id="btnDismissPwaBanner" class="pwa-banner-close" type="button" aria-label="סגור">✕</button>
     <div class="pwa-banner-row">
-      <img src="./icon.png" onerror="this.onerror=null;this.src='./icon.svg'" alt="Meir Director's Cut" class="pwa-banner-icon" />
+      <img src="./icon.png" onerror="this.onerror=null;this.src='./icon.svg'" alt="Meir Director's Cut" class="pwa-banner-icon" data-v-key="logo" data-v-title="לוגו האתר" />
       <div class="pwa-banner-text">
         <strong>התקן את Meir Director's Cut כאפליקציה</strong>
         <span>חוויית Web App מלאה: מסך מלא, עבודה אופליין, התראות על פרקים ועדכונים וסנכרון ענן.</span>
@@ -689,10 +694,14 @@
     </div>
   </dialog>
 
-  <dialog id="visualInspector" class="director-inspector glass" dir="rtl" lang="he" aria-labelledby="visualInspectedName">
-    <div class="director-inspector-head"><h3 id="visualInspectedName"></h3><button type="button" id="visualInspectClose" class="btn btn-sm btn-glass" aria-label="סגור עריכת אובייקט">סגור</button></div>
+  <aside id="visualInspector" class="director-inspector dc-editor" dir="rtl" lang="he" aria-labelledby="visualInspectedName" hidden>
+    <div class="director-inspector-head">
+      <div><div id="visualInspectContext" class="dc-eyebrow"></div><h3 id="visualInspectedName"></h3></div>
+      <button type="button" id="visualInspectClose" class="dc-btn dc-exit" aria-label="סגור עריכת פריט" title="סגור עריכת פריט">✕</button>
+    </div>
+    <div id="visualInspectActions" class="dc-inspect-actions" hidden></div>
     <div id="visualInspectFields" class="director-inspector-fields"></div>
-  </dialog>
+  </aside>
 
   <!-- התראות צפות (Toasts) -->
   <div id="toastContainer" class="toast-container"></div>

@@ -1,5 +1,5 @@
-// גרסה 5.9.4 — Meir Director's Cut (Local-first visual editing)
-const CACHE_NAME = 'MeirDirectorsCut-v5.9.4';
+// גרסה 5.11.0 — Meir Director's Cut (Expanded Live Studio)
+const CACHE_NAME = 'MeirDirectorsCut-v5.11.0';
 const ADLIST_CACHE_NAME = 'MeirDirectorsCut-AdLists-v1';
 let adBlockEnabled = true;
 let uboStrictMode = true;

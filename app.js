@@ -3207,12 +3207,12 @@ function updateTrailerActionBar(item) {
   bar.classList.remove("hidden");
   bar.innerHTML = `
     <div class="trailer-bar-group">
-      <a class="btn btn-sm btn-yt-open" href="${escapeHtml(ytUrl)}" target="_blank" rel="noopener noreferrer">▶️ ${activeYtKey ? "פתח ב-YouTube" : "חפש ב-YouTube"} ↗</a>
+      <a class="btn btn-sm btn-yt-open" href="${escapeHtml(ytUrl)}" target="_blank" rel="noopener noreferrer"><span data-v-fixed="${activeYtKey ? "trailer-open-provider" : "trailer-search-provider"}">▶️ ${activeYtKey ? "פתח ב-YouTube" : "חפש ב-YouTube"} ↗</span></a>
       <button id="btnTrailerGeoBypass" type="button" class="btn btn-sm btn-geo-bypass" title="מפעיל טריילר ישיר משרת ארה״ב או מקור בינלאומי שאינו חסום במדינה">🌍 עוקף חסימת מדינה</button>
     </div>
     <div class="trailer-bar-group">
       ${!isOnYoutube && hasYoutube ? `<button id="btnTrailerBackYt" type="button" class="btn btn-sm btn-accent">↩️ חזור ל-YouTube</button>` : ""}
-      ${hasYoutube ? `<button id="btnTrailerNextSource" type="button" class="btn btn-sm btn-glass">🔄 סרטון אחר${ytCountTag}</button>` : ""}
+      ${hasYoutube ? `<button id="btnTrailerNextSource" data-v-role="trailer-next" type="button" class="btn btn-sm btn-glass">🔄 סרטון אחר${ytCountTag}</button>` : ""}
       <button id="btnTrailerSwitchPlatform" type="button" class="btn btn-sm btn-alt-platform" title="החלף בין פלטפורמות חיצוניות ליוטיוב (Apple TV, Vimeo, AnimeThemes, Archive, PeerTube)">${altBtnLabel}</button>
     </div>
   `;
@@ -4900,7 +4900,7 @@ function renderDetailModal(item, opts = {}) {
       <!-- עונות ופרקים -->
       ${isTv ? `
         <div class="seasons-section">
-          <h3>${t("seasonsEpisodesTitle")} <span id="epProgressBadge" class="badge"></span></h3>
+          <h3><span data-v-key="template-episodes-heading" data-v-copy>${t("seasonsEpisodesTitle")}</span> <span id="epProgressBadge" class="badge"></span></h3>
           <div class="season-pills" id="seasonPillsWrap">${seasonPillsHtml}</div>
           <div id="episodesContainer" class="episodes-list"></div>
         </div>
@@ -4910,7 +4910,7 @@ function renderDetailModal(item, opts = {}) {
       <div class="notes-links-box">
         <div class="label-with-link">
           <h3>${t("notesAndLinksTitle")}</h3>
-          <span class="badge badge-match">👥 משותף לכל המשתמשים</span>
+          <span class="badge badge-match" data-v-fixed="detail-shared-notice">👥 משותף לכל המשתמשים</span>
         </div>
 
         ${hasLegacyPrivate ? `
@@ -4919,14 +4919,14 @@ function renderDetailModal(item, opts = {}) {
           </div>
         ` : ""}
 
-        <div class="public-subhead">💬 הערות כלליות</div>
+        <div class="public-subhead" data-v-fixed="detail-public-notes">💬 הערות כלליות</div>
         <div id="publicNotesList" class="public-entries-list"></div>
         <textarea id="modalNotesTextarea" rows="3" class="input-glass" placeholder="${escapeHtml(t("notesPlaceholder"))}"></textarea>
         <div class="btn-row">
           <button id="btnSaveModalNotes" type="button" class="btn btn-sm btn-primary">💬 ${t("saveNotes")}</button>
         </div>
 
-        <div class="public-subhead">🔗 קישורים כלליים (אפשר להוסיף קישור אחד או כמה קישורים יחד)</div>
+        <div class="public-subhead" data-v-fixed="detail-public-links">🔗 קישורים כלליים (אפשר להוסיף קישור אחד או כמה קישורים יחד)</div>
         <div id="publicLinksList" class="links-list"></div>
         <div class="add-link-row">
           <input id="inputNewLinkTitle" type="text" class="input-glass" placeholder="${escapeHtml(t("linkTitlePlaceholder"))}" />
@@ -5049,7 +5049,9 @@ function renderDetailModal(item, opts = {}) {
       ? `Provide a concise, engaging spoiler-free overview and "before you watch the next season" refresher for the TV series "${item.title}" (${item.release_year || ""}). Include the premise, tone, who it's for, and what makes it stand out. NO SPOILERS. Write strictly in ${langName}. Max 130 words.`
       : `Provide a concise, sharp spoiler-free director's insight for the movie "${item.title}" (${item.release_year || ""}): tone, strengths, pacing, and what kind of viewer will love it. NO SPOILERS. Write strictly in ${langName}. Max 110 words.`;
     try {
-      box.textContent = await callGeminiApi(prompt);
+      const result=await callGeminiApi(prompt);
+      const head=document.createElement('strong');head.dataset.vFixed='recap-heading';head.textContent='סיכום AI · ללא ספוילרים';
+      const body=document.createElement('p');body.textContent=result;box.replaceChildren(head,body);
     } catch (err) {
       box.textContent = `שגיאה ב-Gemini AI: ${err.message}`;
     } finally {
@@ -5712,28 +5714,30 @@ function drawRoundedRectPath(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-async function drawShareCard(item) {
-  const canvas = document.getElementById("shareCardCanvas");
+async function drawShareCard(item, preview=null) {
+  const canvas = preview?.canvas || document.getElementById("shareCardCanvas");
+  const design=preview?.design || actualStudioDesign();
+  const artwork=design?.visual?.objects?.['share-art'] || {};
   const ctx = canvas.getContext("2d");
   const W = 900, H = 1350;
   canvas.width = W;
   canvas.height = H;
 
-  const isHe = state.settings.lang === "he";
-  const overviewText = needsTranslation(item.overview, state.settings.lang)
+  const isHe = (preview?.lang || state.settings.lang) === "he";
+  const overviewText = !preview && needsTranslation(item.overview, state.settings.lang)
     ? await translateTextSmart(item.overview, state.settings.lang, item.title)
     : (item.overview || "");
 
   // 1) רקע קולנועי מדורג
   const bgGrad = ctx.createLinearGradient(0, 0, W, H);
-  bgGrad.addColorStop(0, "#080c17");
-  bgGrad.addColorStop(0.45, "#151d38");
-  bgGrad.addColorStop(1, "#060912");
+  bgGrad.addColorStop(0, artwork.bg || "#080c17");
+  bgGrad.addColorStop(0.45, artwork.bg || "#151d38");
+  bgGrad.addColorStop(1, artwork.bg || "#060912");
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, W, H);
 
   // טעינה מקבילית של פוסטר + רקע (Backdrop)
-  const [posterImg, backdropImg] = await Promise.all([
+  const [posterImg, backdropImg] = preview ? [null,null] : await Promise.all([
     loadCorsSafeImage(posterUrl(item.poster_path, "w500")),
     item.backdrop_path ? loadCorsSafeImage(posterUrl(item.backdrop_path, "w780")) : Promise.resolve(null)
   ]);
@@ -5756,7 +5760,7 @@ async function drawShareCard(item) {
 
   // 3) מסגרת זהב קולנועית מעוגלת
   drawRoundedRectPath(ctx, 22, 22, W - 44, H - 44, 34);
-  ctx.strokeStyle = "rgba(251, 191, 36, 0.52)";
+  ctx.strokeStyle = artwork.border || "rgba(251, 191, 36, 0.52)";
   ctx.lineWidth = 4;
   ctx.stroke();
 
@@ -5766,12 +5770,12 @@ async function drawShareCard(item) {
   drawRoundedRectPath(ctx, W / 2 - 210, 48, 420, 48, 14);
   ctx.fillStyle = "rgba(245, 158, 11, 0.2)";
   ctx.fill();
-  ctx.strokeStyle = "rgba(251, 191, 36, 0.65)";
+  ctx.strokeStyle = artwork.border || "rgba(251, 191, 36, 0.65)";
   ctx.lineWidth = 2;
   ctx.stroke();
   ctx.fillStyle = "#fde68a";
   ctx.font = "900 24px Outfit, system-ui, sans-serif";
-  ctx.fillText("MEIR DIRECTOR’S CUT", W / 2, 80);
+  ctx.fillText(design?.brand?.name || "MEIR DIRECTOR’S CUT", W / 2, 80, 397);
 
   const catColors = { like: "#34d399", watched: "#22d3ee", nope: "#fb7185", hide: "#c084fc" };
   const catLabel = (item.category || "PICK").toUpperCase();
@@ -5817,7 +5821,7 @@ async function drawShareCard(item) {
   // 6) שם הכותר ופרטי בסיס
   ctx.direction = isHe ? "rtl" : "ltr";
   ctx.textAlign = "center";
-  ctx.fillStyle = "#ffffff";
+  ctx.fillStyle = artwork.text || "#ffffff";
   ctx.font = "900 42px Heebo, Outfit, system-ui, sans-serif";
   let curY = wrapCanvasText(ctx, item.title || "", W / 2, 650, W - 110, 48, 2);
 
@@ -5891,9 +5895,9 @@ async function drawShareCard(item) {
   }
 
   // 10) הערות וקישורים כלליים
-  const pubNotes = (state.currentModalItem?.key === item.key ? state.publicEntries.filter(e => e.type === "note").map(e => e.text) : []);
+  const pubNotes = (!preview && state.currentModalItem?.key === item.key ? state.publicEntries.filter(e => e.type === "note").map(e => e.text) : []);
   const displayNote = pubNotes.join(" • ") || (item.notes || "").trim();
-  const pubLinks = (state.currentModalItem?.key === item.key ? state.publicEntries.filter(e => e.type === "link") : []);
+  const pubLinks = (!preview && state.currentModalItem?.key === item.key ? state.publicEntries.filter(e => e.type === "link") : []);
   const links = pubLinks.length > 0 ? pubLinks : (item.links || []);
 
   if (displayNote || links.length > 0) {
@@ -5968,8 +5972,8 @@ function wrapCanvasText(ctx, text, x, y, maxWidth, lineHeight, maxLines) {
 }
 
 function buildSharePlainText(item) {
-  const pubNotes = (state.currentModalItem?.key === item.key ? state.publicEntries.filter(e => e.type === "note") : []);
-  const pubLinks = (state.currentModalItem?.key === item.key ? state.publicEntries.filter(e => e.type === "link") : []);
+  const pubNotes = (!preview && state.currentModalItem?.key === item.key ? state.publicEntries.filter(e => e.type === "note") : []);
+  const pubLinks = (!preview && state.currentModalItem?.key === item.key ? state.publicEntries.filter(e => e.type === "link") : []);
   const allLinks = pubLinks.length > 0 ? pubLinks : (item.links || []);
   const r = item.ratings || {};
   const unified = getUnifiedScore(item);
@@ -6423,7 +6427,7 @@ function renderLibrary() {
       grid.innerHTML = `<div style="grid-column:1/-1;margin-bottom:8px;">${renderInlineLoader("טוען את הרשימות שלך מהענן...")}</div>${renderSkeletonCards(6)}`;
       return;
     }
-    grid.innerHTML = `<div class="empty-state">${t(q || filterValue ? "libraryNoMatches" : "emptyLibrary")}</div>`;
+    grid.innerHTML = `<div class="empty-state"><span data-v-fixed="${q || filterValue ? "library-no-match" : "library-empty"}">${t(q || filterValue ? "libraryNoMatches" : "emptyLibrary")}</span></div>`;
     return;
   }
 
@@ -6709,11 +6713,11 @@ async function runTonightPicker() {
       <span class="badge">${pick.media_type === "tv" ? t("series") : t("movie")}</span>
       <span class="badge">⏱️ ${formatDuration(pick.total_runtime_mins)}</span>
     </div>
-    <strong style="font-size:1.15rem;">${escapeHtml(pick.title)} (${escapeHtml(pick.release_year || "")})</strong>
+    <strong class="tonight-pick-title" style="font-size:1.15rem;">${escapeHtml(pick.title)} (${escapeHtml(pick.release_year || "")})</strong>
     <div class="card-ratings-row" style="justify-content:center;">${renderRatingsChipsHtml(pick)}</div>
     <div class="btn-row center-row">
-      <button id="btnOpenTonightPick" type="button" class="btn btn-sm btn-primary">▶️ פתח טריילר ופרטים</button>
-      <button id="btnRespinTonight" type="button" class="btn btn-sm btn-glass">🎲 הגרל אחר</button>
+      <button id="btnOpenTonightPick" type="button" data-v-key="fixed-btn-open-tonight-pick" data-v-copy class="btn btn-sm btn-primary">▶️ פתח טריילר ופרטים</button>
+      <button id="btnRespinTonight" type="button" data-v-fixed="tonight-respin" class="btn btn-sm btn-glass">🎲 הגרל אחר</button>
     </div>
   `;
   document.getElementById("btnOpenTonightPick")?.addEventListener("click", () => {
@@ -8239,10 +8243,10 @@ function renderStats() {
   const totalDays = (totalHours / 24).toFixed(1);
 
   document.getElementById("statsKpiGrid").innerHTML = `
-    <div class="kpi-card glass"><div class="kpi-value">${totalHours}</div><div class="kpi-label">⏱️ שעות צפייה (${totalDays} ימים)</div></div>
-    <div class="kpi-card glass"><div class="kpi-value">${moviesWatched}</div><div class="kpi-label">🎬 סרטים שנצפו</div></div>
-    <div class="kpi-card glass"><div class="kpi-value">${episodesWatched}</div><div class="kpi-label">📺 פרקים שנצפו</div></div>
-    <div class="kpi-card glass"><div class="kpi-value">${completedSeries}</div><div class="kpi-label">🏆 סדרות שלמות שהושלמו</div></div>
+    <div class="kpi-card glass"><div class="kpi-value">${totalHours}</div><div class="kpi-label"><span data-v-fixed="stats-hours-label">⏱️ שעות צפייה</span> (${totalDays} ימים)</div></div>
+    <div class="kpi-card glass"><div class="kpi-value">${moviesWatched}</div><div class="kpi-label"><span data-v-fixed="stats-movies-label">🎬 סרטים שנצפו</span></div></div>
+    <div class="kpi-card glass"><div class="kpi-value">${episodesWatched}</div><div class="kpi-label"><span data-v-fixed="stats-episodes-label">📺 פרקים שנצפו</span></div></div>
+    <div class="kpi-card glass"><div class="kpi-value">${completedSeries}</div><div class="kpi-label"><span data-v-fixed="stats-series-label">🏆 סדרות שלמות שהושלמו</span></div></div>
   `;
 
   // גרף ז'אנרים
@@ -8255,7 +8259,7 @@ function renderStats() {
           <div class="genre-bar-track"><div class="genre-bar-fill" style="width:${Math.round((cnt / maxG) * 100)}%"></div></div>
         </div>
       `).join("")
-    : `<p class="muted-text">הז'אנרים המועדפים יופיעו כאן לאחר שתסמן תכנים.</p>`;
+    : `<p class="muted-text" data-v-fixed="stats-genres-empty">הז'אנרים המועדפים יופיעו כאן לאחר שתסמן תכנים.</p>`;
 
   // פרקים קרובים
   upcoming.sort((a, b) => a.next_episode_to_air.air_date.localeCompare(b.next_episode_to_air.air_date));
@@ -8569,10 +8573,10 @@ function renderNotifCenter() {
     installSlot.innerHTML = `
       <div class="notif-install-card">
         <div>
-          <strong>📲 התקן את Meir Director's Cut כאפליקציה</strong>
+          <strong data-v-fixed="notif-install-title">📲 התקן את Meir Director's Cut כאפליקציה</strong>
           <div class="notif-ep-sub">מסך מלא, גישה מהירה ממסך הבית, אופליין והתראות</div>
         </div>
-        <button id="btnNotifInstallPwa" type="button" class="btn btn-sm btn-accent">📲 התקן עכשיו</button>
+        <button id="btnNotifInstallPwa" data-v-fixed="notif-install-button" type="button" class="btn btn-sm btn-accent">📲 התקן עכשיו</button>
       </div>
     `;
     document.getElementById("btnNotifInstallPwa")?.addEventListener("click", () => {
@@ -8597,7 +8601,7 @@ function renderNotifCenter() {
     listEl.innerHTML = `
       <div class="notif-clear-row">
         <span class="muted-text">${epItems.length} התראות פעילות (החלק הצידה או לחץ ✕ למחיקה)</span>
-        <button id="btnClearAllNotifs" type="button" class="btn btn-sm btn-danger">🧹 מחק הכל</button>
+        <button id="btnClearAllNotifs" data-v-fixed="notif-clear-button" type="button" class="btn btn-sm btn-danger">🧹 מחק הכל</button>
       </div>
       ${epItems.map(x => `
         <div class="notif-ep-item" data-notif-open="${escapeHtml(x.item.key)}" data-notif-id="${escapeHtml(x.notifId)}">
@@ -9145,7 +9149,7 @@ function initAppBackNavigation() {
 
    // 1) אם יש חלון CMS או בועה פתוחה — סוגר אותם לפי שכבה
     if (visualStudio?.active()) {
-      closeCmsStudioModal();
+      if(!visualStudio.back())closeCmsStudioModal();
       if (history.state?.mdcRoot) {
         hasUserActivatedGuard = false;
         try { history.pushState({ mdcGuard: true, seq: ++backNavSeq }, "", location.href); } catch {}
@@ -9343,8 +9347,8 @@ function bindEvents() {
 
   // קיצורי מקלדת לדסקטופ
   document.addEventListener("keydown", (e) => {
+    if (e.defaultPrevented || visualStudio?.active() || e.target.closest?.("#visualStudioBar,#visualInspector,#visualTools")) return;
     if (e.key === "Escape") {
-        if (visualStudio?.active()) { closeCmsStudioModal(); return; }
       const legalOverlay = document.getElementById("legalModalOverlay");
       if (legalOverlay && !legalOverlay.classList.contains("hidden")) {
         if (localStorage.getItem(STORAGE_KEYS.LEGAL_ACK) === "1") closeLegalModal();
@@ -9459,7 +9463,7 @@ function bindEvents() {
   window.addEventListener("scroll", () => {
     clearTimeout(scrollSaveTimer);
     scrollSaveTimer = setTimeout(() => {
-      saveSessionState({ scrollY: Math.round(window.scrollY || 0) });
+      if(!visualStudio?.active())saveSessionState({ scrollY: Math.round(window.scrollY || 0) });
     }, 220);
   }, { passive: true });
 
@@ -9852,7 +9856,7 @@ function refreshSiteIconsNow() {
 // =========================================================================
 // ⚖️ זכויות יוצרים ותנאי שימוש (בתחתית ההגדרות + אישור חד-פעמי למבקרים)
 // =========================================================================
-function getLegalCopy() {
+function getLegalCopy(lang = state.settings.lang) {
   const year = new Date().getFullYear();
   const ov = state.cms?.legal || {};
   const applyOv = (base) => ({
@@ -9865,7 +9869,7 @@ function getLegalCopy() {
     adminBtn: base.adminBtn,
     acceptBtn: ov.acceptBtn || base.acceptBtn
   });
-  if (state.settings.lang === "en") {
+  if (lang === "en") {
     return applyOv({
       footerText: `© ${year} Meir Hadad — All rights reserved. Copying or use without permission is prohibited.`,
       footerLink: "Copyright & Terms ⚖️",
@@ -9907,8 +9911,8 @@ function closeLegalModal(opts = {}) {
   if (wasOpen && !opts.fromBack && !opts.skipHistoryBack) popModalHistoryIfTop("legal");
 }
 
-function renderLegalCopyrightUI() {
-  const copy = getLegalCopy();
+function renderLegalCopyrightUI(lang = state.settings.lang) {
+  const copy = getLegalCopy(lang);
   const fText = document.getElementById("settingsCopyrightText");
   const fBtn = document.getElementById("btnOpenLegalFromSettings");
   if (fText) fText.textContent = copy.footerText;
@@ -9924,7 +9928,7 @@ function renderLegalCopyrightUI() {
       <p><strong data-v-key="copy-legal-owner" data-v-copy>${escapeHtml(copy.ownerLine)}</strong></p>
       <p data-v-key="copy-legal-body" data-v-copy>${escapeHtml(copy.body1)}</p>
       <hr class="legal-divider" />
-      <p><strong>⚠️ </strong>${escapeHtml(copy.disclaimer)}</p>
+      <p>⚠️ <span data-v-key="copy-legal-disclaimer" data-v-copy>${escapeHtml(copy.disclaimer)}</span></p>
     `;
   }
   if (mAdmin) mAdmin.textContent = copy.adminBtn;
@@ -9977,7 +9981,7 @@ function initCopyrightAndLegal() {
         </div>
         <div id="legalModalCardBody" class="legal-notice-card"></div>
         <div class="legal-modal-footer">
-          <button id="btnLegalAdminLogin" type="button" class="btn btn-sm btn-glass"></button>
+          <button id="btnLegalAdminLogin" data-v-key="fixed-btn-legal-admin-login" data-v-copy type="button" class="btn btn-sm btn-glass"></button>
           <button id="btnLegalAccept" data-v-key="copy-legal-accept" data-v-copy type="button" class="btn btn-sm btn-primary"></button>
         </div>
       </div>
@@ -10016,7 +10020,7 @@ function initCopyrightAndLegal() {
 // 🛠️ מערכת עריכה מלאה ללא קוד (Full CMS + Live Edit — ברמת HADAD-360 ומעלה)
 // =========================================================================
 // Shared site is readable as a single published projection. Private copies remain owner-only.
-let personalStudio, visualStudio, studioIdentity, studioLoad=0, appliedSite=null, sharedSite=null, sharedVerified=null, studioSavedView=null, studioSavedScroll=0;
+let personalStudio, visualStudio, studioIdentity, studioLoad=0, appliedSite=null, sharedSite=null, sharedVerified=null, studioSavedView=null, studioSavedScroll=0, cleanStudioPage=()=>{};
 const SHARED='@shared';
 const siteRef=(db,uid,name)=>uid===SHARED?doc(db,'directorStudioV1','site','state',name):doc(db,'directorSiteV2',uid,'state',name);
 const sharedPublishedRef=db=>doc(db,'directorPublicSiteV1','site');
@@ -10083,26 +10087,147 @@ function updateCmsAdminVisibility(){
   }).catch(()=>{});
 }
 function closeCmsStudioModal(){personalStudio?.close();}
+// Fixtures are siblings of live result hosts, never replacements for account/library state.
+// Use the real presentation classes so the saved design applies when results arrive.
+function showStudioPageSample(view, variant){
+  cleanStudioPage();
+  const remove=[];
+  const mount=(id,html)=>{
+    const host=document.getElementById(id);if(!host)return;
+    const sample=document.createElement('div');sample.className=`${host.className} dc-page-fixture`;sample.innerHTML=html;
+    host.classList.add('dc-live-data');host.after(sample);
+    remove.push(()=>{host.classList.remove('dc-live-data');sample.remove();});
+  };
+  const title='עיר האורות';
+  const exampleCard=`<div class="media-card"><div class="media-poster-wrap"><img src="./icon.png" alt="" class="media-poster-img" /></div><div class="media-info"><div class="media-title" data-title-primary>${title}</div><div class="media-meta">2026 • סדרה לדוגמה</div><div class="media-card-actions"><button type="button" class="btn btn-sm btn-glass" data-open-key="preview">פתח פרטים</button><button type="button" class="btn btn-sm btn-glass" data-share-key="preview">שתף</button></div></div></div>`;
+  if(view==='discover'){
+    const demo={id:0,media_type:'tv',title,original_title:title,en_title:'City of Lights',release_year:'2026',overview:'בלשית חוזרת לעיר שבה גדלה. כותר דמה להמחשת העיצוב.',poster_path:'',ratings:{tmdb:8.4},genres:[{id:18,name:'דרמה'}],providers:[],number_of_seasons:2,number_of_episodes:16};
+    mount('cardStack',`<div class="tinder-card top-card" data-open-key="preview">${buildCardInnerHtml(demo)}</div>`);
+    const loader=document.getElementById('deckLoader');loader.classList.add('dc-live-data');remove.push(()=>loader.classList.remove('dc-live-data'));
+  }
+  if(view==='library'){
+    mount('libraryGrid',exampleCard+'<div class="empty-state"><span data-v-fixed="library-empty">אין עדיין פריטים ברשימה זו.</span></div>');
+    const cw=document.getElementById('continueWatchingSection');cw.classList.add('dc-reveal-template');remove.push(()=>cw.classList.remove('dc-reveal-template'));
+    mount('continueWatchingStrip',`<div class="cw-card"><button type="button" class="btn btn-sm btn-glass cw-title">${title}</button><small>פרק 1 לדוגמה</small></div>`);
+  }
+  if(view==='recs'){
+    mount('recsTasteSummary','<p>✨ פרופיל טעם לדוגמה</p>');
+    mount('recsSections',`<section><h3>המלצות לדוגמה</h3><div class="media-grid">${exampleCard}</div></section>`);
+  }
+  if(view==='search'){
+    const sampleStatus={person:'🎭 כותרים של שחקן לדוגמה',genre:'🎭 כותרים בז׳אנר לדוגמה',universe:'🌌 כותרים מעולם תוכן לדוגמה'};
+    mount('searchResultsStatus', sampleStatus[variant] || 'תוצאה אחת לדוגמה');mount('searchResultsGrid',exampleCard);
+    document.getElementById('searchMoreRow').classList.add('dc-reveal-template');
+    remove.push(()=>document.getElementById('searchMoreRow').classList.remove('dc-reveal-template'));
+  }
+  if(view==='stats'){
+    mount('statsKpiGrid','<div class="kpi-card glass"><div class="kpi-value">12</div><div class="kpi-label"><span data-v-fixed="stats-hours-label">⏱️ שעות צפייה</span> (0.5 ימים)</div></div><div class="kpi-card glass"><div class="kpi-value">2</div><div class="kpi-label"><span data-v-fixed="stats-movies-label">🎬 סרטים שנצפו</span></div></div><div class="kpi-card glass"><div class="kpi-value">4</div><div class="kpi-label"><span data-v-fixed="stats-episodes-label">📺 פרקים שנצפו</span></div></div><div class="kpi-card glass"><div class="kpi-value">1</div><div class="kpi-label"><span data-v-fixed="stats-series-label">🏆 סדרות שלמות שהושלמו</span></div></div>');
+    mount('statsGenresChart','<div class="genre-bar-row"><div class="genre-bar-top"><span>מתח</span><strong>2</strong></div><div class="genre-bar-track"><div class="genre-bar-fill" style="width:67%"></div></div></div>');
+    mount('statsUpcomingList',`<div class="upcoming-item" data-up-key="preview"><div><strong>${title}</strong><div class="ep-meta">S01E02</div></div><span class="badge badge-next-ep">פרק לדוגמה</span></div>`);
+    mount('statsBadgesGrid','<div class="ach-badge unlocked"><div class="ach-icon">🎬</div><div class="ach-name">צעד ראשון</div><div class="ach-desc">צפייה בסרט או סדרה ראשונה</div></div>');
+  }
+  if(remove.length){
+    const notice=document.createElement('p');notice.className='dc-fixture-label dc-page-label';notice.textContent='תצוגת רכיבים לדוגמה · ללא נתוני משתמש';
+    document.querySelector(`#view-${view} .section-header`)?.after(notice);remove.push(()=>notice.remove());
+  }
+  cleanStudioPage=()=>remove.forEach(fn=>fn());
+}
 function initPersonalStudio(){
   const seedCatalog=()=>STARTER_CATALOG.map(c=>({id:c.id,type:c.media_type,title:c.title,year:Number(c.release_year)||0,summary:c.overview||'',poster:c.poster_path||'',trailer:c.trailer_key||'',runtime:c.total_runtime_mins>600?0:c.total_runtime_mins||0}));
-  let previewHost=null;
   visualStudio=createVisualStudio({
-    repaint:(draft,lang)=>refreshStudioPresentation(draft,lang,true),
-    renderRestore:()=>{previewHost?.remove();previewHost=null;refreshStudioPresentation();if(studioSavedView){switchView(studioSavedView,{previewOnly:true,preserveScroll:true});window.scrollTo(0,studioSavedScroll);studioSavedView=null;}},
-    switchView:key=>switchView(key,{previewOnly:true}),view:originalNavView,language:()=>state.settings.lang,seedCatalog,
+    repaint:(draft,lang)=>{
+      refreshStudioPresentation(draft,lang,true);
+      const canvas=document.querySelector('.dc-share-art');
+      if(canvas)drawShareCard({title:'עיר האורות',year:'2026',media_type:'tv',number_of_seasons:2,number_of_episodes:16,overview:'תצוגה לדוגמה · ללא נתוני משתמש',ratings:{},genres:[],providers:[]},{canvas,design:cleanSite(draft),lang});
+    },
+    renderRestore:()=>{cleanStudioPage();cleanStudioPage=()=>{};refreshStudioPresentation();if(studioSavedView){switchView(studioSavedView,{previewOnly:true,preserveScroll:true});window.scrollTo(0,studioSavedScroll);studioSavedView=null;}},
+    switchView:(key,variant)=>{switchView(key,{previewOnly:true});showStudioPageSample(key,variant);},view:originalNavView,language:()=>state.settings.lang,seedCatalog,
     onDirty:()=>personalStudio.markDirty(),onReturn:()=>personalStudio.close(),
-    previewDetail(enable){
-      previewHost?.remove();previewHost=null;
-      if(!enable)return null;
-      const overlay=document.createElement('section');overlay.className='modal-overlay director-overlay-preview director-detail-sample';
-      const panel=document.createElement('div');panel.className='modal-bubble glass';panel.dataset.vKey='surface-detailmodalbox';panel.dataset.vTitle='מבנה חלון פרטי כותר';
-      const inner=document.createElement('div');inner.className='modal-content';panel.append(inner);overlay.append(panel);document.body.append(overlay);previewHost=overlay;
-      const demo={key:'tv:0',media_type:'tv',title:'כותר לדוגמה',en_title:'Example title',original_title:'Example title',overview:'כאן מופיע תקציר הכותר.',release_year:'2026',poster_path:'',number_of_seasons:2,number_of_episodes:16,cast:[{name:'שחקן לדוגמה',character:'דמות'}],ratings:{},genres:[],providers:[]};
-      renderDetailModal(demo,{previewOnly:true,host:inner});return overlay;
+    sampleWindow(key,node){
+      // The sample routes use the real dialog styling and design keys. They do not call app
+      // handlers that log in, write records, fetch media, share anything, or change preferences.
+      const el=(tag,text='',cls='')=>{const n=document.createElement(tag);n.textContent=text;if(cls)n.className=cls;return n;};
+      const sampleLabel=()=>el('p','תצוגה לדוגמה · ללא נתוני משתמש','dc-fixture-label');
+      const sampleButton=(text,id,cls='btn btn-glass btn-sm')=>{const n=el('button',text,cls);n.type='button';n.id=id;return n;};
+      const cleanup=[];
+      const fixture=(insertion,child,hide=[])=>{
+        if(!insertion)return;
+        const nodes=hide.filter(Boolean);nodes.forEach(n=>n.classList.add('dc-hide-in-sample'));
+        child.classList.add('dc-fixture');insertion.append(child);cleanup.push(()=>{child.remove();nodes.forEach(n=>n.classList.remove('dc-hide-in-sample'));});
+      };
+      if(key==='detail'){
+        const overlay=el('section','','modal-overlay director-detail-sample');overlay.id='directorDetailSample';overlay.setAttribute('role','dialog');overlay.setAttribute('aria-label','תצוגת חלון פרטי כותר לדוגמה');
+        const panel=el('div','','modal-bubble glass');panel.dataset.vKey='surface-detailmodalbox';panel.dataset.vTitle='מבנה חלון פרטי כותר';
+        const close=sampleButton('✕','directorSampleClose','modal-close-btn');close.setAttribute('aria-label','סגור');close.dataset.vKey='fixed-btn-close-detail-modal';
+        const inner=el('div','','modal-content');panel.append(close,inner);overlay.append(panel);document.body.append(overlay);
+        const demo={key:'dc-sample-title',media_type:'tv',title:'עיר האורות',en_title:'City of Lights',original_title:'La ville des lumières',overview:'בין רחובות מוארים לסודות ישנים, בלשית צעירה חוזרת לעיר שבה גדלה. זהו תוכן דמה להמחשת העיצוב, לא כותר אמיתי מהספרייה.',release_year:'2026',poster_path:'',number_of_seasons:2,number_of_episodes:16,cast:[{name:'שחקן לדוגמה',character:'דמות'}],ratings:{tmdb:8.4},genres:[{id:18,name:'דרמה'}],providers:[]};
+        renderDetailModal(demo,{previewOnly:true,host:inner});
+        const trailer=inner.querySelector('.trailer-container');if(trailer){
+          const spot=el('div','▶  תצוגת טריילר לדוגמה','trailer-fallback dc-trailer-sample');trailer.replaceChildren(spot);
+          const bar=inner.querySelector('.trailer-action-bar');bar.classList.remove('hidden');
+          bar.innerHTML='<div class="trailer-bar-group"><button type="button" class="btn btn-sm btn-yt-open"><span data-v-fixed="trailer-open-provider">▶️ פתח ב-YouTube ↗</span></button><button type="button" class="btn btn-sm btn-glass" data-v-role="trailer-next">🔄 סרטון אחר</button></div>';
+        }
+        const header=inner.querySelector('.modal-header-block');header?.prepend(sampleLabel());
+        const ep=inner.querySelector('.episodes-list');
+        const showEpisodes=(season=1)=>{
+          if(!ep)return;
+          const row=el('label','','episode-row'), input=el('input');input.type='checkbox';input.setAttribute('aria-label','סימון דמה');
+          row.append(input,el('span',`עונה ${season} • פרק 1 לדוגמה`));ep.replaceChildren(row);
+        };
+        showEpisodes();
+        const notes=inner.querySelector('#publicNotesList'),links=inner.querySelector('#publicLinksList');
+        notes?.append(el('div','💬 הערה לדוגמה','public-entry-item'));
+        links?.append(el('div','🔗 קישור לדוגמה','public-link-item'));
+        inner.querySelectorAll('[id]').forEach(n=>{n.dataset.dcSourceId=n.id;n.removeAttribute('id');});
+        return {node:overlay,cleanup:()=>overlay.remove(),interact:(action,source)=>{
+          if(action==='season'){
+            inner.querySelectorAll('[data-season-num]').forEach(n=>n.classList.toggle('active',n===source));showEpisodes(Number(source.dataset.seasonNum));
+          }else if(action==='recap'){
+            const box=inner.querySelector('.ai-recap-box');box.classList.remove('hidden');
+            if(!box.childElementCount){const head=el('strong','סיכום AI · ללא ספוילרים');head.dataset.vFixed='recap-heading';box.append(head,el('p','סיכום לדוגמה. לא נשלחה בקשה למנוע AI.'));}
+            box.scrollIntoView({block:'nearest'});
+          }
+        }};
+      }
+      if(!node)return null;
+      let interact;
+      if(key==='share'){
+        const canvas=node.querySelector('canvas');const art=el('canvas','','dc-share-art');art.dataset.vKey='share-art';art.setAttribute('aria-label','תצוגת גרפיקה לקובץ שיתוף לדוגמה');
+        fixture(canvas?.parentElement,art,[canvas]);
+      }else if(key==='notifications'){
+        const list=node.querySelector('#notifCenterList'),box=el('div','','dc-demo-notif');
+        box.append(sampleLabel());
+        const row=el('div','','notif-ep-item');
+        const body=el('div','','notif-ep-body');body.append(el('strong','פרק חדש: עיר האורות','notif-ep-title'),el('p','עונה 1 • פרק 1','notif-ep-sub'));
+        row.append(body,sampleButton('✕','directorNotifDelete','notif-del-btn'));
+        row.dataset.dcNotifDetail='';box.append(row);
+        fixture(list?.parentElement,box,[list,node.querySelector('#notifInstallSlot')]);
+        const install=el('div','','notif-install-card');
+        const label=el('strong','📲 התקן את Meir Director’s Cut כאפליקציה');label.dataset.vFixed='notif-install-title';
+        const installButton=sampleButton('📲 התקן עכשיו','directorNotifInstall','btn btn-sm btn-accent');installButton.dataset.vFixed='notif-install-button';installButton.dataset.dcInstall='';
+        const actions=el('div','','notif-clear-row');const clear=sampleButton('🧹 מחק הכל','directorNotifClear','btn btn-sm btn-danger');clear.dataset.vFixed='notif-clear-button';actions.append(clear);
+        install.append(label,installButton);box.prepend(install,actions);
+      }else if(key==='tonight'){
+        let fixtureHost;
+        const result=node.querySelector('#tonightResultBox');result?.classList.add('dc-hide-in-sample');
+        interact=action=>{
+          if(action!=='draw-tonight')return;
+          fixtureHost?.remove();fixtureHost=el('div','','tonight-result dc-fixture');
+          fixtureHost.append(sampleLabel(),el('strong','🎬 עיר האורות','tonight-pick-title'));
+          const open=sampleButton('פתח טריילר ופרטים','directorTonightDetails','btn btn-sm btn-primary');open.dataset.dcTonightDetail='';open.dataset.vKey='fixed-btn-open-tonight-pick';open.dataset.vCopy='';
+          const again=sampleButton('🎲 הגרל מחדש','directorTonightAgain','btn btn-sm btn-glass');again.dataset.dcTonightDraw='';again.dataset.vFixed='tonight-respin';
+          fixtureHost.append(open,again);node.querySelector('.tonight-bubble')?.append(fixtureHost);fixtureHost.scrollIntoView({block:'nearest'});
+        };
+        cleanup.push(()=>{fixtureHost?.remove();result?.classList.remove('dc-hide-in-sample');});
+      }else if(key==='legal'){
+        const close=node.querySelector('.modal-close-btn');close?.classList.add('dc-reveal-template');
+        cleanup.push(()=>close?.classList.remove('dc-reveal-template'));
+      }
+      return {node,interact,cleanup:()=>{for(const remove of cleanup)remove();}};
     }
   });
   const live=visualStudio.start;
-  visualStudio.start=working=>{studioSavedView=currentActiveView;studioSavedScroll=window.scrollY;live(working);};
+  visualStudio.start=working=>{studioSavedView=currentActiveView;studioSavedScroll=window.scrollY;showStudioPageSample(currentActiveView);live(working);};
   personalStudio=createSiteStudio({
     apply:()=>refreshStudioPresentation(),appearance:actualStudioDesign,readBase:()=>sharedSite,sharedBase:()=>sharedVerified,visual:visualStudio,
     async readPrevious(kind){
@@ -10168,8 +10293,8 @@ function applyCmsTheme(cms = state.cms) {
 function applyCmsToDom(lang = state.settings.lang, visual = actualStudioDesign()?.visual) {
   const cms = state.cms || DEFAULT_CMS_CONFIG;
   applyCmsTheme(cms);
-  document.querySelectorAll("[data-v-copy][data-i18n]").forEach(el=>{ const copy=I18N[lang]?.[el.dataset.i18n];if(copy&&!el.children.length)el.textContent=copy; });
-  document.querySelectorAll("[data-v-placeholder][data-i18n-placeholder]").forEach(el=>{const copy=I18N[lang]?.[el.dataset.i18nPlaceholder];if(copy)el.placeholder=copy;});
+  document.querySelectorAll("[data-v-copy][data-i18n]").forEach(el=>{ const copy=I18N[lang]?.[el.dataset.i18n];if(copy&&!el.children.length&&el.textContent!==copy)el.textContent=copy; });
+  document.querySelectorAll("[data-v-placeholder][data-i18n-placeholder]").forEach(el=>{const copy=I18N[lang]?.[el.dataset.i18nPlaceholder];if(copy&&el.placeholder!==copy)el.placeholder=copy;});
 
   if (cms.pageTitle) document.title = cms.pageTitle;
   document.querySelectorAll(".brand-cut-pill, .brand-cut-pill-lg").forEach(el => { if (cms.brandName) el.textContent = cms.brandName; });
@@ -10242,7 +10367,7 @@ function applyCmsToDom(lang = state.settings.lang, visual = actualStudioDesign()
   if (cms.authGate?.loginBtn) { const b = document.querySelector("#btnGoogleLoginGate [data-i18n]"); if (b) b.textContent = cms.authGate.loginBtn; }
   if (cms.authGate?.localBtn) { const b = document.querySelector("#btnContinueLocal [data-i18n]"); if (b) b.textContent = cms.authGate.localBtn; }
 
-  renderLegalCopyrightUI();
+  renderLegalCopyrightUI(lang);
   paintVisual(visual,lang);
 
 }

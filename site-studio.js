@@ -72,7 +72,7 @@ export function createSiteStudio({ readBase, appearance, sharedBase, publish, re
     // when the design displayed at entry matches the last confirmed public projection.
     baseVersion=resumed?resumed.baseVersion:record?version(record.baseSharedVersion):source&&same(clean(shown),clean(source.snapshot))?version(source.version):null;
     dirty=Boolean(resumed);
-    const note=dirty?'שינויים בתצוגה · עדיין לא נשמרו':record?'עריכה במכשיר הזה · השמירה הקודמת נטענה':'לחץ על פריט באתר כדי לערוך אותו. שמירה במכשיר לא משנה את האתר למבקרים.';
+    const note=dirty?'שינויים בתצוגה · עדיין לא נשמרו':record?'העיצוב השמור במכשיר נטען':'שמירה במכשיר אינה פרסום למבקרים';
     try{visual.start(working);status(note);controls();}
     catch(err){working=null;visual.stop();throw err;}
   }
@@ -129,7 +129,7 @@ export function createSiteStudio({ readBase, appearance, sharedBase, publish, re
   }
   function showTools(){
     if(!working)return;
-    const box=$('visualTools'); if(!box.open)box.show(); else box.close();
+    const box=$('visualTools'); if(!box.open){box.show();box.querySelector('button')?.focus();}else box.close();
   }
   function exportDesign(){
     const blob=new Blob([JSON.stringify({format:'mdc-inline-v1',snapshot:clean(working)},null,2)],{type:'application/json'});
