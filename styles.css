@@ -1069,21 +1069,38 @@ a.provider-chip:hover {
   scrollbar-width: thin; scroll-snap-type: x proximity;
 }
 .cw-card {
-  min-width: 265px; max-width: 285px; flex-shrink: 0;
+  width: min(100%, 285px); flex: none;
   scroll-snap-align: start;
   display: flex; gap: 11px; padding: 10px; border-radius: 16px;
   background: rgba(15, 23, 42, 0.85); border: 1px solid var(--border);
   transition: transform 0.16s ease, border-color 0.16s ease;
 }
 .cw-card:hover { transform: translateY(-2px); border-color: rgba(34, 211, 238, 0.55); }
-.cw-poster { width: 66px; height: 98px; border-radius: 10px; object-fit: cover; flex-shrink: 0; cursor: pointer; }
+.cw-poster {
+  width: clamp(40px, 25%, 66px); aspect-ratio: 33 / 49; align-self: flex-start;
+  border-radius: 10px; object-fit: cover; flex-shrink: 0; cursor: pointer;
+}
 .cw-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .cw-title { font-weight: 800; font-size: 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 .cw-meta { font-size: 0.74rem; color: #94a3b8; display: flex; justify-content: space-between; gap: 6px; }
 .cw-progress-track { height: 7px; border-radius: 999px; background: rgba(255, 255, 255, 0.1); overflow: hidden; }
 .cw-progress-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #06b6d4, #10b981); }
-.cw-actions { display: flex; gap: 6px; margin-top: auto; }
-.cw-actions .btn { flex: 1; padding: 5px 8px; font-size: 0.74rem; }
+/* Give the action and the episode code stable, separate rows. */
+.cw-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; }
+.cw-actions .btn {
+  min-inline-size: 0; min-block-size: 44px; padding: 5px 6px;
+  font-size: 0.78rem; line-height: 1.2; text-align: center; overflow-wrap: break-word;
+}
+.cw-actions .cw-mark-next {
+  flex: 1 1 6.5rem; flex-direction: column; gap: 2px; font-weight: 800;
+  background: linear-gradient(135deg, #5145cd, #4338ba);
+}
+.cw-mark-next > * { max-inline-size: 100%; }
+.cw-mark-next .cw-mark-episode {
+  overflow-wrap: break-word; font-variant-numeric: tabular-nums;
+}
+.cw-actions .cw-open-episodes { flex: 1 1 3.75rem; }
+.cw-actions .btn:focus-visible { outline: 2px solid #e0e7ff; outline-offset: -3px; }
 
 /* תג תיקון חיפוש חכם (AI + היגיון) */
 .ai-correction-banner {

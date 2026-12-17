@@ -6283,6 +6283,18 @@ function continueWatchingDisplay(prog){
     <span>${copyCaption('cw-next-label','הבא')}: <strong>${prog.nextInfo ? shownEpisode(prog.nextInfo,{slot:'cw-episode'}) : prog.pendingInfo ? `${copyCaption('cw-waiting','ממתין לפרק')} ${shownEpisode(prog.pendingInfo,{slot:'cw-episode'})}` : copyCaption('cw-up-to-date','מעודכן עד לפרק האחרון')}</strong></span>
   </div>`;
 }
+function continueWatchingActions(info, itemKey = null, epKey = null) {
+  const en = state.settings.lang === 'en';
+  const markAttrs = itemKey === null ? '' : ` data-cw-next="${escapeHtml(itemKey)}" data-cw-ep="${escapeHtml(epKey)}"`;
+  const openAttrs = itemKey === null ? '' : ` data-cw-open="${escapeHtml(itemKey)}"`;
+  return `<div class="cw-actions">
+    ${info ? `<button type="button" class="btn btn-primary cw-mark-next"${markAttrs}>
+      ${copyCaption('mark-next-episode', en ? '✓ Mark seen' : '✓ סמן כנצפה')}
+      ${shownEpisode(info,{slot:'cw-mark-next',sample:'cw-episode',className:'cw-mark-episode'})}
+    </button>` : ''}
+    <button type="button" class="btn btn-glass cw-open-episodes"${openAttrs}>${en ? 'Episodes' : 'פרקים'}</button>
+  </div>`;
+}
 function renderContinueWatchingSection(allItems) {
   const box = document.getElementById("continueWatchingSection");
   const strip = document.getElementById("continueWatchingStrip");
@@ -6310,10 +6322,7 @@ function renderContinueWatchingSection(allItems) {
         <div class="cw-title" data-cw-open="${escapeHtml(item.key)}" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
         ${continueWatchingDisplay(prog)}
         <div class="cw-progress-track"><div class="cw-progress-fill" style="width:${prog.pct}%"></div></div>
-        <div class="cw-actions">
-          ${prog.nextKey ? `<button type="button" class="btn btn-primary" data-cw-next="${escapeHtml(item.key)}" data-cw-ep="${escapeHtml(prog.nextKey)}">${copyCaption('mark-next-episode','✓ סמן וי')} (${shownEpisode(prog.nextInfo,{slot:'cw-mark-next'})})</button>` : ""}
-          <button type="button" class="btn btn-glass" data-cw-open="${escapeHtml(item.key)}">📺 פרקים</button>
-        </div>
+        ${continueWatchingActions(prog.nextKey ? prog.nextInfo : null, item.key, prog.nextKey)}
       </div>
     </div>
   `).join("");
@@ -10128,7 +10137,7 @@ function showStudioPageSample(view, variant){
     mount('libraryResultCount',libraryCountHtml(1));
     const cw=document.getElementById('continueWatchingSection');cw.classList.add('dc-reveal-template');remove.push(()=>cw.classList.remove('dc-reveal-template'));
     mount('cwSummaryBadge',activeShowCountHtml(1));
-    mount('continueWatchingStrip',`<div class="cw-card" data-dc-sample-bar=""><button type="button" class="btn btn-sm btn-glass cw-title">${title}</button>${continueWatchingDisplay({watchedCount:4,totalEps:16,pct:25,nextInfo:{season:1,ep:5}})}<div class="cw-progress-track"><div class="cw-progress-fill"></div></div><div class="cw-actions"><button type="button" class="btn btn-primary">${copyCaption('mark-next-episode','✓ סמן וי')} (${shownEpisode({season:1,ep:5},{slot:'cw-mark-next',sample:'cw-episode'})})</button></div></div>`);
+    mount('continueWatchingStrip',`<div class="cw-card" data-dc-sample-bar=""><img class="cw-poster" src="./icon.svg" alt=""><div class="cw-info"><button type="button" class="btn btn-sm btn-glass cw-title">${title}</button>${continueWatchingDisplay({watchedCount:4,totalEps:16,pct:25,nextInfo:{season:1,ep:5}})}<div class="cw-progress-track"><div class="cw-progress-fill"></div></div>${continueWatchingActions({season:1,ep:5})}</div></div>`);
   }
   if(view==='recs'){
     mount('recsTasteSummary','<p>✨ פרופיל טעם לדוגמה</p>');
