@@ -2255,7 +2255,7 @@ async function tmdbFetch(path, params = {}, timeoutMs = 0) {
 }
 
 async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 2200) {
-  const isGet = !options.method || options.method.toUpperCase() === "GET";
+  const isGet = (!options.method || options.method.toUpperCase() === "GET") && options.cache !== "no-store";
   if (isGet) {
     const cached = cacheGet(apiMemCache, url, 20 * 60 * 1000);
     if (cached) return cached;
@@ -5419,10 +5419,10 @@ async function fetchTvMazeEpisodes(item, seasonNum) {
       }
     }
   }
-  if (!(Number.isSafeInteger(showId) && showId > 0)) return [];
+  if (!(Number.isSafeInteger(showId) && showId > 0)) return null;
   const suffix = Number(seasonNum) === 0 ? "?specials=1" : "";
   const rows = await fetchJsonWithTimeout(`https://api.tvmaze.com/shows/${showId}/episodes${suffix}`, {}, 3200);
-  return Array.isArray(rows) ? rows.filter(ep => ep && (seasonNum !== 0 || ep.type !== "regular")) : [];
+  return Array.isArray(rows) ? rows.filter(ep => ep && (seasonNum !== 0 || ep.type !== "regular")) : null;
 }
 
 function tvMazeEpisodeFields(hit) {
@@ -5455,7 +5455,12 @@ const verifiedHebrewEpisodeOverviews = {
 };
 
 function verifiedEpisodeOverview(item, seasonNum, ep, lang) {
-  if (lang !== "he" || Number(seasonNum) !== 10 || !["31910", "tvm_488"].includes(String(item.id))) return null;
+  if (lang !== "he" || !["31910", "tvm_488"].includes(String(item.id))) return null;
+  if (Number(seasonNum) === 11 && ep.ep_num === 226 && ep.air_date === "2011-08-25") {
+    return { text: "בדרך לארץ הברק, הספינה של נארוטו נקלעת לסערה. כשהצוות יוצא ממנה, שודדי ים מנסים להטביע את הספינה וללכוד את אנשי הצוות. יאמאטו מגן על הספינה בטכניקת עץ, והצוות נמלט מתחת למים בכלי דמוי צוללת, שמתפרק עד מהרה. הם נסחפים למערה תת־ימית מתחת לאי שהשודדים השתלטו עליו. תושבי האי מצאו מקלט במערות, אך איש מהם לא שרד. נארוטו נשבע לנקום את מותם. בעזרת המעיינות החמים שמתחת לאי הוא מצליח לשגר את הספינה מלוע הר הגעש הרדום, ולהביס את השודדים.",
+      source: "tmdb", url: "https://www.themoviedb.org/tv/31910/season/11/episode/226", lang: "he", translated: true };
+  }
+  if (Number(seasonNum) !== 10) return null;
   const row = verifiedHebrewEpisodeOverviews[ep.ep_num];
   if (row?.[0] !== ep.air_date) return null;
   return { text: row[1], source: "tvmaze", url: `https://www.tvmaze.com/episodes/${row[2]}`, lang: "he", translated: true };
@@ -5479,35 +5484,61 @@ function nativeEpisodeOverview(candidate, lang) {
   return lang === "he" || candidate.lang === "en";
 }
 
+// MyMemory limits requests to 500 UTF-8 bytes. Split at word boundaries first
+// (and by code point for long tokens or text with no spaces), never by JS length.
+function episodeTranslationChunks(text, maxBytes) {
+  const encoder = new TextEncoder();
+  let chunk = "", size = 0;
+  const chunks = [];
+  for (const token of text.match(/\S+\s*/gu) || []) {
+    const bytes = encoder.encode(token).length;
+    if (chunk && size + bytes > maxBytes) { chunks.push(chunk.trim()); chunk = ""; size = 0; }
+    if (bytes <= maxBytes) { chunk += token; size += bytes; continue; }
+    for (const char of token) {
+      const length = encoder.encode(char).length;
+      if (size + length > maxBytes) { chunks.push(chunk.trim()); chunk = ""; size = 0; }
+      chunk += char; size += length;
+    }
+  }
+  if (chunk.trim()) chunks.push(chunk.trim());
+  return chunks.filter(Boolean);
+}
+
 async function translateEpisodeOverview(candidate, lang, isCurrent) {
   const text = candidate.text;
-  const key = `ep-overview-v1:${lang}:${text}`;
+  const key = `ep-overview-v2:${lang}:${text}`;
   const cached = transLocalCache[key];
   if (typeof cached === "string" && episodeOverviewMatchesLanguage(cached, lang)) return cached;
   if (!navigator.onLine) return "";
+  const source = /^[a-z]{2}$/.test(candidate.lang || "") && candidate.lang !== lang ? candidate.lang : "auto";
   const target = lang === "he" ? "iw" : "en";
-  const source = /^(?:en|he|[a-z]{2})$/.test(candidate.lang || "") && candidate.lang !== lang ? candidate.lang : "auto";
+  const usable = (value, input) => typeof value === "string" && episodeOverviewMatchesLanguage(value, lang)
+    && episodeTextKey(value) !== episodeTextKey(input) && !/MYMEMORY WARNING/i.test(value);
   const parts = text.replace(/\r\n?|[\u2028\u2029]/gu, "\n").split(/(\n+)/u);
   for (let i = 0; i < parts.length; i += 2) {
     if (!parts[i].trim()) continue;
-    const chunks = parts[i].match(/.{1,900}(?:\s|$)|.{1,900}/gu) || [];
     const translated = [];
-    for (const chunk of chunks) {
+    for (const piece of episodeTranslationChunks(parts[i], 1500)) {
       if (!isCurrent()) return "";
-      const piece = chunk.trim();
-      if (!piece) continue;
       const params = new URLSearchParams({ client: "gtx", sl: source, tl: target, dt: "t", q: piece });
-      const result = await fetchJsonWithTimeout(`https://translate.googleapis.com/translate_a/single?${params}`, {}, 2800);
+      const result = await fetchJsonWithTimeout(`https://translate.googleapis.com/translate_a/single?${params}`, { cache: "no-store" }, 3200);
+      if (!isCurrent()) return "";
       let out = Array.isArray(result?.[0]) ? result[0].map(segment => typeof segment?.[0] === "string" ? segment[0] : "").join("").trim() : "";
-      if (out && !episodeOverviewMatchesLanguage(out, lang)) out = "";
-      if (!out && isCurrent() && source !== "auto" && new TextEncoder().encode(piece).length <= 490) {
-        const args = new URLSearchParams({ q: piece, langpair: `${source}|${lang}` });
-        const backup = await fetchJsonWithTimeout(`https://api.mymemory.translated.net/get?${args}`, {}, 2300);
-        const value = backup?.responseData?.translatedText;
-        if (Number(backup?.responseStatus) === 200 && !backup.quotaFinished && typeof value === "string"
-          && !/MYMEMORY WARNING/i.test(value) && episodeOverviewMatchesLanguage(value, lang)) out = tvMazeEpisodeText(value);
+      if (!usable(out, piece)) {
+        const detected = String(result?.[2] || "").replace(/^iw$/, "he");
+        const backupSource = source !== "auto" ? source : /^[a-z]{2}$/.test(detected) ? detected : "";
+        if (!backupSource || backupSource === lang) return "";
+        const backupText = [];
+        for (const segment of episodeTranslationChunks(piece, 480)) {
+          const args = new URLSearchParams({ q: segment, langpair: `${backupSource}|${lang}` });
+          const backup = await fetchJsonWithTimeout(`https://api.mymemory.translated.net/get?${args}`, { cache: "no-store" }, 3000);
+          if (!isCurrent()) return "";
+          const value = tvMazeEpisodeText(backup?.responseData?.translatedText);
+          if (Number(backup?.responseStatus) !== 200 || backup.quotaFinished || !usable(value, segment)) return "";
+          backupText.push(value);
+        }
+        out = backupText.join(" ");
       }
-      if (!out || (lang === "en" && episodeTextKey(out) === episodeTextKey(piece))) return "";
       translated.push(out);
     }
     parts[i] = translated.join(" ");
@@ -5519,15 +5550,20 @@ async function translateEpisodeOverview(candidate, lang, isCurrent) {
   return out;
 }
 
-function renderEpisodeOverview(ep, overviewId, pending = false) {
-  const status = pending ? searchLanguage("מתרגם את תיאור הפרק…", "Translating episode description…")
-    : searchLanguage("תיאור הפרק אינו זמין כרגע בשפת האתר.", "Episode description is not available right now in the site language.");
-  if (!ep?.text) return `<p class="ep-overview-missing">${status}</p>`;
+function renderEpisodeOverview(ep, overviewId, status = "missing") {
+  const retry = `<button type="button" class="ep-overview-retry btn btn-glass btn-sm" data-retry-overview>${searchLanguage("נסה שוב", "Retry")}</button>`;
+  const message = status === "pending" ? searchLanguage("מתרגם את תיאור הפרק…", "Translating episode description…")
+    : status === "lookup" ? searchLanguage("מחפש תיאור לפרק…", "Looking for an episode description…")
+    : status === "lookup-failed" ? searchLanguage("לא הצלחנו לבדוק את מקורות התיאור כרגע.", "Could not check the description sources right now.")
+    : searchLanguage("לא נמצא תיאור לפרק במקורות הזמינים.", "No episode description was found in the available sources.");
+  if (!ep?.text) return `<p class="ep-overview-missing" role="status">${message}</p>${status === "lookup-failed" ? retry : ""}`;
+  const originalNotice = status === "original" ? `<p class="ep-overview-missing" role="status">${searchLanguage("התרגום לא הצליח כרגע. מוצג התיאור המקורי.", "Translation did not finish. Showing the original description.")}</p>${retry}` : "";
   const read = searchLanguage("הרחב את התיאור", "Expand description");
   const less = searchLanguage("צמצם את התיאור", "Collapse description");
   const source = ep.source === "tvmaze"
-    ? `<p class="ep-overview-source">${ep.translated ? searchLanguage("תרגום של ", "Translated from ") : ""}<bdi dir="ltr"><a href="${escapeHtml(ep.url)}" target="_blank" rel="noopener noreferrer">TVmaze</a> · <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener noreferrer">CC BY-SA</a></bdi></p>` : "";
-  return `<p id="${overviewId}" class="ep-overview ep-overview-text" dir="auto">${escapeHtml(ep.text)}</p>
+    ? `<p class="ep-overview-source">${ep.translated ? searchLanguage("תרגום של ", "Translated from ") : ""}<bdi dir="ltr"><a href="${escapeHtml(ep.url)}" target="_blank" rel="noopener noreferrer">TVmaze</a> · <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener noreferrer">CC BY-SA</a></bdi></p>` : ep.source === "tmdb" && ep.url
+      ? `<p class="ep-overview-source">${searchLanguage("תרגום של ", "Translated from ")}<a href="${escapeHtml(ep.url)}" target="_blank" rel="noopener noreferrer">TMDB</a></p>` : "";
+  return `${originalNotice}<p id="${overviewId}" class="ep-overview ep-overview-text" dir="auto">${escapeHtml(ep.text)}</p>
     <button type="button" class="ep-description-action" aria-expanded="false" aria-controls="${overviewId}" aria-label="${read}" title="${read}" data-expand-label="${read}" data-collapse-label="${less}" hidden><svg class="ep-description-chevron" aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="m3.5 6 4.5 4.5L12.5 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>${source}`;
 }
 
@@ -5562,21 +5598,62 @@ function bindEpisodeOverviewDisclosure(slot, observer) {
   text.refreshEpisodeDisclosure = refresh;
 }
 
+function uniqueEpisodeOverviewCandidates(candidates) {
+  const unique = new Map();
+  for (const candidate of candidates.filter(c => c.text)) {
+    const key = episodeTextKey(candidate.text);
+    if (!unique.has(key) || (!unique.get(key).lang && candidate.lang)) unique.set(key, candidate);
+  }
+  return [...unique.values()];
+}
+
 async function localizePendingEpisodeOverviews(pending, lang, isCurrent, observer) {
   let i = 0;
-  const worker = async () => {
-    while (isCurrent() && i < pending.length) {
-      const { slot, overviewId, candidates } = pending[i++];
-      let localized = null;
-      for (const candidate of candidates) {
-        if (!isCurrent()) return;
-        const text = await translateEpisodeOverview(candidate, lang, isCurrent);
-        if (text) { localized = { ...candidate, text, lang, translated: true }; break; }
+  const resolve = async row => {
+    const { slot, overviewId, candidates, getAlternatives } = row;
+    if (!isCurrent() || !slot?.isConnected) return;
+    const current = () => isCurrent() && slot.isConnected;
+    // Keep the source visible during a manual retry, including when offline.
+    const retryButton = slot.querySelector("[data-retry-overview]");
+    if (retryButton) { retryButton.disabled = true; retryButton.setAttribute("aria-busy", "true"); }
+    const attempted = new Set();
+    const localize = async rows => {
+      const native = rows.find(candidate => nativeEpisodeOverview(candidate, lang));
+      if (native) return native;
+      for (const candidate of rows) {
+        if (!current()) return null;
+        const key = `${episodeTextKey(candidate.text)}:${candidate.lang || ""}`;
+        if (attempted.has(key)) continue;
+        attempted.add(key);
+        const text = await translateEpisodeOverview(candidate, lang, current);
+        if (text) return { ...candidate, text, lang, translated: true };
       }
-      if (!isCurrent() || !slot?.isConnected) return;
-      slot.innerHTML = renderEpisodeOverview(localized, overviewId);
-      bindEpisodeOverviewDisclosure(slot, observer);
+      return null;
+    };
+    let localized = await localize(candidates);
+    let alternatives = { rows: [], complete: false };
+    if (!localized && current() && navigator.onLine) {
+      alternatives = await getAlternatives().catch(() => alternatives);
+      if (current()) localized = await localize(alternatives.rows);
     }
+    if (!current()) return;
+    const original = row.original ||= candidates[0] || alternatives.rows[0];
+    if (localized || !original || !retryButton) {
+      // Unobserve removed text before binding the replacement.
+      const oldText = slot.querySelector(".ep-overview-text");
+      if (oldText) observer?.unobserve(oldText);
+      slot.innerHTML = renderEpisodeOverview(localized || original, overviewId,
+        localized ? "ready" : original ? "original" : alternatives.complete ? "missing" : "lookup-failed");
+      bindEpisodeOverviewDisclosure(slot, observer);
+    } else {
+      retryButton.disabled = false;
+      retryButton.removeAttribute("aria-busy");
+      return;
+    }
+    slot.querySelector("[data-retry-overview]")?.addEventListener("click", () => resolve(row));
+  };
+  const worker = async () => {
+    while (isCurrent() && i < pending.length) await resolve(pending[i++]);
   };
   await Promise.all(Array.from({ length: Math.min(3, pending.length) }, worker));
 }
@@ -5645,14 +5722,14 @@ async function loadSeasonEpisodes(item, seasonNum, opts = {}) {
   const seasonPath = `/tv/${item.id}/season/${seasonNum}`;
   const tmdbSeason = async language => {
     const data = await tmdbFetch(seasonPath, { language }, 4000).catch(() => null);
-    return Array.isArray(data?.episodes) ? data.episodes.filter(ep => Number.isSafeInteger(ep?.episode_number) && ep.episode_number > 0) : [];
+    return Array.isArray(data?.episodes) ? data.episodes.filter(ep => Number.isSafeInteger(ep?.episode_number) && ep.episode_number > 0) : null;
   };
   if (hasTmdb) {
-    const primary = await tmdbSeason(lang === "he" ? "he-IL" : "en-US");
+    const primary = await tmdbSeason(lang === "he" ? "he-IL" : "en-US") || [];
     if (!isCurrent()) return;
     const needsEnglish = lang !== "en" && (!primary.length || primary.some(ep =>
       isGenericEpisodeTitle(ep.name, ep.episode_number) || !episodeOverviewMatchesLanguage(usableEpisodeOverview(ep.overview, ep.episode_number, ep.name), lang)));
-    const english = needsEnglish ? await tmdbSeason("en-US") : [];
+    const english = needsEnglish ? await tmdbSeason("en-US") || [] : [];
     if (!isCurrent()) return;
     const localMap = new Map(primary.map(ep => [ep.episode_number, ep]));
     const enMap = new Map(english.map(ep => [ep.episode_number, ep]));
@@ -5679,11 +5756,18 @@ async function loadSeasonEpisodes(item, seasonNum, opts = {}) {
 
   const originalLang = String(item.original_language || "").toLowerCase();
   const tvMazeNeeded = navigator.onLine && (!episodes.length || episodes.some(ep => !ep.overview || isGenericEpisodeTitle(ep.name, ep.ep_num)));
-  const originalNeeded = hasTmdb && episodes.some(ep => !ep.overview) && /^[a-z]{2}$/.test(originalLang) && !["he", "en"].includes(originalLang);
-  const [tvMaze, original] = await Promise.all([
-    tvMazeNeeded ? fetchTvMazeEpisodes(item, seasonNum).catch(() => []) : [],
-    originalNeeded ? tmdbSeason(originalLang) : []
+  const hasOriginalLocale = hasTmdb && /^[a-z]{2}$/.test(originalLang) && !["he", "en"].includes(originalLang);
+  const originalNeeded = hasOriginalLocale && episodes.some(ep => !ep.overview);
+  let tvMazeRequest, originalRequest;
+  const getTvMaze = () => tvMazeRequest ||= fetchTvMazeEpisodes(item, seasonNum).catch(() => null);
+  const getOriginal = () => originalRequest ||= tmdbSeason(originalLang);
+  const [tvMazeResult, originalResult] = await Promise.all([
+    tvMazeNeeded ? getTvMaze() : null,
+    originalNeeded ? getOriginal() : null
   ]);
+  if (tvMazeNeeded && !tvMazeResult) tvMazeRequest = null;
+  if (originalNeeded && !originalResult) originalRequest = null;
+  const tvMaze = tvMazeResult || [], original = originalResult || [];
   if (!isCurrent()) return;
   const originalMap = new Map(original.map(ep => [ep.episode_number, ep]));
   const metaSeason = (item.seasons_meta || []).find(s => Number(s.season_number) === Number(seasonNum));
@@ -5789,13 +5873,37 @@ async function loadSeasonEpisodes(item, seasonNum, opts = {}) {
   const lastInfo = getContinueWatchingAnchorInfo(item);
   const nextInfo = getNextEpisodeAfter(item, lastInfo);
 
+  const getAlternativesForEpisode = async ep => {
+    if (!hasCatalogEpisodes) return { rows: [], complete: false };
+    const [tmdbDetail, mazeRows, originalRows] = await Promise.all([
+      hasTmdb ? tmdbFetch(`${seasonPath}/episode/${ep.ep_num}/translations`, {}, 3200).catch(() => null) : null,
+      getTvMaze(),
+      hasOriginalLocale ? getOriginal() : null
+    ]);
+    if (!mazeRows) tvMazeRequest = null;
+    if (!originalRows) originalRequest = null;
+    const details = Array.isArray(tmdbDetail?.translations) ? tmdbDetail.translations : null;
+    const hit = tvMazeEpisodeFields(matchingTvMazeEpisode(ep, episodes, mazeRows || []));
+    const originalEpisode = originalRows?.find(row => row.episode_number === ep.ep_num && (!row.air_date || !ep.air_date || row.air_date === ep.air_date));
+    const clean = text => usableEpisodeOverview(text, ep.ep_num, ep.name, ep.en_name, ep.match_name, originalEpisode?.name);
+    const localeRank = code => code === lang ? 0 : code === "en" ? 1 : code === originalLang ? 2 : 3;
+    const rows = uniqueEpisodeOverviewCandidates([
+      ...(details || []).map(r => ({ text: clean(r?.data?.overview), lang: r?.iso_639_1, source: "tmdb" }))
+        .sort((a, b) => localeRank(a.lang) - localeRank(b.lang)),
+      { text: clean(hit.overview), lang: "en", source: "tvmaze", url: hit.overview_url },
+      { text: clean(originalEpisode?.overview), lang: originalLang, source: "tmdb" }
+    ]);
+    // Check the application's catalogs without claiming absence after a failed request.
+    const complete = Boolean(mazeRows) && (!hasTmdb || Boolean(details))
+      && (!hasOriginalLocale || Boolean(originalRows));
+    return { rows, complete };
+  };
   const pendingOverviews = [];
   const localizedOverviews = episodes.map(ep => {
     const candidates = (ep.overview_candidates || [{ text: ep.overview, lang: "en", source: ep.overview_source, url: ep.overview_url }]).filter(c => c.text);
     const native = candidates.find(c => nativeEpisodeOverview(c, lang));
     const known = native || verifiedEpisodeOverview(item, seasonNum, ep, lang);
-    const unique = candidates.filter((candidate, index) => candidates.findIndex(other => other.text === candidate.text) === index);
-    return { known, candidates: unique };
+    return { known, candidates: uniqueEpisodeOverviewCandidates(candidates) };
   });
 
   container.innerHTML = `
@@ -5816,8 +5924,8 @@ async function loadSeasonEpisodes(item, seasonNum, opts = {}) {
       const showEnSub = ep.en_name && ep.en_name.toLowerCase() !== ep.name.toLowerCase();
       const { known, candidates } = localizedOverviews[index];
       const overviewId = `ep-overview-${index}`;
-      const pending = !known && candidates.length > 0;
-      if (pending) pendingOverviews.push({ index, overviewId, candidates });
+      if (!known && hasCatalogEpisodes) pendingOverviews.push({ index, overviewId, candidates, getAlternatives: () => getAlternativesForEpisode(ep) });
+      const overviewStatus = known ? "ready" : candidates.length ? "pending" : hasCatalogEpisodes ? "lookup" : "lookup-failed";
       return `
         <div class="episode-row ep-disclosure-row ${checked ? "ep-watched" : ""} ${isLastMarked ? "ep-last-watched" : ""} ${isNextUp ? "ep-next-up" : ""}">
           <label class="ep-check-target">
@@ -5825,7 +5933,7 @@ async function loadSeasonEpisodes(item, seasonNum, opts = {}) {
           </label>
           <div class="ep-info">
             <div class="ep-title" dir="auto">${shownValue('episode-only',ep.ep_num,'',{slot:'episode-row-number',sample:`episode-row-${seasonNum}-${ep.ep_num}`,className:'ep-num-tag'})}${isNextUp ? `<span class="ep-next-badge">▶️ הבא</span>` : ""} ${escapeHtml(ep.name)}${showEnSub ? ` <span class="ep-en-sub" dir="ltr">(${escapeHtml(ep.en_name)})</span>` : ""}</div>
-            <div class="ep-description" data-overview-index="${index}">${renderEpisodeOverview(known, overviewId, pending)}</div>
+            <div class="ep-description" data-overview-index="${index}">${renderEpisodeOverview(known, overviewId, overviewStatus)}</div>
             <div class="ep-meta">${ep.air_date ? `${shownValue('date',ep.air_date,'',{slot:'episode-row-date',sample:`episode-row-date-${seasonNum}-${ep.ep_num}`})} • ` : ''}${shownDuration(ep.runtime,'episode-row-runtime')}</div>
           </div>
         </div>
@@ -5838,7 +5946,12 @@ async function loadSeasonEpisodes(item, seasonNum, opts = {}) {
   }) : null;
   episodeOverviewObserver = observer;
   const overviewSlots = container.querySelectorAll("[data-overview-index]");
-  overviewSlots.forEach(slot => bindEpisodeOverviewDisclosure(slot, observer));
+  overviewSlots.forEach(slot => {
+    bindEpisodeOverviewDisclosure(slot, observer);
+    if (!hasCatalogEpisodes) slot.querySelector("[data-retry-overview]")?.addEventListener("click", () => {
+      if (isCurrent()) loadSeasonEpisodes(item, seasonNum, opts);
+    });
+  });
   localizePendingEpisodeOverviews(pendingOverviews.map(row => ({ ...row, slot: overviewSlots[row.index] })), lang, isCurrent, observer);
 
   renderModalQuickNextBar(item);

@@ -1,5 +1,5 @@
-// גרסה 5.12.3 — Meir Director's Cut (Live Data Preview)
-const CACHE_NAME = 'MeirDirectorsCut-v5.12.3';
+// גרסה 5.12.4 — Meir Director's Cut (Live Data Preview)
+const CACHE_NAME = 'MeirDirectorsCut-v5.12.4';
 const ADLIST_CACHE_NAME = 'MeirDirectorsCut-AdLists-v1';
 let adBlockEnabled = true;
 let uboStrictMode = true;
