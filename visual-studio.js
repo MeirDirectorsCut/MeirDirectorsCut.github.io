@@ -1,4 +1,5 @@
 // Shared presentation editor. The only saved data is the small, typed appearance schema below.
+import { cleanFormats, formatControls, displayKinds, isDisplaySample, displaySampleValues, displaySource, setDisplaySampleValue, paintDisplay, clearDisplaySamples } from './display-format.js';
 const entry = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
 const HEX = /^#[0-9a-f]{6}$/i;
 const KEYS = /^[a-z][a-z0-9-]{0,51}$/;
@@ -32,7 +33,8 @@ export function cleanVisual(value) {
     if (INT(o.stroke,0,6)) out.stroke=o.stroke;
     if (Object.keys(out).length && Object.keys(objects).length<450) objects[key] = out;
   }
-  return { logo: safeImage(raw.logo), objects };
+  const formats=cleanFormats(raw.formats);
+  return { logo: safeImage(raw.logo), objects, ...(Object.keys(formats).length?{formats}:{}) };
 }
 const sections = ['discover','library','recs','search','stats','account'];
 const previewOverlays={gate:'authGate',legal:'legalModalOverlay',tonight:'tonightModalOverlay',notifications:'notifModalOverlay',share:'shareModalOverlay',detail:null, install:'pwaInstallBanner'};
@@ -195,7 +197,7 @@ function watchTemplates(){
 }
 let baseline = new WeakMap();
 export function paintVisual(visual, lang) {
-  previousVisual=visual;previousLang=lang;watchTemplates();registerLiveTemplates();
+  previousVisual=visual;previousLang=lang;watchTemplates();registerLiveTemplates();paintDisplay(visual,lang);
   const objects = entry(visual?.objects);
   for (const el of document.querySelectorAll('[data-v-key]')) {
     if(el.closest(protectedUi))continue;
@@ -229,6 +231,8 @@ export function createVisualStudio({repaint, renderRestore, switchView, view, la
   const overlayRoot='.modal-overlay,.auth-gate,#pwaInstallBanner';
   registerVisualMarkup();
   let draft=null, selected=null, targetEl=null, focusBefore=null, editLang='he', interact=false;
+  const shareDefaults={title:'עיר האורות',release_year:2026,number_of_seasons:2,number_of_episodes:16,total_runtime_mins:137,rating:8.4};
+  let shareSample={...shareDefaults};
   let windows=[], originalLayers=[], expanded=new Map(), tabStops=new Set(), openedTargets=new Set();
   let fieldHost=fields, activeOpenChoice=null;
   const active=()=>Boolean(draft);
@@ -248,7 +252,7 @@ export function createVisualStudio({repaint, renderRestore, switchView, view, la
     document.documentElement.style.setProperty('--dc-root-bottom', window.innerWidth<=760 ? `${sheet}px` : '0px');
   };
   const resize=new ResizeObserver(measure);resize.observe(toolbar);resize.observe(inspector);
-  function draw(){ if(active()) {repaint(draft, editLang);syncTargets();} }
+  function draw(){ if(active()) {repaint(draft, editLang, shareSample);syncTargets();} }
   function button(text, run){ const n=mk('button',text,'dc-btn'); n.type='button'; n.addEventListener('click',run); return n; }
   function disclosure(text){const box=mk('details');box.append(mk('summary',text));const group=mk('div',null,'dc-detail-grid');box.append(group);fields.append(box);return group;}
   function visible(el){return el?.isConnected&&el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden'&&!el.closest('.dc-underlay,[inert]')&&!el.closest(protectedUi);}
@@ -258,14 +262,16 @@ export function createVisualStudio({repaint, renderRestore, switchView, view, la
     const input=mk(type==='textarea'?'textarea':type==='select'?'select':'input',null,type==='checkbox'?'':'input-glass');
     if(input.tagName==='INPUT') input.type=type;
     if (options.list) for (const [k,name] of options.list) input.add(new Option(name,k));
-    if (options.max) { if(type==='number') input.max=options.max; else input.maxLength=options.max; }
+    if (options.max!==undefined) { if(type==='number'||type==='date') input.max=options.max; else input.maxLength=options.max; }
+    if (options.step!==undefined) input.step=options.step;
     if (options.min!==undefined) input.min=options.min;
     if(type==='checkbox') input.checked=value===true;
     else input.value=value??'';
     input.addEventListener('input',()=>{
       if(!input.checkValidity()) return;
       set(type==='checkbox'?input.checked:type==='number'?(input.value===''?undefined:Number(input.value)):input.value);
-      onDirty(); draw();
+      if(!options.sampleOnly)onDirty();
+      draw();
     });
     l.append(input); fieldHost.append(l); return input;
   }
@@ -286,6 +292,8 @@ export function createVisualStudio({repaint, renderRestore, switchView, view, la
       if(activeOpenChoice)actions.append(button(openCaption(activeOpenChoice),()=>activateOpening(activeOpenChoice)));
       const parent=target.parentElement?.closest('[data-v-key]');
       if(parent&&parent!==topWindow()?.node&&visible(parent))actions.append(button('בחר רכיב עוטף',()=>open(parent.dataset.vKey,parent)));
+      const derived=target.querySelectorAll('[data-display-kind]');
+      if(!target.dataset.displayKind&&derived.length===1&&visible(derived[0]))actions.append(button('ערוך ערך או פורמט',()=>open(derived[0].dataset.vKey,derived[0],{focus:true})));
     }
     actions.hidden=!actions.childElementCount;
     const brand=draft.brand, style=draft.style;
@@ -321,10 +329,23 @@ export function createVisualStudio({repaint, renderRestore, switchView, view, la
       field.placeholder='https://example.com/logo.png';
     } else if(key==='share-art'){
       const p=draft.visual.objects[key] ||= {};
-      fields.append(mk('p','הצבעים חלים גם על תמונת ה־PNG. שם הכותר והתמונה נשארים לפי התוכן שתבחר לשתף.','dc-note dc-full'));
+      fields.append(mk('p','הצבעים והפורמט המספרי חלים גם על תמונת ה־PNG. הנתונים האמיתיים נקבעים לפי הכותר שתבחר לשתף.','dc-note dc-full'));
       for(const [k,label,original] of [['bg','רקע בתמונה','#080c17'],['border','צבע הדגשה בתמונה','#fbbf24'],['text','שם הכותר בתמונה','#ffffff']]){
         const field=addField(label,'color',p[k]||original,put(p,k));field.parentElement.append(button('איפוס',()=>{delete p[k];onDirty();draw();field.value=original;}));
       }
+      const lang=editLang;
+      fieldHost=disclosure('פורמט מספרי בתמונה');
+      for(const field of ['number','duration','rating'].flatMap(k=>formatControls[k])){
+        addField(field.title,'select',draft.visual.formats?.[lang]?.[field.key]||'',(value)=>put(((draft.visual.formats||={})[lang]||={}),field.key)(value),field);
+      }
+      fieldHost=mk('fieldset',null,'dc-format-group dc-sample-group dc-full');
+      fieldHost.append(mk('legend','ערכים לדוגמה · לא נשמרים'));fields.append(fieldHost);
+      for(const [k,label,type,min,max,step] of [
+        ['title','שם כותר לדוגמה','text',undefined,80,undefined],['release_year','שנת יציאה לדוגמה','number',1888,2200,1],
+        ['number_of_seasons','מספר עונות לדוגמה','number',1,9999,1],['number_of_episodes','מספר פרקים לדוגמה','number',1,99999,1],
+        ['total_runtime_mins','דקות לדוגמה','number',0,999999,1],['rating','ציון TMDB לדוגמה','number',0,10,'any']
+      ]) addField(label,type,shareSample[k],v=>{shareSample[k]=v===undefined||v===''?shareDefaults[k]:v;},{min,max,step,sampleOnly:true});
+      fieldHost.append(button('אפס ערכי דוגמה',()=>{shareSample={...shareDefaults};draw();open(key,target,{scroll:false});}));fieldHost=fields;
     } else if(key==='announcement'){
       addField('הצג פס הודעה','checkbox',brand.announcementVisible,v=>{brand.announcementVisible=v;});
       addField('טקסט ההודעה','textarea',brand.announcement,v=>{brand.announcement=v;},{max:400});
@@ -359,6 +380,45 @@ export function createVisualStudio({repaint, renderRestore, switchView, view, la
       if(draft.catalog.length>1)fields.append(button('הסר כותר מהקטלוג',()=>{if(draft.catalog.length===1)return;draft.catalog.splice(index,1);onDirty();open('starter');}));
     } else if(target){
       const p=draft.visual.objects[key] ||= {};
+      const shape=displayKinds[target.dataset.displayKind];
+      if(shape){
+        const allSpec=formatControls[shape.group]||[], lang=editLang;
+        const only=target.dataset.displayKind;
+        const spec=only==='season-only'?allSpec.filter(x=>['seasonPrefix','padding'].includes(x.key)):only==='episode-only'?allSpec.filter(x=>['episodePrefix','padding'].includes(x.key)):allSpec;
+        const pFormats=()=>((draft.visual.formats ||= {})[lang] ||= {});
+        if(spec.length){
+          fieldHost=mk('fieldset',null,'dc-format-group dc-full');
+          fieldHost.append(mk('legend',`פורמט שמור · ${lang==='he'?'עברית':'English'}`));fields.append(fieldHost);
+          for(const field of spec){
+            const input=addField(field.title,field.list?'select':'text',draft.visual.formats?.[lang]?.[field.key]??(only==='season-only'&&field.key==='seasonPrefix'?(lang==='en'?'Season ':'עונה '):field.default)??'',v=>{
+              if(field.list&&!v)delete pFormats()[field.key];else pFormats()[field.key]=v;
+            },field);
+            if(!field.list)input.dir='auto';
+          }
+          fieldHost.append(mk('p',shape.group==='episode'?'חל על תגי העונה והפרק באתר בשפה הנבחרת. אפשר להשאיר את הכיתוב ריק.':'חל על ערכים מסוג זה באתר בשפה הנבחרת. הערכים עצמם לא משתנים.','dc-note'));
+          fieldHost.append(button('אפס פורמט לברירת מחדל',()=>{for(const field of allSpec)delete pFormats()[field.key];onDirty();draw();open(key,target,{scroll:false});}));
+        }
+        if(isDisplaySample(target)){
+          fieldHost=mk('fieldset',null,'dc-format-group dc-sample-group dc-full');
+          fieldHost.append(mk('legend','ערכים לדוגמה · לא נשמרים'));fields.append(fieldHost);
+          const values=displaySampleValues(target);
+          for(const [i,field] of shape.fields.entries()){
+            const value=values[i], opts={...field,sampleOnly:true};
+            if(shape.group==='rating'){
+              const scale=Number(values[1]);if(scale>0)opts.max=scale;
+            }
+            const input=addField(field.title,field.type,shape.group==='rating'?String(value??'').replace(/%$/,''):value,v=>{
+              setDisplaySampleValue(target,i,v!==undefined&&v!==''&&shape.group==='rating'&&String(displaySource(target)[0]).endsWith('%')?`${v}%`:v);
+            },opts);
+            input.dir='ltr';
+          }
+          if(shape.group==='episode')fieldHost.append(mk('p','המספרים כאן הם להדגמה. לתיקון צפייה: צא מהעריכה, פתח את הסדרה ובחר עונה. הסר את הווי מהפרק הלא נכון וסמן את הפרק הנכון.','dc-note'));
+          fieldHost.append(button('אפס ערכי דוגמה',()=>{shape.fields.forEach((_,i)=>setDisplaySampleValue(target,i,undefined));draw();open(key,target,{scroll:false});}));
+        }else fields.append(mk('p','הערך הזה מחושב או מגיע ממקור הנתונים. עריכת העיצוב לא משנה אותו.','dc-note'));
+        fieldHost=fields;
+      }else if(target.hasAttribute('data-title-primary')||target.hasAttribute('data-title-secondary')||target.matches('.cast-name,.cast-char,.ep-overview,.notif-ep-title,.cw-title')){
+        fields.append(mk('p','זהו תוכן שמגיע מהקטלוג או מהספרייה. כאן אפשר לשנות את המראה, לא להחליף את הנתון עצמו.','dc-note'));
+      }
       if(target.hasAttribute('data-v-copy')||target.hasAttribute('data-v-placeholder')){
         const original=baseline.get(target)?.text;
         const field=addField(editLang==='en'?'טקסט באנגלית':'טקסט בעברית','textarea',p[editLang],put(p,editLang),{max:240});
@@ -368,6 +428,7 @@ export function createVisualStudio({repaint, renderRestore, switchView, view, la
       }
       if(target.matches('select')){
         const options=[...target.options].filter(o=>o.dataset.vKey);
+        if(computedOptions.has(target.id))fields.append(mk('p','ערכי הסף וקודי המסנן נקבעים לפי מקור הנתונים. עריכת העיצוב לא משנה את תוצאות הסינון.','dc-note'));
         if(options.length){
           fieldHost=disclosure('כיתובי אפשרויות בתפריט');
           if(options.length>25)fieldHost.append(mk('p','מוצגות אפשרויות מערכת קבועות בלבד. ערכי התפריט לא משתנים.','dc-note'));
@@ -394,7 +455,7 @@ export function createVisualStudio({repaint, renderRestore, switchView, view, la
       const count=[...document.querySelectorAll(`[data-v-key="${esc(key)}"]`)].filter(visible).length;
       if(count>1||key.startsWith('template-'))fieldHost.append(mk('p','זהו עיצוב תבנית: השינוי חל גם על רכיבים אחרים מאותו סוג.','dc-note dc-full'));
       fieldHost.append(button('אפס עריכה לפריט',()=>{delete draft.visual.objects[key];onDirty();draw();open(key,target,{scroll:false});}));
-      if(!fields.querySelector(':scope > label'))fields.querySelector(':scope > details').open=true;
+      if(!fields.querySelector(':scope > label,:scope > fieldset'))fields.querySelector(':scope > details').open=true;
     }
     fieldHost=fields;layout(true);fields.scrollTop=0;
     if(focus)(fields.querySelector('input,textarea,summary,button,select')||$('visualInspectClose')).focus({preventScroll:true});
@@ -542,7 +603,7 @@ export function createVisualStudio({repaint, renderRestore, switchView, view, la
   }
   function stop(){
     if(!active())return;
-    clearInspector(false);while(windows.length)unwind();draft=null;editorPaint=null;toolbar.hidden=true;closeExtras();
+    clearInspector(false);while(windows.length)unwind();clearDisplaySamples();shareSample={...shareDefaults};draft=null;editorPaint=null;toolbar.hidden=true;closeExtras();
     for(const layer of originalLayers)layer.classList.remove('dc-underlay');originalLayers=[];
     for(const [el,open] of expanded)el.open=open;expanded.clear();
     for(const el of tabStops)el.removeAttribute('tabindex');tabStops.clear();

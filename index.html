@@ -37,11 +37,12 @@
       <button type="button" id="visualInteract" class="dc-btn" aria-pressed="false" title="פתח חלונות ומדורים בלי לבצע פעולות בחשבון">פתח חלונות</button>
       <div class="dc-bar-spacer"></div>
       <button type="button" id="visualQuick" class="dc-btn" aria-controls="visualExtras" aria-expanded="false">כלים</button>
-      <button type="button" id="visualSave" class="dc-btn dc-primary" disabled>שמור במכשיר</button>
-      <button type="button" id="visualReturn" class="dc-btn dc-exit" aria-label="סיום עריכה" title="סיום עריכה">✕</button>
+      <button type="button" id="visualFinishSave" class="dc-btn dc-primary" disabled title="שמור את העיצוב במכשיר וצא מהעריכה, בלי לפרסם">סיום ושמירה</button>
+      <button type="button" id="visualReturn" class="dc-btn dc-exit" aria-label="יציאה מהעריכה ללא שמירה" title="יציאה מהעריכה ללא שמירה">✕</button>
     </div>
     <div id="visualExtras" class="dc-extra" hidden>
       <label>שפת תצוגה <select id="visualLang" aria-label="שפת התצוגה"><option value="he">עברית</option><option value="en">English</option></select></label>
+      <button type="button" id="visualSave" class="dc-btn" disabled>שמור במכשיר והמשך לערוך</button>
       <button type="button" id="visualTargets" class="dc-btn">פריטים במסך</button>
       <button type="button" id="visualTheme" class="dc-btn">עיצוב האתר</button>
       <button type="button" id="visualAnnouncement" class="dc-btn">פס הודעה</button>

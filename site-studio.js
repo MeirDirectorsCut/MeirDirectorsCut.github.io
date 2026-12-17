@@ -50,6 +50,7 @@ export function createSiteStudio({ readBase, appearance, sharedBase, publish, re
   function version(v){return Number.isSafeInteger(v)&&v>=0?v:null;}
   function controls(){
     $('visualSave').disabled=!working||!dirty;
+    $('visualFinishSave').disabled=!working;
     $('visualPublish').disabled=publishing||!working||(!record&&!dirty);
   }
   function markDirty(){dirty=true;status('שינויים בתצוגה · עדיין לא נשמרו');controls();}
@@ -90,7 +91,7 @@ export function createSiteStudio({ readBase, appearance, sharedBase, publish, re
     if(!working.brand.name.trim()||!working.brand.pageTitle.trim())throw Error('יש למלא שם אתר וכותרת לשונית.');
     const safe=clean(working), bytes=v=>new TextEncoder().encode(JSON.stringify(v)).length;
     if((working.visual.logo&&!safe.visual.logo)||working.catalog.length!==safe.catalog.length||working.catalog.some((c,i)=>c.poster&&!safe.catalog[i].poster||c.trailer&&!safe.catalog[i].trailer||c.year&&!safe.catalog[i].year))throw Error('בדוק כתובות HTTPS, כותרות, שנים ומזהי טריילרים.');
-    if(document.querySelector('#visualInspector :invalid'))throw Error('בדוק את השדה המסומן לפני שמירה.');
+    if([...document.querySelectorAll('#visualInspector :invalid')].some(el=>!el.closest('.dc-sample-group')))throw Error('בדוק את השדה המסומן לפני שמירה.');
     if(bytes(safe.catalog)>24000||bytes(safe.visual)>180000)throw Error('העיצוב גדול מדי. קצר כמה מהטקסטים.');
     if(Object.values(working.visual.objects).filter(o=>Object.keys(o).length).length>Object.keys(safe.visual.objects).length)throw Error('חלק מהפריטים חורגים ממגבלת העיצוב. בדוק את הערכים או אפס פריטים שאינך צריך.');
     return safe;
@@ -165,6 +166,7 @@ export function createSiteStudio({ readBase, appearance, sharedBase, publish, re
     const source=sharedBase();baseVersion=version(source?.version);useDesign(source?.snapshot||readBase(),'העיצוב העדכני נטען לעורך. עדיין לא נשמר.');
   }
   $('visualSave').onclick=saveLocal;
+  $('visualFinishSave').onclick=()=>{if(working&&((!dirty&&record)||saveLocal()))close(true);};
   $('visualPublish').onclick=publishNow;
   $('visualReview').onclick=showTools;
   $('visualReturn').onclick=()=>close();

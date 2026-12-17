@@ -1,5 +1,6 @@
 import { createSiteStudio, clean as cleanSite } from "./site-studio.js";
 import { createVisualStudio, paintVisual } from './visual-studio.js';
+import { displayText, formatDisplay } from './display-format.js';
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
 import {
   getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged
@@ -951,6 +952,12 @@ function formatDuration(totalMins) {
   if (h === 0) return `${m} ${t("mins")}`;
   return `${h} ${t("hours")} ${m > 0 ? `ו-${m} ${t("mins")}` : ""}`.replace("ו-", state.settings.lang === "en" ? "" : "ו-");
 }
+
+const shownValue=(kind,value,other,options={})=>displayText(kind,value,other,{lang:state.settings.lang,...options});
+const shownEpisode=(info,options)=>shownValue('episode-compact',info.season,info.ep,options);
+const shownRating=(value,max,slot='rating')=>shownValue('rating',value,max,{slot});
+const shownDuration=(value,slot='watch-duration')=>shownValue('duration',Math.max(0,Math.round(Number(value)||0)),'',{slot});
+const copyCaption=(key,text)=>`<span data-v-fixed="${key}">${escapeHtml(text)}</span>`;
 
 function posterUrl(path, size = "w500") {
   if (!path) return "./icon.svg";
@@ -2916,15 +2923,15 @@ function renderRatingsChipsHtml(item) {
     `<a class="rating-chip ${cls}" href="${escapeHtml(getRatingSourceUrl(src, item))}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(tip)}">${label}</a>`;
 
   return [
-    unifiedObj ? makeLink("unified", "rating-unified", `🏆 ${unifiedObj.score}/100`, unifiedObj.sources ? `ציון משוקלל מ-${unifiedObj.sources} מקורות` : t("libraryCombined")) : "",
-    r.tmdb ? makeLink("tmdb", "rating-tmdb", `TMDB ⭐ ${r.tmdb}`, "פתח ב-TMDB") : "",
-    r.imdb ? makeLink("imdb", "rating-imdb", `IMDb ${r.imdb}`, "פתח ב-IMDb") : "",
-    r.rt ? makeLink("rt", "rating-rt", `🍅 ${r.rt}`, "פתח ב-Rotten Tomatoes") : "",
-    r.rta ? makeLink("rta", "rating-rta", `🍿 ${r.rta}`, "ציון קהל ב-Rotten Tomatoes") : "",
-    r.mc ? makeLink("mc", "rating-mc", `MC ${r.mc}`, "פתח ב-Metacritic") : "",
-    r.lb ? makeLink("lb", "rating-lb", `LB ${r.lb}`, "פתח ב-Letterboxd") : "",
-    r.trakt ? makeLink("trakt", "rating-trakt", `Trakt ${r.trakt}`, "פתח ב-Trakt") : "",
-    r.mal ? makeLink("mal", "rating-mal", `MAL ${r.mal}`, "פתח ב-MyAnimeList") : ""
+    unifiedObj ? makeLink("unified", "rating-unified", `🏆 ${shownValue('rating-ratio', unifiedObj.score, 100, {slot:'rating-unified'})}`, unifiedObj.sources ? `ציון משוקלל מ-${unifiedObj.sources} מקורות` : t("libraryCombined")) : "",
+    r.tmdb ? makeLink("tmdb", "rating-tmdb", `TMDB ⭐ ${shownRating(r.tmdb, 10, 'rating-tmdb')}`, "פתח ב-TMDB") : "",
+    r.imdb ? makeLink("imdb", "rating-imdb", `IMDb ${shownRating(r.imdb, 10, 'rating-imdb')}`, "פתח ב-IMDb") : "",
+    r.rt ? makeLink("rt", "rating-rt", `🍅 ${shownRating(r.rt, 100, 'rating-rt')}`, "פתח ב-Rotten Tomatoes") : "",
+    r.rta ? makeLink("rta", "rating-rta", `🍿 ${shownRating(r.rta, 100, 'rating-rta')}`, "ציון קהל ב-Rotten Tomatoes") : "",
+    r.mc ? makeLink("mc", "rating-mc", `MC ${shownRating(r.mc, 100, 'rating-mc')}`, "פתח ב-Metacritic") : "",
+    r.lb ? makeLink("lb", "rating-lb", `LB ${shownRating(r.lb, 5, 'rating-lb')}`, "פתח ב-Letterboxd") : "",
+    r.trakt ? makeLink("trakt", "rating-trakt", `Trakt ${shownRating(r.trakt, 100, 'rating-trakt')}`, "פתח ב-Trakt") : "",
+    r.mal ? makeLink("mal", "rating-mal", `MAL ${shownRating(r.mal, 10, 'rating-mal')}`, "פתח ב-MyAnimeList") : ""
   ].filter(Boolean).join("");
 }
 
@@ -4357,13 +4364,13 @@ function buildCardInnerHtml(item) {
 
   const hasUniverse = (!isTv && (item.collection_count > 1 || item.collection_id));
   const countText = isTv
-    ? `📺 ${item.number_of_seasons || "?"} ${t("seasons")} • ${item.number_of_episodes || "?"} ${t("episodes")}`
+    ? `📺 ${shownValue('count',item.number_of_seasons||'?', '', {slot:'series-season-total'})} ${copyCaption('unit-seasons',t('seasons'))} • ${shownValue('count',item.number_of_episodes||'?', '', {slot:'series-episode-total'})} ${copyCaption('unit-episodes',t('episodes'))}`
     : (hasUniverse
-        ? `<button type="button" class="universe-link-btn" data-universe-btn="1" title="לחץ להצגת כל הסרטים והסדרות בעולם זה">🎞️ ${item.collection_count || 2} ${t("moviesInFranchise")} ↗</button>`
+        ? `<button type="button" class="universe-link-btn" data-universe-btn="1" title="לחץ להצגת כל הסרטים והסדרות בעולם זה">🎞️ ${shownValue('count',item.collection_count||2,'',{slot:'franchise-count'})} ${copyCaption('movies-in-franchise',t("moviesInFranchise"))} ↗</button>`
         : `🎞️ ${t("standaloneMovie")}`);
 
   const nextEpBadge = (isOngoing && item.next_episode_to_air?.air_date)
-    ? `<span class="badge badge-next-ep">📅 ${t("nextEpisode")}: ${escapeHtml(item.next_episode_to_air.air_date)}</span>`
+    ? `<span class="badge badge-next-ep">📅 ${copyCaption('next-episode',t('nextEpisode'))}: ${shownValue('date',item.next_episode_to_air.air_date)}</span>`
     : "";
 
   const ratingsHtml = renderRatingsChipsHtml(item);
@@ -4383,8 +4390,8 @@ function buildCardInnerHtml(item) {
     <div class="card-top-bar">
       <div class="badge-cluster">
         <span class="badge ${isTv ? "badge-tv" : "badge-movie"}">${isTv ? t("series") : t("movie")}</span>
-        ${item.matchScore ? `<span class="badge badge-match">🎯 ${item.matchScore}% התאמה</span>` : ""}
-        ${item.release_year ? `<span class="badge">📅 ${escapeHtml(item.release_year)}</span>` : ""}
+        ${item.matchScore ? `<span class="badge badge-match">🎯 ${shownValue('percent',item.matchScore)} ${copyCaption('match-label',state.settings.lang==='en'?'match':'התאמה')}</span>` : ""}
+        ${item.release_year ? `<span class="badge">📅 ${shownValue('year',item.release_year)}</span>` : ""}
         <span class="badge ${isOngoing ? "badge-ongoing" : "badge-ended"}">${statusText}</span>
         ${nextEpBadge}
       </div>
@@ -4396,7 +4403,7 @@ function buildCardInnerHtml(item) {
       <div class="card-ratings-row">${ratingsHtml}</div>
       <div class="card-meta-row">
         <span>${countText}</span>
-        <span>⏱️ ${t("universeTime")}: ${formatDuration(item.total_runtime_mins)}</span>
+        <span>⏱️ ${copyCaption('watch-duration-label',t('universeTime'))}: ${shownDuration(item.total_runtime_mins)}</span>
       </div>
       <div class="card-providers-row">
         <strong>${t("watchOn")}:</strong> ${providersHtml}
@@ -4799,6 +4806,9 @@ async function postPublicEntry(mediaKey, payload) {
   return true;
 }
 
+function ownRatingStatusHtml(rate){
+  return rate ? `${copyCaption('rating-yours-intro','דירגת')} ${shownValue('rating-ratio',rate,10,{slot:'detail-own-rating'})} (${copyCaption('rating-yours-remove','לחץ שוב להסרה')})` : copyCaption('rating-prompt','בחר 1–10 כדי לדייק את ההמלצות שלך');
+}
 function renderDetailModal(item, opts = {}) {
   const content = opts.host || document.getElementById("detailModalContent");
   const isTv = item.media_type === "tv";
@@ -4831,7 +4841,7 @@ function renderDetailModal(item, opts = {}) {
     : 1;
   const seasonPillsHtml = isTv && seasonsCount > 0
     ? Array.from({ length: seasonsCount }, (_, i) => i + 1).map(n =>
-        `<button class="season-pill ${n === initialSeason ? "active" : ""}" data-season-num="${n}">עונה ${n}</button>`
+        `<button class="season-pill ${n === initialSeason ? "active" : ""}" data-season-num="${n}">${shownValue('season-only',n,'',{slot:'season-tab',sample:`season-tab-${n}`})}</button>`
       ).join("")
     : "";
 
@@ -4842,9 +4852,9 @@ function renderDetailModal(item, opts = {}) {
       <div class="modal-header-block">
         <div class="badge-cluster">
           <span class="badge ${isTv ? "badge-tv" : "badge-movie"}">${isTv ? t("series") : t("movie")}</span>
-          ${item.release_year ? `<span class="badge">📅 ${escapeHtml(item.release_year)}</span>` : ""}
+          ${item.release_year ? `<span class="badge">📅 ${shownValue('year',item.release_year)}</span>` : ""}
           <span class="badge ${isOngoing ? "badge-ongoing" : "badge-ended"}">${isTv ? (isOngoing ? t("ongoing") : t("ended")) : t("released")}</span>
-          ${isOngoing && item.next_episode_to_air?.air_date ? `<span class="badge badge-next-ep">🔔 ${t("nextEpisode")}: ${escapeHtml(item.next_episode_to_air.air_date)} (S${item.next_episode_to_air.season_number}E${item.next_episode_to_air.episode_number})</span>` : ""}
+          ${isOngoing && item.next_episode_to_air?.air_date ? `<span class="badge badge-next-ep">🔔 ${copyCaption('next-episode',t('nextEpisode'))}: ${shownValue('date',item.next_episode_to_air.air_date)} (${shownEpisode({season:item.next_episode_to_air.season_number,ep:item.next_episode_to_air.episode_number},{slot:'next-episode-detail'})})</span>` : ""}
         </div>
         <h2 class="modal-title" data-title-primary>${titlePrimaryHtml(titleParts)}</h2>
         ${englishLine(titleParts,'button',`id="modalOfficialEnTitle" type="button" class="modal-en-title" data-title-secondary title="${searchLanguage('העתק את השם באנגלית','Copy the English title')}" ${!titleParts.en?'disabled':''}`)}
@@ -4853,12 +4863,12 @@ function renderDetailModal(item, opts = {}) {
         <div class="card-ratings-row">${ratingsHtml}</div>
         <div class="card-meta-row">
           <span>${isTv
-            ? `📺 ${item.number_of_seasons || "?"} ${t("seasons")} • ${item.number_of_episodes || "?"} ${t("episodes")}`
+            ? `📺 ${shownValue('count',item.number_of_seasons||'?', '', {slot:'series-season-total'})} ${copyCaption('unit-seasons',t('seasons'))} • ${shownValue('count',item.number_of_episodes||'?', '', {slot:'series-episode-total'})} ${copyCaption('unit-episodes',t('episodes'))}`
             : ((item.collection_count > 1 || item.collection_id)
-                ? `<button type="button" class="universe-link-btn" data-universe-btn="1" title="הצג את כל הסרטים והסדרות בעולם זה">🎞️ ${item.collection_count || 2} ${t("moviesInFranchise")} ↗</button>`
+                ? `<button type="button" class="universe-link-btn" data-universe-btn="1" title="הצג את כל הסרטים והסדרות בעולם זה">🎞️ ${shownValue('count',item.collection_count||2,'',{slot:'franchise-count'})} ${copyCaption('movies-in-franchise',t("moviesInFranchise"))} ↗</button>`
                 : `🎞️ ${t("standaloneMovie")}`)}</span>
           ${isTv ? `<button type="button" class="universe-link-btn" data-universe-btn="1" title="חפש סרטים וסדרות נוספים מהעולם הזה">🌌 עולם התוכן ↗</button>` : ""}
-          <span>⏱️ ${t("universeTime")}: ${formatDuration(item.total_runtime_mins)}</span>
+          <span>⏱️ ${copyCaption('watch-duration-label',t('universeTime'))}: ${shownDuration(item.total_runtime_mins)}</span>
         </div>
         <div class="card-providers-row"><strong>${t("watchOn")}:</strong> ${providersHtml}</div>
         <div class="card-genres-row">${renderGenresHtml(item, 10)}</div>
@@ -4885,7 +4895,7 @@ function renderDetailModal(item, opts = {}) {
       <div class="user-rating-box">
         <div class="user-rating-top">
           <strong>⭐ הדירוג האישי שלך</strong>
-          <span id="modalUserRatingStatus" class="muted-text">${item.userRating ? `דירגת ${item.userRating}/10 (לחץ שוב להסרה)` : "בחר 1–10 כדי לדייק את ההמלצות שלך"}</span>
+          <span id="modalUserRatingStatus" class="muted-text">${ownRatingStatusHtml(item.userRating)}</span>
         </div>
         <div class="rating-pills">
           ${Array.from({ length: 10 }, (_, i) => i + 1).map(n =>
@@ -5024,9 +5034,7 @@ function renderDetailModal(item, opts = {}) {
       });
       const statusSpan = document.getElementById("modalUserRatingStatus");
       if (statusSpan) {
-        statusSpan.textContent = item.userRating
-          ? `דירגת ${item.userRating}/10 (לחץ שוב להסרה)`
-          : "בחר 1–10 כדי לדייק את ההמלצות שלך";
+        statusSpan.innerHTML = ownRatingStatusHtml(item.userRating);
       }
 
       await saveItemToCloud(item);
@@ -5212,7 +5220,7 @@ function updateEpisodeProgressBadge(item) {
   const el = document.getElementById("epProgressBadge");
   if (!el) return;
   const watchedCount = Object.keys(item.watchedEpisodes || {}).length;
-  el.textContent = `${watchedCount} / ${item.number_of_episodes || "?"} נצפו`;
+  el.innerHTML = `${shownValue('ratio',watchedCount,item.number_of_episodes||'?',{slot:'detail-progress', defaultSpaced:true})} ${copyCaption('detail-progress-watched',state.settings.lang==='en'?'watched':'נצפו')}`;
 }
 
 function renderModalQuickNextBar(item) {
@@ -5229,14 +5237,14 @@ function renderModalQuickNextBar(item) {
 
   bar.classList.remove("hidden");
   const statusHtml = anchorInfo
-    ? `<span>פרק אחרון שסימנת: <strong>${escapeHtml(anchorInfo.key)}</strong></span>`
+    ? `<span>${copyCaption('last-episode-marked','פרק אחרון שסימנת')}: <strong>${shownEpisode(anchorInfo,{slot:'marked-episode'})}</strong></span>`
     : `<span>טרם סימנת פרקים בסדרה זו</span>`;
 
   bar.innerHTML = `
     <div class="quick-next-ep-info">${statusHtml}</div>
     <div class="quick-next-ep-actions">
-      ${nextInfo ? `<button id="btnModalQuickCheckNext" type="button" class="btn btn-sm btn-primary">✓ סמן וי (${escapeHtml(nextInfo.key)})</button>` : `<span class="badge badge-ongoing">🏆 צפית בכל הפרקים!</span>`}
-      ${anchorInfo ? `<button id="btnModalJumpLastEp" type="button" class="btn btn-sm btn-glass">↓ קפוץ ל-${escapeHtml(anchorInfo.key)}</button>` : ""}
+      ${nextInfo ? `<button id="btnModalQuickCheckNext" type="button" class="btn btn-sm btn-primary">${copyCaption('mark-next-episode','✓ סמן וי')} (${shownEpisode(nextInfo,{slot:'mark-next-episode'})})</button>` : `<span class="badge badge-ongoing">${copyCaption('all-episodes-watched','🏆 צפית בכל הפרקים!')}</span>`}
+      ${anchorInfo ? `<button id="btnModalJumpLastEp" type="button" class="btn btn-sm btn-glass">${copyCaption('jump-to-episode','↓ קפוץ לפרק')} ${shownEpisode(anchorInfo,{slot:'jump-to-episode'})}</button>` : ""}
     </div>
   `;
 
@@ -5340,7 +5348,7 @@ async function markNextEpisodeFromModal(item) {
     const seasonNextBtn = document.getElementById("btnSeasonQuickCheckNext");
     const afterNext = getNextEpisodeAfter(item, nextInfo);
     if (seasonNextBtn) {
-      if (afterNext) seasonNextBtn.textContent = `✓ סמן וי (${afterNext.key})`;
+      if (afterNext) seasonNextBtn.innerHTML = `${copyCaption('mark-next-episode','✓ סמן וי')} (${shownEpisode(afterNext,{slot:'mark-next-episode'})})`;
       else seasonNextBtn.remove();
     }
     focusEpisodeRowInModal(nextInfo.key);
@@ -5560,9 +5568,9 @@ async function loadSeasonEpisodes(item, seasonNum, opts = {}) {
 
   container.innerHTML = `
     <div class="season-header-bar">
-      <span class="muted-text">עונה ${seasonNum} (${episodes.length} ${t("episodes")})</span>
+      <span class="muted-text">${shownValue('season-only',seasonNum,'',{slot:'season-heading'})} (${shownValue('count',episodes.length,'',{slot:'season-episode-count'})} ${copyCaption('unit-episodes',t('episodes'))})</span>
       <div class="season-header-actions">
-        ${nextInfo ? `<button id="btnSeasonQuickCheckNext" type="button" class="btn btn-sm btn-primary">✓ סמן וי (${escapeHtml(nextInfo.key)})</button>` : ""}
+        ${nextInfo ? `<button id="btnSeasonQuickCheckNext" type="button" class="btn btn-sm btn-primary">${copyCaption('mark-next-episode','✓ סמן וי')} (${shownEpisode(nextInfo,{slot:'mark-next-episode'})})</button>` : ""}
         <button id="btnToggleWholeSeason" class="btn btn-sm ${allWatched ? "btn-danger" : "btn-accent"}">
           ${allWatched ? `✕ ${t("unmarkWholeSeason")}` : `✓ ${t("markWholeSeason")}`}
         </button>
@@ -5578,9 +5586,9 @@ async function loadSeasonEpisodes(item, seasonNum, opts = {}) {
         <label class="episode-row ${checked ? "ep-watched" : ""} ${isLastMarked ? "ep-last-watched" : ""} ${isNextUp ? "ep-next-up" : ""}">
           <input type="checkbox" data-ep-key="${epKey}" data-ep-runtime="${ep.runtime}" ${checked ? "checked" : ""} />
           <div class="ep-info">
-            <div class="ep-title" dir="auto"><span class="ep-num-tag">E${ep.ep_num}</span>${isNextUp ? `<span class="ep-next-badge">▶️ הבא</span>` : ""} ${escapeHtml(ep.name)}${showEnSub ? ` <span class="ep-en-sub" dir="ltr">(${escapeHtml(ep.en_name)})</span>` : ""}</div>
+            <div class="ep-title" dir="auto">${shownValue('episode-only',ep.ep_num,'',{slot:'episode-row-number',sample:`episode-row-${seasonNum}-${ep.ep_num}`,className:'ep-num-tag'})}${isNextUp ? `<span class="ep-next-badge">▶️ הבא</span>` : ""} ${escapeHtml(ep.name)}${showEnSub ? ` <span class="ep-en-sub" dir="ltr">(${escapeHtml(ep.en_name)})</span>` : ""}</div>
             ${ep.overview ? `<div class="ep-overview" dir="auto">${escapeHtml(ep.overview)}</div>` : ""}
-            <div class="ep-meta">${escapeHtml(ep.air_date)}${ep.air_date ? " • " : ""}${ep.runtime} ${t("mins")}</div>
+            <div class="ep-meta">${ep.air_date ? `${shownValue('date',ep.air_date,'',{slot:'episode-row-date',sample:`episode-row-date-${seasonNum}-${ep.ep_num}`})} • ` : ''}${shownDuration(ep.runtime,'episode-row-runtime')}</div>
           </div>
         </label>
       `;
@@ -5639,7 +5647,7 @@ async function loadSeasonEpisodes(item, seasonNum, opts = {}) {
       renderModalQuickNextBar(item);
       const seasonNextBtn = document.getElementById("btnSeasonQuickCheckNext");
       const updatedNext = getNextEpisodeAfter(item, getLastWatchedEpisodeInfo(item));
-      if (seasonNextBtn && updatedNext) seasonNextBtn.textContent = `✓ סמן וי (${updatedNext.key})`;
+      if (seasonNextBtn && updatedNext) seasonNextBtn.innerHTML = `${copyCaption('mark-next-episode','✓ סמן וי')} (${shownEpisode(updatedNext,{slot:'mark-next-episode'})})`;
       renderLibrary();
       renderStats();
     });
@@ -5723,7 +5731,11 @@ async function drawShareCard(item, preview=null) {
   canvas.width = W;
   canvas.height = H;
 
-  const isHe = (preview?.lang || state.settings.lang) === "he";
+  const artLang=preview?.lang || state.settings.lang;
+  const isHe=artLang==='he';
+  const artFormat=design?.visual?.formats?.[artLang]||{};
+  const artValue=(kind,a,b)=>formatDisplay(kind,[String(a??''),String(b??'')],artFormat,artLang);
+  const artCopy=key=>I18N[artLang]?.[key]||I18N.he[key]||key;
   const overviewText = !preview && needsTranslation(item.overview, state.settings.lang)
     ? await translateTextSmart(item.overview, state.settings.lang, item.title)
     : (item.overview || "");
@@ -5827,28 +5839,28 @@ async function drawShareCard(item, preview=null) {
 
   const isTv = item.media_type === "tv";
   const metaParts = [
-    isTv ? t("series") : t("movie"),
-    item.release_year || "",
-    isTv && item.number_of_seasons ? `${item.number_of_seasons} ${t("seasons")} • ${item.number_of_episodes || "?"} ${t("episodes")}` : "",
-    item.total_runtime_mins ? `⏱️ ${formatDuration(item.total_runtime_mins)}` : ""
-  ].filter(Boolean).join("  •  ");
+    artCopy(isTv?'series':'movie'),
+    item.release_year||'',
+    isTv&&item.number_of_seasons?`${artValue('count',item.number_of_seasons)} ${artCopy('seasons')} • ${artValue('count',item.number_of_episodes)} ${artCopy('episodes')}`:'',
+    item.total_runtime_mins?`⏱️ ${artValue('duration',item.total_runtime_mins)}`:''
+  ].filter(Boolean).join('  •  ');
 
   ctx.fillStyle = "#cbd5e1";
   ctx.font = "600 22px Heebo, system-ui, sans-serif";
-  ctx.fillText(metaParts, W / 2, curY + 14);
+  ctx.fillText(metaParts, W / 2, curY + 14,W-100);
   curY += 50;
 
   // 7) שורת דירוגים מעוצבת (ציון במאי + אתרים + דירוג אישי)
   const r = item.ratings || {};
   const unified = getUnifiedScore(item);
   const ratingBadges = [
-    unified ? { txt: `🏆 ${unified.score}/100`, col: "#fde68a", bg: "rgba(245,158,11,0.28)" } : null,
-    r.imdb ? { txt: `IMDb ${r.imdb}`, col: "#fbbf24", bg: "rgba(255,255,255,0.1)" } : null,
-    r.rt ? { txt: `🍅 ${r.rt}`, col: "#fb7185", bg: "rgba(255,255,255,0.1)" } : null,
-    r.tmdb ? { txt: `TMDB ${r.tmdb}`, col: "#38bdf8", bg: "rgba(255,255,255,0.1)" } : null,
-    r.mc ? { txt: `MC ${r.mc}`, col: "#4ade80", bg: "rgba(255,255,255,0.1)" } : null,
-    r.mal ? { txt: `MAL ${r.mal}`, col: "#818cf8", bg: "rgba(255,255,255,0.1)" } : null,
-    item.userRating ? { txt: `⭐ ${item.userRating}/10`, col: "#ffffff", bg: "rgba(99,102,241,0.55)" } : null
+    unified ? { txt: `🏆 ${artValue('rating-ratio',unified.score,100)}`, col: "#fde68a", bg: "rgba(245,158,11,0.28)" } : null,
+    r.imdb ? { txt: `IMDb ${artValue('rating',r.imdb)}`, col: "#fbbf24", bg: "rgba(255,255,255,0.1)" } : null,
+    r.rt ? { txt: `🍅 ${artValue('rating',r.rt)}`, col: "#fb7185", bg: "rgba(255,255,255,0.1)" } : null,
+    r.tmdb ? { txt: `TMDB ${artValue('rating',r.tmdb)}`, col: "#38bdf8", bg: "rgba(255,255,255,0.1)" } : null,
+    r.mc ? { txt: `MC ${artValue('rating',r.mc)}`, col: "#4ade80", bg: "rgba(255,255,255,0.1)" } : null,
+    r.mal ? { txt: `MAL ${artValue('rating',r.mal)}`, col: "#818cf8", bg: "rgba(255,255,255,0.1)" } : null,
+    item.userRating ? { txt: `⭐ ${artValue('rating-ratio',item.userRating,10)}`, col: "#ffffff", bg: "rgba(99,102,241,0.55)" } : null
   ].filter(Boolean).slice(0, 5);
 
   if (ratingBadges.length > 0) {
@@ -6259,10 +6271,18 @@ function getTvWatchingProgress(item) {
     pct,
     lastKey: lastInfo?.key || null,
     nextKey: nextInfo?.key || null,
-    nextLabel: nextInfo?.key || (item.next_episode_to_air ? `ממתין ל-S${item.next_episode_to_air.season_number}E${item.next_episode_to_air.episode_number}` : "מעודכן עד לפרק האחרון")
+    nextInfo,
+    pendingInfo:item.next_episode_to_air ? {season:item.next_episode_to_air.season_number,ep:item.next_episode_to_air.episode_number}:null
   };
 }
 
+const activeShowCountHtml=count=>`${shownValue('count',count,'',{slot:'cw-active-count'})} ${copyCaption('cw-active-series',state.settings.lang==='en'?'active series':'סדרות פעילות')}`;
+function continueWatchingDisplay(prog){
+  return `<div class="cw-meta">
+    <span>👁️ ${shownValue('ratio-percent',prog.watchedCount,prog.totalEps,{slot:'cw-progress',percent:prog.pct})}</span>
+    <span>${copyCaption('cw-next-label','הבא')}: <strong>${prog.nextInfo ? shownEpisode(prog.nextInfo,{slot:'cw-episode'}) : prog.pendingInfo ? `${copyCaption('cw-waiting','ממתין לפרק')} ${shownEpisode(prog.pendingInfo,{slot:'cw-episode'})}` : copyCaption('cw-up-to-date','מעודכן עד לפרק האחרון')}</strong></span>
+  </div>`;
+}
 function renderContinueWatchingSection(allItems) {
   const box = document.getElementById("continueWatchingSection");
   const strip = document.getElementById("continueWatchingStrip");
@@ -6281,20 +6301,17 @@ function renderContinueWatchingSection(allItems) {
   }
 
   box.classList.remove("hidden");
-  if (badge) badge.textContent = `${activeShows.length} סדרות פעילות`;
+  if (badge) badge.innerHTML = activeShowCountHtml(activeShows.length);
 
   strip.innerHTML = activeShows.map(({ item, prog }) => `
     <div class="cw-card">
       <img class="cw-poster" src="${posterUrl(item.poster_path)}" alt="${escapeHtml(item.title)}" data-cw-open="${escapeHtml(item.key)}" loading="lazy" />
       <div class="cw-info">
         <div class="cw-title" data-cw-open="${escapeHtml(item.key)}" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
-        <div class="cw-meta">
-          <span>👁️ ${prog.watchedCount}/${prog.totalEps} (${prog.pct}%)</span>
-          <span>הבא: <strong>${escapeHtml(prog.nextLabel)}</strong></span>
-        </div>
+        ${continueWatchingDisplay(prog)}
         <div class="cw-progress-track"><div class="cw-progress-fill" style="width:${prog.pct}%"></div></div>
         <div class="cw-actions">
-          ${prog.nextKey ? `<button type="button" class="btn btn-primary" data-cw-next="${escapeHtml(item.key)}" data-cw-ep="${escapeHtml(prog.nextKey)}">✓ סמן וי (${escapeHtml(prog.nextKey)})</button>` : ""}
+          ${prog.nextKey ? `<button type="button" class="btn btn-primary" data-cw-next="${escapeHtml(item.key)}" data-cw-ep="${escapeHtml(prog.nextKey)}">${copyCaption('mark-next-episode','✓ סמן וי')} (${shownEpisode(prog.nextInfo,{slot:'cw-mark-next'})})</button>` : ""}
           <button type="button" class="btn btn-glass" data-cw-open="${escapeHtml(item.key)}">📺 פרקים</button>
         </div>
       </div>
@@ -6356,6 +6373,7 @@ function applyLibraryLayout(layout, persist = false) {
   if (persist) safeStorageSet(STORAGE_KEYS.LIBRARY_LAYOUT, normalized);
 }
 
+const libraryCountHtml=count=>`${copyCaption('library-result-label',t('libraryResults'))}: ${shownValue('count',count,'',{slot:'library-result-count'})}`;
 function renderLibrary() {
   const allItems = Object.values(state.library);
   renderContinueWatchingSection(allItems);
@@ -6420,8 +6438,7 @@ function renderLibrary() {
 
   const grid = document.getElementById("libraryGrid");
   const resultText = document.getElementById("libraryResultCount");
-  const label = state.isCloudSyncingMedia && allItems.length === 0 ? "" : `${t("libraryResults")}: ${filtered.length}`;
-  if (resultText.textContent !== label) resultText.textContent = label;
+  resultText.innerHTML = state.isCloudSyncingMedia && allItems.length === 0 ? '' : libraryCountHtml(filtered.length);
   if (filtered.length === 0) {
     if (state.isCloudSyncingMedia && allItems.length === 0) {
       grid.innerHTML = `<div style="grid-column:1/-1;margin-bottom:8px;">${renderInlineLoader("טוען את הרשימות שלך מהענן...")}</div>${renderSkeletonCards(6)}`;
@@ -6434,7 +6451,7 @@ function renderLibrary() {
   grid.innerHTML = filtered.map(item => {
     const watchedEpsCount = Object.keys(item.watchedEpisodes || {}).length;
     const epBadge = item.media_type === "tv" && watchedEpsCount > 0
-      ? `<span class="badge badge-ongoing">👁️ ${watchedEpsCount}/${item.number_of_episodes || "?"}</span>` : "";
+      ? `<span class="badge badge-ongoing">👁️ ${shownValue('ratio',watchedEpsCount,item.number_of_episodes||'?',{slot:'library-card-progress'})}</span>` : "";
     const noteDot = (item.notes || (item.links?.length > 0)) ? "📝" : "";
     const publicScore = combinedScore(item);
     const ownScore = getLibraryScore(item, "own");
@@ -6445,13 +6462,13 @@ function renderLibrary() {
         <div class="media-poster-wrap" data-open-key="${escapeHtml(item.key)}">
           <img src="${escapeHtml(posterUrl(item.poster_path))}" alt="${escapeHtml(item.title)}" loading="lazy" />
           <span class="badge media-poster-badge ${item.media_type === "tv" ? "badge-tv" : "badge-movie"}">${item.media_type === "tv" ? t("series") : t("movie")}</span>
-          ${publicScore !== null ? `<span class="media-rating-badge" title="${escapeHtml(t("libraryCombined"))}">🏆 <bdi>${publicScore}/100</bdi></span>` : ""}
+          ${publicScore !== null ? `<span class="media-rating-badge" title="${escapeHtml(t("libraryCombined"))}">🏆 ${shownValue('rating-ratio',publicScore,100,{slot:'grid-public-rating'})}</span>` : ""}
           ${item.tracked ? `<span class="media-track-badge" title="במעקב עדכונים פעיל">🔔</span>` : ""}
         </div>
         <div class="media-body">
           <button type="button" class="media-title library-card-title" data-open-key="${escapeHtml(item.key)}">${escapeHtml(item.title)} ${noteDot}</button>
-          <div class="media-sub">${escapeHtml(item.release_year || "")} ${ownScore !== null ? `<span class="media-user-rate" title="${escapeHtml(t("sortMyRating"))}">⭐ <bdi>${ownScore}/10</bdi></span>` : ""} ${epBadge}</div>
-          ${selectedScore !== null ? `<div class="media-sub">${escapeHtml(sourceLabel)}: <bdi>${selectedScore}/${LIBRARY_RATING_MAX[ratingSource]}</bdi></div>` : ""}
+          <div class="media-sub">${item.release_year?shownValue('year',item.release_year):''} ${ownScore !== null ? `<span class="media-user-rate" title="${escapeHtml(t("sortMyRating"))}">⭐ ${shownValue('rating-ratio',ownScore,10,{slot:'grid-own-rating'})}</span>` : ""} ${epBadge}</div>
+          ${selectedScore !== null ? `<div class="media-sub">${escapeHtml(sourceLabel)}: ${shownValue('rating-ratio',selectedScore,LIBRARY_RATING_MAX[ratingSource],{slot:'grid-filtered-rating'})}</div>` : ""}
           <div class="media-card-actions">
             <select class="media-cat-select" data-change-cat="${escapeHtml(item.key)}">
               <option value="like" ${item.category === "like" ? "selected" : ""}>💚 LIKE</option>
@@ -6607,11 +6624,11 @@ Schema: [{"title":"Exact English Title","year":2022,"type":"movie" or "tv","reas
           <div class="media-poster-wrap" data-ai-key="${escapeHtml(k)}">
             <img src="${posterUrl(it.poster_path)}" alt="${escapeHtml(it.title || it.name)}" loading="lazy" />
             <span class="badge media-poster-badge ${it.media_type === "tv" ? "badge-tv" : "badge-movie"}">${it.media_type === "tv" ? t("series") : t("movie")}</span>
-            ${it.vote_average ? `<span class="media-rating-badge">⭐ ${Number(it.vote_average).toFixed(1)}</span>` : ""}
+            ${it.vote_average ? `<span class="media-rating-badge">⭐ ${shownRating(Number(it.vote_average).toFixed(1),10,'grid-public-rating')}</span>` : ""}
           </div>
           <div class="media-body">
             <div class="media-title" data-ai-key="${escapeHtml(k)}">${escapeHtml(it.title || it.name)}</div>
-            <div class="media-sub">${escapeHtml(yr)}</div>
+            <div class="media-sub">${yr?shownValue('year',yr):''}</div>
             <p class="ai-reason-text">${escapeHtml(it._aiReason)}</p>
           </div>
         </div>
@@ -6711,9 +6728,9 @@ async function runTonightPicker() {
     <div class="badge-cluster" style="justify-content:center;">
       <span class="badge badge-match">🎬 הבחירה להערב</span>
       <span class="badge">${pick.media_type === "tv" ? t("series") : t("movie")}</span>
-      <span class="badge">⏱️ ${formatDuration(pick.total_runtime_mins)}</span>
+      <span class="badge">⏱️ ${shownDuration(pick.total_runtime_mins)}</span>
     </div>
-    <strong class="tonight-pick-title" style="font-size:1.15rem;">${escapeHtml(pick.title)} (${escapeHtml(pick.release_year || "")})</strong>
+    <strong class="tonight-pick-title" style="font-size:1.15rem;">${escapeHtml(pick.title)}${pick.release_year?` (${shownValue('year',pick.release_year)})`:''}</strong>
     <div class="card-ratings-row" style="justify-content:center;">${renderRatingsChipsHtml(pick)}</div>
     <div class="btn-row center-row">
       <button id="btnOpenTonightPick" type="button" data-v-key="fixed-btn-open-tonight-pick" data-v-copy class="btn btn-sm btn-primary">▶️ פתח טריילר ופרטים</button>
@@ -6818,11 +6835,11 @@ function renderMediaCardGridBlock(title, items) {
               <div class="media-poster-wrap" data-pick-key="${escapeHtml(k)}">
                 <img src="${posterUrl(it.poster_path)}" alt="${escapeHtml(it.title || it.name)}" loading="lazy" />
                 <span class="badge media-poster-badge ${it.media_type === "tv" ? "badge-tv" : "badge-movie"}">${it.media_type === "tv" ? t("series") : t("movie")}</span>
-                <span class="media-rating-badge">⭐ ${score}</span>
+                <span class="media-rating-badge">⭐ ${score==='-'?'-':shownRating(score,10,'grid-public-rating')}</span>
               </div>
               <div class="media-body">
                 <div class="media-title" data-pick-key="${escapeHtml(k)}">${escapeHtml(it.title || it.name)}</div>
-                <div class="media-sub">${escapeHtml(yr)}</div>
+                <div class="media-sub">${yr?shownValue('year',yr):''}</div>
               </div>
             </div>
           `;
@@ -6871,13 +6888,13 @@ function renderSearchResultCards(grid, results, { append = false, ratings, searc
           <img src="${posterUrl(it.poster_path)}" data-title-poster alt="${escapeHtml(titles.primary)}" loading="lazy" />
           <span class="badge media-poster-badge ${it.media_type === "tv" ? "badge-tv" : "badge-movie"}">${it.media_type === "tv" ? t("series") : t("movie")}</span>
           ${search
-            ? (display ? `<span class="media-rating-badge search-score-badge" title="${escapeHtml(badgeTitle)}">${ratingSource === "unified" ? "🏆" : "⭐"} <bdi>${escapeHtml(display)}</bdi></span>` : "")
-            : `<span class="media-rating-badge">⭐ ${it.vote_average ? Number(it.vote_average).toFixed(1) : "-"}</span>`}
+            ? (display ? `<span class="media-rating-badge search-score-badge" title="${escapeHtml(badgeTitle)}">${ratingSource === "unified" ? "🏆" : "⭐"} ${shownValue('rating-ratio',score,scale,{slot:'grid-public-rating'})}</span>` : "")
+            : `<span class="media-rating-badge">⭐ ${it.vote_average ? shownRating(Number(it.vote_average).toFixed(1),10,'grid-public-rating') : '-'}</span>`}
         </div>
         <div class="media-body">
           <div class="media-title" data-pick-key="${escapeHtml(k)}" data-title-primary>${titlePrimaryHtml(titles)}</div>
           ${englishLine(titles,'div','class="media-sub search-en-title" data-title-secondary')}
-          <div class="media-sub">${escapeHtml([yr,languageLabel].filter(Boolean).join(" · "))}</div>
+          <div class="media-sub">${yr?shownValue('year',yr):''}${yr&&languageLabel?' · ':''}${escapeHtml(languageLabel)}</div>
           ${sourceLine && display ? `<div class="media-sub" title="${escapeHtml(badgeTitle)}">${escapeHtml(sourceLine)}</div>` : ""}
         </div>
       </div>
@@ -8060,11 +8077,14 @@ function readSearchForm() {
   };
 }
 
+function searchSummaryHtml(matches,checked){
+  return `${copyCaption('search-summary-matched',searchLanguage('נמצאו','Matched'))}: ${shownValue('ratio',matches,checked,{slot:'search-summary-count',defaultSpaced:true})} ${copyCaption('search-summary-checked',searchLanguage('כותרים שנבדקו','titles checked'))}`;
+}
 function renderAdvancedSearchSummary(search) {
   const status = document.getElementById("searchResultsStatus");
   const { matches, checked, missing, source, minRating } = search;
   const sourceLabel = search.sourceLabels[source];
-  status.textContent = searchLanguage(`נמצאו ${matches} מתוך ${checked} כותרים שנבדקו`, `${matches} matched out of ${checked} checked`);
+  status.innerHTML = searchSummaryHtml(matches,checked);
   if (minRating !== null) status.append(` · ${sourceLabel} \u2066${minRating}+ / ${searchRatingMax(source)}\u2069`);
   if (search.originLabels.length) status.append(` · ${search.originLabels.join(" / ")}`);
   const detail = (text, url) => {
@@ -8202,6 +8222,23 @@ async function runAdvancedSearch(event) {
 // =========================================================================
 // 📊 דף 5: סטטיסטיקות צפייה, פרקים קרובים והישגים (Badges)
 // =========================================================================
+function statsTilesHtml(hours,movies,episodes,series){
+  const en=state.settings.lang==='en';
+  const tiles=[['hours',hours,en?'⏱️ Hours watched':'⏱️ שעות צפייה'],['movies',movies,en?'🎬 Movies watched':'🎬 סרטים שנצפו'],['episodes',episodes,en?'📺 Episodes watched':'📺 פרקים שנצפו'],['series',series,en?'🏆 Series completed':'🏆 סדרות שלמות שהושלמו']];
+  return tiles.map(([key,value,label])=>`<div class="kpi-card glass"><div class="kpi-value">${shownValue('count',value,'',{slot:`stats-${key}-number`})}</div><div class="kpi-label">${copyCaption(`stats-${key}-label`,label)}${key==='hours'?` (${shownValue('days',value,'',{slot:'stats-days-number',sample:'stats-hours-number'})} ${copyCaption('stats-days-label',en?'days':'ימים')})`:''}</div></div>`).join('');
+}
+function genreBarHtml(name,count,max,fixture=false){
+  return `<div class="genre-bar-row" ${fixture?`data-dc-sample-bar="${max}"`:''}>
+    <div class="genre-bar-top"><span>${escapeHtml(name)}</span><strong>${shownValue('count',count,'',{slot:'stats-genre-count'})}</strong></div>
+    <div class="genre-bar-track"><div class="genre-bar-fill" style="width:${Math.round(count/max*100)}%"></div></div>
+  </div>`;
+}
+function upcomingStatsHtml(it){
+  const ep=it.next_episode_to_air;
+  return `<div class="upcoming-item" data-up-key="${escapeHtml(it.key)}"><div><strong>${escapeHtml(it.title)}</strong>
+    <div class="ep-meta">${shownValue('episode',ep.season_number,ep.episode_number,{slot:'stats-upcoming-episode'})}${ep.name?` ${escapeHtml(ep.name)}`:''}</div>
+    </div><span class="badge badge-next-ep">📅 ${shownValue('date',ep.air_date,'',{slot:'stats-upcoming-date'})}</span></div>`;
+}
 function renderStats() {
   const items = Object.values(state.library);
   let totalMins = 0, moviesWatched = 0, episodesWatched = 0, completedSeries = 0, notesCount = 0, linksCount = 0;
@@ -8240,41 +8277,21 @@ function renderStats() {
   });
 
   const totalHours = Math.round(totalMins / 60);
-  const totalDays = (totalHours / 24).toFixed(1);
-
-  document.getElementById("statsKpiGrid").innerHTML = `
-    <div class="kpi-card glass"><div class="kpi-value">${totalHours}</div><div class="kpi-label"><span data-v-fixed="stats-hours-label">⏱️ שעות צפייה</span> (${totalDays} ימים)</div></div>
-    <div class="kpi-card glass"><div class="kpi-value">${moviesWatched}</div><div class="kpi-label"><span data-v-fixed="stats-movies-label">🎬 סרטים שנצפו</span></div></div>
-    <div class="kpi-card glass"><div class="kpi-value">${episodesWatched}</div><div class="kpi-label"><span data-v-fixed="stats-episodes-label">📺 פרקים שנצפו</span></div></div>
-    <div class="kpi-card glass"><div class="kpi-value">${completedSeries}</div><div class="kpi-label"><span data-v-fixed="stats-series-label">🏆 סדרות שלמות שהושלמו</span></div></div>
-  `;
+  document.getElementById("statsKpiGrid").innerHTML = statsTilesHtml(totalHours,moviesWatched,episodesWatched,completedSeries);
 
   // גרף ז'אנרים
   const sortedGenres = Object.entries(genreMap).sort((a, b) => b[1] - a[1]).slice(0, 6);
   const maxG = sortedGenres[0]?.[1] || 1;
   document.getElementById("statsGenresChart").innerHTML = sortedGenres.length
-    ? sortedGenres.map(([name, cnt]) => `
-        <div class="genre-bar-row">
-          <div class="genre-bar-top"><span>${escapeHtml(name)}</span><strong>${cnt}</strong></div>
-          <div class="genre-bar-track"><div class="genre-bar-fill" style="width:${Math.round((cnt / maxG) * 100)}%"></div></div>
-        </div>
-      `).join("")
+    ? sortedGenres.map(([name,cnt])=>genreBarHtml(name,cnt,maxG)).join('')
     : `<p class="muted-text" data-v-fixed="stats-genres-empty">הז'אנרים המועדפים יופיעו כאן לאחר שתסמן תכנים.</p>`;
 
   // פרקים קרובים
   upcoming.sort((a, b) => a.next_episode_to_air.air_date.localeCompare(b.next_episode_to_air.air_date));
   const upEl = document.getElementById("statsUpcomingList");
   upEl.innerHTML = upcoming.length
-    ? upcoming.map(it => `
-        <div class="upcoming-item" data-up-key="${escapeHtml(it.key)}">
-          <div>
-            <strong>${escapeHtml(it.title)}</strong>
-            <div class="ep-meta">S${it.next_episode_to_air.season_number}E${it.next_episode_to_air.episode_number} ${escapeHtml(it.next_episode_to_air.name || "")}</div>
-          </div>
-          <span class="badge badge-next-ep">📅 ${escapeHtml(it.next_episode_to_air.air_date)}</span>
-        </div>
-      `).join("")
-    : `<p class="muted-text">אין כרגע פרקים עתידיים מתוזמנים בסדרות שלך.</p>`;
+    ? upcoming.map(upcomingStatsHtml).join('')
+    : `<p class="muted-text" data-v-fixed="stats-upcoming-empty">אין כרגע פרקים עתידיים מתוזמנים בסדרות שלך.</p>`;
 
   upEl.querySelectorAll("[data-up-key]").forEach(el => {
     el.addEventListener("click", () => {
@@ -8594,13 +8611,13 @@ function renderNotifCenter() {
     listEl.innerHTML = `
       <div class="empty-state" style="padding:26px 16px;">
         🔔 אין כרגע התראות חדשות לסדרות שאתה צופה בהן או עוקב אחריהן.<br/>
-        <span style="font-size:0.78rem;opacity:0.85;">(${trackedCount} תכנים במעקב פעיל • לחץ "🔄 בדוק עכשיו" לבדיקה חיה)</span>
+        <span style="font-size:0.78rem;opacity:0.85;">(${shownValue('count',trackedCount,'',{slot:'notification-tracked'})} ${copyCaption('notifications-tracked-label','תכנים במעקב פעיל • לחץ „🔄 בדוק עכשיו” לבדיקה חיה')})</span>
       </div>
     `;
   } else {
     listEl.innerHTML = `
       <div class="notif-clear-row">
-        <span class="muted-text">${epItems.length} התראות פעילות (החלק הצידה או לחץ ✕ למחיקה)</span>
+        <span class="muted-text">${shownValue('count',epItems.length,'',{slot:'notification-count'})} ${copyCaption('notifications-count-label','התראות פעילות (החלק הצידה או לחץ ✕ למחיקה)')}</span>
         <button id="btnClearAllNotifs" data-v-fixed="notif-clear-button" type="button" class="btn btn-sm btn-danger">🧹 מחק הכל</button>
       </div>
       ${epItems.map(x => `
@@ -8608,9 +8625,9 @@ function renderNotifCenter() {
           <img src="${posterUrl(x.item.poster_path, "w185")}" alt="${escapeHtml(x.item.title)}" loading="lazy" />
           <div class="notif-ep-body">
             <div class="notif-ep-title">${escapeHtml(x.item.title)}</div>
-            <div class="notif-ep-sub">S${x.season}E${x.ep}${x.epName ? ` — ${escapeHtml(x.epName)}` : ""}</div>
+            <div class="notif-ep-sub">${shownEpisode(x,{slot:'notification-episode'})}${x.epName ? ` — ${escapeHtml(x.epName)}` : ""}</div>
             <div class="badge-cluster" style="margin-top:2px;">
-              <span class="badge ${x.isNew ? "badge-ongoing" : "badge-next-ep"}">${x.isNew ? "🆕 יצא חדש!" : `📅 ${escapeHtml(x.airDisplay)}`}</span>
+              <span class="badge ${x.isNew ? "badge-ongoing" : "badge-next-ep"}">${x.isNew ? "🆕 יצא חדש!" : `📅 ${shownValue('date',x.airDisplay,'',{slot:'notification-date'})}`}</span>
               ${x.item.tracked ? `<span class="badge">🔔 במעקב</span>` : ""}
               ${x.isWatching ? `<span class="badge">▶️ בצפייה</span>` : ""}
             </div>
@@ -10099,16 +10116,19 @@ function showStudioPageSample(view, variant){
     remove.push(()=>{host.classList.remove('dc-live-data');sample.remove();});
   };
   const title='עיר האורות';
-  const exampleCard=`<div class="media-card"><div class="media-poster-wrap"><img src="./icon.png" alt="" class="media-poster-img" /></div><div class="media-info"><div class="media-title" data-title-primary>${title}</div><div class="media-meta">2026 • סדרה לדוגמה</div><div class="media-card-actions"><button type="button" class="btn btn-sm btn-glass" data-open-key="preview">פתח פרטים</button><button type="button" class="btn btn-sm btn-glass" data-share-key="preview">שתף</button></div></div></div>`;
+  const demoEpisode={season_number:1,episode_number:2,air_date:'2027-01-15',name:'פרק לדוגמה'};
+  const exampleCard=`<div class="media-card"><div class="media-poster-wrap"><img src="./icon.png" alt="" class="media-poster-img" /></div><div class="media-info"><div class="media-title" data-title-primary>${title}</div><div class="media-meta">${shownValue('year',2026)} • ${shownValue('rating-ratio',8.4,10,{slot:'grid-public-rating'})} • ${shownDuration(93)}</div><div class="media-card-actions"><button type="button" class="btn btn-sm btn-glass" data-open-key="preview">פתח פרטים</button><button type="button" class="btn btn-sm btn-glass" data-share-key="preview">שתף</button></div></div></div>`;
   if(view==='discover'){
-    const demo={id:0,media_type:'tv',title,original_title:title,en_title:'City of Lights',release_year:'2026',overview:'בלשית חוזרת לעיר שבה גדלה. כותר דמה להמחשת העיצוב.',poster_path:'',ratings:{tmdb:8.4},genres:[{id:18,name:'דרמה'}],providers:[],number_of_seasons:2,number_of_episodes:16};
+    const demo={id:0,media_type:'tv',title,original_title:title,en_title:'City of Lights',release_year:'2026',overview:'בלשית חוזרת לעיר שבה גדלה. כותר דמה להמחשת העיצוב.',poster_path:'',ratings:{tmdb:8.4},genres:[{id:18,name:'דרמה'}],providers:[],number_of_seasons:2,number_of_episodes:16,total_runtime_mins:780,status:'Returning Series',matchScore:87,next_episode_to_air:demoEpisode};
     mount('cardStack',`<div class="tinder-card top-card" data-open-key="preview">${buildCardInnerHtml(demo)}</div>`);
     const loader=document.getElementById('deckLoader');loader.classList.add('dc-live-data');remove.push(()=>loader.classList.remove('dc-live-data'));
   }
   if(view==='library'){
     mount('libraryGrid',exampleCard+'<div class="empty-state"><span data-v-fixed="library-empty">אין עדיין פריטים ברשימה זו.</span></div>');
+    mount('libraryResultCount',libraryCountHtml(1));
     const cw=document.getElementById('continueWatchingSection');cw.classList.add('dc-reveal-template');remove.push(()=>cw.classList.remove('dc-reveal-template'));
-    mount('continueWatchingStrip',`<div class="cw-card"><button type="button" class="btn btn-sm btn-glass cw-title">${title}</button><small>פרק 1 לדוגמה</small></div>`);
+    mount('cwSummaryBadge',activeShowCountHtml(1));
+    mount('continueWatchingStrip',`<div class="cw-card" data-dc-sample-bar=""><button type="button" class="btn btn-sm btn-glass cw-title">${title}</button>${continueWatchingDisplay({watchedCount:4,totalEps:16,pct:25,nextInfo:{season:1,ep:5}})}<div class="cw-progress-track"><div class="cw-progress-fill"></div></div><div class="cw-actions"><button type="button" class="btn btn-primary">${copyCaption('mark-next-episode','✓ סמן וי')} (${shownEpisode({season:1,ep:5},{slot:'cw-mark-next',sample:'cw-episode'})})</button></div></div>`);
   }
   if(view==='recs'){
     mount('recsTasteSummary','<p>✨ פרופיל טעם לדוגמה</p>');
@@ -10116,14 +10136,14 @@ function showStudioPageSample(view, variant){
   }
   if(view==='search'){
     const sampleStatus={person:'🎭 כותרים של שחקן לדוגמה',genre:'🎭 כותרים בז׳אנר לדוגמה',universe:'🌌 כותרים מעולם תוכן לדוגמה'};
-    mount('searchResultsStatus', sampleStatus[variant] || 'תוצאה אחת לדוגמה');mount('searchResultsGrid',exampleCard);
+    mount('searchResultsStatus', sampleStatus[variant] ? `${escapeHtml(sampleStatus[variant])} · ${searchSummaryHtml(1,12)}` : searchSummaryHtml(1,12));mount('searchResultsGrid',exampleCard);
     document.getElementById('searchMoreRow').classList.add('dc-reveal-template');
     remove.push(()=>document.getElementById('searchMoreRow').classList.remove('dc-reveal-template'));
   }
   if(view==='stats'){
-    mount('statsKpiGrid','<div class="kpi-card glass"><div class="kpi-value">12</div><div class="kpi-label"><span data-v-fixed="stats-hours-label">⏱️ שעות צפייה</span> (0.5 ימים)</div></div><div class="kpi-card glass"><div class="kpi-value">2</div><div class="kpi-label"><span data-v-fixed="stats-movies-label">🎬 סרטים שנצפו</span></div></div><div class="kpi-card glass"><div class="kpi-value">4</div><div class="kpi-label"><span data-v-fixed="stats-episodes-label">📺 פרקים שנצפו</span></div></div><div class="kpi-card glass"><div class="kpi-value">1</div><div class="kpi-label"><span data-v-fixed="stats-series-label">🏆 סדרות שלמות שהושלמו</span></div></div>');
-    mount('statsGenresChart','<div class="genre-bar-row"><div class="genre-bar-top"><span>מתח</span><strong>2</strong></div><div class="genre-bar-track"><div class="genre-bar-fill" style="width:67%"></div></div></div>');
-    mount('statsUpcomingList',`<div class="upcoming-item" data-up-key="preview"><div><strong>${title}</strong><div class="ep-meta">S01E02</div></div><span class="badge badge-next-ep">פרק לדוגמה</span></div>`);
+    mount('statsKpiGrid',statsTilesHtml(12,2,4,1));
+    mount('statsGenresChart',genreBarHtml('מתח',2,3,true));
+    mount('statsUpcomingList',upcomingStatsHtml({key:'preview',title,next_episode_to_air:demoEpisode}));
     mount('statsBadgesGrid','<div class="ach-badge unlocked"><div class="ach-icon">🎬</div><div class="ach-name">צעד ראשון</div><div class="ach-desc">צפייה בסרט או סדרה ראשונה</div></div>');
   }
   if(remove.length){
@@ -10135,10 +10155,10 @@ function showStudioPageSample(view, variant){
 function initPersonalStudio(){
   const seedCatalog=()=>STARTER_CATALOG.map(c=>({id:c.id,type:c.media_type,title:c.title,year:Number(c.release_year)||0,summary:c.overview||'',poster:c.poster_path||'',trailer:c.trailer_key||'',runtime:c.total_runtime_mins>600?0:c.total_runtime_mins||0}));
   visualStudio=createVisualStudio({
-    repaint:(draft,lang)=>{
+    repaint:(draft,lang,shareSample)=>{
       refreshStudioPresentation(draft,lang,true);
       const canvas=document.querySelector('.dc-share-art');
-      if(canvas)drawShareCard({title:'עיר האורות',year:'2026',media_type:'tv',number_of_seasons:2,number_of_episodes:16,overview:'תצוגה לדוגמה · ללא נתוני משתמש',ratings:{},genres:[],providers:[]},{canvas,design:cleanSite(draft),lang});
+      if(canvas)drawShareCard({...shareSample,media_type:'tv',overview:'תצוגה לדוגמה · ללא נתוני משתמש',ratings:{tmdb:shareSample.rating},genres:[],providers:[]},{canvas,design:cleanSite(draft),lang});
     },
     renderRestore:()=>{cleanStudioPage();cleanStudioPage=()=>{};refreshStudioPresentation();if(studioSavedView){switchView(studioSavedView,{previewOnly:true,preserveScroll:true});window.scrollTo(0,studioSavedScroll);studioSavedView=null;}},
     switchView:(key,variant)=>{switchView(key,{previewOnly:true});showStudioPageSample(key,variant);},view:originalNavView,language:()=>state.settings.lang,seedCatalog,
@@ -10160,7 +10180,7 @@ function initPersonalStudio(){
         const panel=el('div','','modal-bubble glass');panel.dataset.vKey='surface-detailmodalbox';panel.dataset.vTitle='מבנה חלון פרטי כותר';
         const close=sampleButton('✕','directorSampleClose','modal-close-btn');close.setAttribute('aria-label','סגור');close.dataset.vKey='fixed-btn-close-detail-modal';
         const inner=el('div','','modal-content');panel.append(close,inner);overlay.append(panel);document.body.append(overlay);
-        const demo={key:'dc-sample-title',media_type:'tv',title:'עיר האורות',en_title:'City of Lights',original_title:'La ville des lumières',overview:'בין רחובות מוארים לסודות ישנים, בלשית צעירה חוזרת לעיר שבה גדלה. זהו תוכן דמה להמחשת העיצוב, לא כותר אמיתי מהספרייה.',release_year:'2026',poster_path:'',number_of_seasons:2,number_of_episodes:16,cast:[{name:'שחקן לדוגמה',character:'דמות'}],ratings:{tmdb:8.4},genres:[{id:18,name:'דרמה'}],providers:[]};
+        const demo={key:'dc-sample-title',media_type:'tv',title:'עיר האורות',en_title:'City of Lights',original_title:'La ville des lumières',overview:'בין רחובות מוארים לסודות ישנים, בלשית צעירה חוזרת לעיר שבה גדלה. זהו תוכן דמה להמחשת העיצוב, לא כותר אמיתי מהספרייה.',release_year:'2026',poster_path:'',number_of_seasons:2,number_of_episodes:16,total_runtime_mins:780,userRating:8,status:'Returning Series',next_episode_to_air:{season_number:1,episode_number:2,air_date:'2027-01-15'},cast:[{name:'שחקן לדוגמה',character:'דמות'}],ratings:{tmdb:8.4},genres:[{id:18,name:'דרמה'}],providers:[]};
         renderDetailModal(demo,{previewOnly:true,host:inner});
         const trailer=inner.querySelector('.trailer-container');if(trailer){
           const spot=el('div','▶  תצוגת טריילר לדוגמה','trailer-fallback dc-trailer-sample');trailer.replaceChildren(spot);
@@ -10168,11 +10188,18 @@ function initPersonalStudio(){
           bar.innerHTML='<div class="trailer-bar-group"><button type="button" class="btn btn-sm btn-yt-open"><span data-v-fixed="trailer-open-provider">▶️ פתח ב-YouTube ↗</span></button><button type="button" class="btn btn-sm btn-glass" data-v-role="trailer-next">🔄 סרטון אחר</button></div>';
         }
         const header=inner.querySelector('.modal-header-block');header?.prepend(sampleLabel());
+        const sampleProgress=inner.querySelector('#epProgressBadge');
+        if(sampleProgress)sampleProgress.innerHTML=`${shownValue('ratio',1,16,{slot:'detail-progress',defaultSpaced:true})} ${copyCaption('detail-progress-watched','נצפו')}`;
+        const quick=inner.querySelector('#modalQuickNextEpBar');
+        if(quick)quick.innerHTML=`<div class="quick-next-ep-info">${copyCaption('last-episode-marked','פרק אחרון שסימנת')}: <strong>${shownEpisode({season:1,ep:1},{slot:'marked-episode'})}</strong></div><div class="quick-next-ep-actions"><button type="button" class="btn btn-sm btn-primary">${copyCaption('mark-next-episode','✓ סמן וי')} (${shownEpisode({season:1,ep:2},{slot:'mark-next-episode'})})</button></div>`;
         const ep=inner.querySelector('.episodes-list');
         const showEpisodes=(season=1)=>{
           if(!ep)return;
           const row=el('label','','episode-row'), input=el('input');input.type='checkbox';input.setAttribute('aria-label','סימון דמה');
-          row.append(input,el('span',`עונה ${season} • פרק 1 לדוגמה`));ep.replaceChildren(row);
+          const info=el('div','','ep-info');
+          info.innerHTML=`<div class="ep-title">${shownValue('episode-only',1,'',{slot:'episode-row-number',sample:`episode-row-${season}-1`,className:'ep-num-tag'})} פרק לדוגמה</div><div class="ep-meta">${shownValue('date','2026-11-28','',{slot:'episode-row-date',sample:`episode-row-date-${season}-1`})} • ${shownDuration(42,'episode-row-runtime')}</div>`;
+          const seasonHead=el('div','','season-header-bar');seasonHead.innerHTML=`<span class="muted-text">${shownValue('season-only',season,'',{slot:'season-heading'})} (${shownValue('count',8,'',{slot:'season-episode-count'})} ${copyCaption('unit-episodes',t('episodes'))})</span>`;
+          row.append(input,info);ep.replaceChildren(seasonHead,row);
         };
         showEpisodes();
         const notes=inner.querySelector('#publicNotesList'),links=inner.querySelector('#publicLinksList');
@@ -10198,14 +10225,18 @@ function initPersonalStudio(){
         const list=node.querySelector('#notifCenterList'),box=el('div','','dc-demo-notif');
         box.append(sampleLabel());
         const row=el('div','','notif-ep-item');
-        const body=el('div','','notif-ep-body');body.append(el('strong','פרק חדש: עיר האורות','notif-ep-title'),el('p','עונה 1 • פרק 1','notif-ep-sub'));
+        const body=el('div','','notif-ep-body');
+        const notifSub=el('p','','notif-ep-sub');notifSub.innerHTML=`${shownEpisode({season:1,ep:2},{slot:'notification-episode'})} · פרק לדוגמה`;
+        const notifDate=el('span','','badge badge-next-ep');notifDate.innerHTML=`📅 ${shownValue('date','2027-01-15','',{slot:'notification-date'})}`;
+        body.append(el('strong','עיר האורות','notif-ep-title'),notifSub,notifDate);
         row.append(body,sampleButton('✕','directorNotifDelete','notif-del-btn'));
         row.dataset.dcNotifDetail='';box.append(row);
         fixture(list?.parentElement,box,[list,node.querySelector('#notifInstallSlot')]);
         const install=el('div','','notif-install-card');
         const label=el('strong','📲 התקן את Meir Director’s Cut כאפליקציה');label.dataset.vFixed='notif-install-title';
         const installButton=sampleButton('📲 התקן עכשיו','directorNotifInstall','btn btn-sm btn-accent');installButton.dataset.vFixed='notif-install-button';installButton.dataset.dcInstall='';
-        const actions=el('div','','notif-clear-row');const clear=sampleButton('🧹 מחק הכל','directorNotifClear','btn btn-sm btn-danger');clear.dataset.vFixed='notif-clear-button';actions.append(clear);
+        const actions=el('div','','notif-clear-row');const clear=sampleButton('🧹 מחק הכל','directorNotifClear','btn btn-sm btn-danger');clear.dataset.vFixed='notif-clear-button';
+        const count=el('span','','muted-text');count.innerHTML=`${shownValue('count',1,'',{slot:'notification-count'})} ${copyCaption('notifications-count-label','התראות פעילות (החלק הצידה או לחץ ✕ למחיקה)')}`;actions.append(count,clear);
         install.append(label,installButton);box.prepend(install,actions);
       }else if(key==='tonight'){
         let fixtureHost;
@@ -10213,7 +10244,10 @@ function initPersonalStudio(){
         interact=action=>{
           if(action!=='draw-tonight')return;
           fixtureHost?.remove();fixtureHost=el('div','','tonight-result dc-fixture');
-          fixtureHost.append(sampleLabel(),el('strong','🎬 עיר האורות','tonight-pick-title'));
+          const title=el('strong','','tonight-pick-title');title.innerHTML=`🎬 עיר האורות (${shownValue('year',2026)})`;
+          const scores=el('div','','card-ratings-row');scores.innerHTML=renderRatingsChipsHtml({id:0,media_type:'tv',ratings:{tmdb:8.4}});
+          const runtime=el('span','','badge');runtime.innerHTML=`⏱️ ${shownDuration(93)}`;
+          fixtureHost.append(sampleLabel(),title,runtime,scores);
           const open=sampleButton('פתח טריילר ופרטים','directorTonightDetails','btn btn-sm btn-primary');open.dataset.dcTonightDetail='';open.dataset.vKey='fixed-btn-open-tonight-pick';open.dataset.vCopy='';
           const again=sampleButton('🎲 הגרל מחדש','directorTonightAgain','btn btn-sm btn-glass');again.dataset.dcTonightDraw='';again.dataset.vFixed='tonight-respin';
           fixtureHost.append(open,again);node.querySelector('.tonight-bubble')?.append(fixtureHost);fixtureHost.scrollIntoView({block:'nearest'});

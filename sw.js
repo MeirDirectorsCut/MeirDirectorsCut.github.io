@@ -1,5 +1,5 @@
-// גרסה 5.11.0 — Meir Director's Cut (Expanded Live Studio)
-const CACHE_NAME = 'MeirDirectorsCut-v5.11.0';
+// גרסה 5.12.0 — Meir Director's Cut (Live Data Preview)
+const CACHE_NAME = 'MeirDirectorsCut-v5.12.0';
 const ADLIST_CACHE_NAME = 'MeirDirectorsCut-AdLists-v1';
 let adBlockEnabled = true;
 let uboStrictMode = true;
@@ -181,7 +181,7 @@ function shouldUboBlock(url) {
 
 const scopedUrl = path => new URL(path, self.registration.scope).href;
 const firebaseSDK = ['app','auth','firestore'].map(part=>`https://www.gstatic.com/firebasejs/10.7.1/firebase-${part}.js`);
-const urlsToCache = ['', 'index.html', 'styles.css', 'app.js', 'site-studio.js', 'visual-studio.js', 'manifest.json', 'icon.png', 'icon.svg'].map(scopedUrl);
+const urlsToCache = ['', 'index.html', 'styles.css', 'app.js', 'site-studio.js', 'visual-studio.js', 'display-format.js', 'manifest.json', 'icon.png', 'icon.svg'].map(scopedUrl);
 
 self.addEventListener('message', event => {
   if (!event.data) return;

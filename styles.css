@@ -1821,3 +1821,15 @@ html:has(.director-live-edit){scroll-padding:calc(var(--dc-root-top,88px) + 12px
 .director-live-edit .dc-share-art{display:block;width:min(100%,250px);height:auto;aspect-ratio:2/3;border-radius:13px;margin:auto;cursor:crosshair}
 .director-live-edit [data-dc-protected],.director-live-edit input[type=password]{pointer-events:none}
 .director-live-edit .dc-page-fixture.card-stack{position:absolute;inset:0}
+
+/* A computed label can be styled without giving editor input authority over the app's data. */
+.dc-display-value{overflow-wrap:anywhere}
+.dc-format-group{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 8px;min-inline-size:0;margin:0;border:1px solid #826343;border-radius:9px;padding:7px 8px 8px}
+.dc-format-group legend{font-weight:700;color:#ffd5ad;padding-inline:4px}
+.dc-format-group .dc-note{margin:0;line-height:1.4}
+.dc-format-group .dc-btn{grid-column:1/-1;justify-self:start}
+.dc-sample-group{border-color:#586e8e}
+.dc-sample-group legend{color:#c2dcff}
+#visualFinishSave{white-space:nowrap}
+#visualFinishSave{flex:none}
+@media(max-width:420px){.director-visual-bar .dc-edit-title{display:none}}
