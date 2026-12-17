@@ -1165,8 +1165,7 @@ function getActiveFirebaseConfig() {
 // On account changes, keep a local copy for the old account and stop it being merged into the new UID.
 // Existing untouched 5.7 caches have no owner stamp; the existing session claims them on first approved sync.
 const actorCacheParts = ['LIBRARY','LIBRARY_LAYOUT','FEED_MEMORY','NOTIFIED_EPS','DISMISSED_NOTIFS','SETTINGS','KEYS_VAULT','SYNC_QUEUE','SESSION_STATE','LAST_TRACK_CHECK'];
-let authEpoch=0, stopAdminRole=null, stopSharedSite=null, privilegedUid=null, studioRoleStatus='unknown';
-const studioReadRoleError=err=>{const code=err?.code?.split('/').pop();return ['permission-denied','unauthenticated'].includes(code)?code:'unknown';};
+let authEpoch=0, stopAdminRole=null, stopSharedSite=null, privilegedUid=null;
 // A stalled Firebase read must not leave the setup dialog spinning indefinitely. These reads never write.
 function studioReadFromServer(ref){
   let timeout;
@@ -1209,16 +1208,12 @@ async function resolveAdminRole(user, epoch) {
   if(epoch!==authEpoch||state.user?.uid!==user.uid||token?.signInProvider!=='google.com'||token.claims.email_verified!==true)return;
   const ref=doc(state.db,ADMIN_COLLECTION,user.uid);
   let role;
-  try{role=await studioReadFromServer(ref);}catch(err){
-    if(epoch===authEpoch&&state.user?.uid===user.uid)studioRoleStatus=studioReadRoleError(err);
-  }
+  try{role=await studioReadFromServer(ref);}catch{}
   if(epoch!==authEpoch||state.user?.uid!==user.uid)return;
   privilegedUid=role?.exists()&&role.data().enabled===true?user.uid:null;
-  if(role)studioRoleStatus=privilegedUid?'verified':'missing';
   stopAdminRole=onSnapshot(ref,{includeMetadataChanges:true},snap=>{
     if(epoch!==authEpoch||state.user?.uid!==user.uid||snap.metadata?.fromCache)return;
     const next=snap.exists()&&snap.data().enabled===true?user.uid:null;
-    studioRoleStatus=next?'verified':'missing';
     if(next===privilegedUid)return;
     privilegedUid=next;
     resetPersonalStudio();state.unsubAdminUsers?.();state.unsubAdminUsers=null;
@@ -1227,34 +1222,12 @@ async function resolveAdminRole(user, epoch) {
     handleSignedInUser(user);
   },err=>{
     if(epoch!==authEpoch||state.user?.uid!==user.uid)return;
-    studioRoleStatus=studioReadRoleError(err);
     if(!privilegedUid)return;
     privilegedUid=null;resetPersonalStudio();state.unsubAdminUsers?.();state.unsubAdminUsers=null;
     document.getElementById('adminUsersList')?.replaceChildren();
     document.getElementById('adminUsersPanel')?.classList.add('hidden');
     handleSignedInUser(user);
   });
-}
-
-// Retry a rejected listener after a rules or grant fix. Never infer a grant from cache.
-async function recheckAdminRole(){
-  const user=state.auth?.currentUser, epoch=authEpoch;
-  if(!user||!state.db||state.user?.uid!==user.uid)return;
-  stopAdminRole?.();stopAdminRole=null;
-  privilegedUid=null;studioRoleStatus='unknown';
-  await resolveAdminRole(user,epoch);
-  if(epoch!==authEpoch||state.auth?.currentUser?.uid!==user.uid)return;
-  if(isCurrentUserAdmin()){
-    // Set Studio identity immediately for an already-approved Google session.
-    // Normal account sync still follows the account's existing approval path.
-    if(state.isApproved){
-      studioIdentity={uid:user.uid,admin:true};personalStudio?.setIdentity(studioIdentity);
-      startAdminUsersListener();
-    }else{void handleSignedInUser(user);}
-  }else if(studioIdentity?.admin){
-    resetPersonalStudio();void handleSignedInUser(user);
-  }
-  return studioRoleStatus;
 }
 
 function initFirebaseIfConfigured() {
@@ -1281,13 +1254,18 @@ function initFirebaseIfConfigured() {
 
 
       stopSharedSite?.();
-      stopSharedSite=onSnapshot(sharedPublishedRef(state.db),snap=>setSharedAppearance(snapshotValue(snap)?.snapshot||null),()=>{});
+      sharedVerified=null;
+      stopSharedSite=onSnapshot(sharedPublishedRef(state.db),{includeMetadataChanges:true},snap=>{
+        const value=snapshotValue(snap);
+        if(!snap.metadata?.fromCache&&!snap.metadata?.hasPendingWrites)sharedVerified={snapshot:value?.snapshot||null,version:value?.version||0};
+        setSharedAppearance(value?.snapshot||null);
+      },()=>{});
       onAuthStateChanged(state.auth, async (user) => {
         const epoch=++authEpoch;
         if ((state.user?.uid || null) !== (user?.uid || null)) resetAdvancedSearch({ clear: true, clearCache: true });
         clearIdentityWatchers();
-        privilegedUid=null;studioRoleStatus='unknown';state.isApproved=false;state.profileLoadedFromCloud=false;
-        state.user=user;resetPersonalStudio();renderSearchLanguagePicker();
+        privilegedUid=null;state.isApproved=false;state.profileLoadedFromCloud=false;
+        state.user=user;resetPersonalStudio();personalStudio?.setScope(user?`${cfg.projectId}:${user.uid}`:`local:${cfg.projectId}`);renderSearchLanguagePicker();
         updateHeaderAvatar();
         if (user) {
           await resolveAdminRole(user,epoch);
@@ -1428,8 +1406,6 @@ async function handleSignedInUser(user) {
       gateMsg.textContent = status === "rejected"
         ? "🚫 הגישה לחשבון זה נדחתה או נחסמה על ידי המנהל."
         : "⏳ בקשת ההצטרפות שלך נשלחה וממתינה לאישור המנהל. ברגע שתאושר האפליקציה תיפתח אוטומטית!";
-      if(studioRoleStatus==='permission-denied')gateMsg.textContent+=' אם זה חשבון המנהל, Firebase לא אישר את בדיקת ההרשאה. בדוק בפרויקט הקיים את החוקים ואת מסמך ה־UID לפי מדריך ההתקנה.';
-      else if(studioRoleStatus==='missing')gateMsg.textContent+=' אם זה חשבון המנהל, ודא שמסמך ה־UID שלו קיים ב־directorAdminsV1 עם enabled = true מסוג Boolean.';
       gateMsg.classList.remove("hidden");
       document.getElementById("authGate").classList.remove("hidden");
       document.getElementById("btnGoogleLoginGate")?.classList.add("hidden");
@@ -1440,7 +1416,7 @@ async function handleSignedInUser(user) {
   } catch (err) {
     console.error("Cloud auth check error:", err);
     updateSyncBadge("error");
-    showToast("שגיאת הרשאה בענן — ודא שחוקי firestore.rules פורסמו", "error");
+    showToast("לא ניתן לבדוק כרגע גישה לנתוני החשבון בענן. עריכה במכשיר עדיין זמינה.", "error");
     renderAccountCard();
   }
 }
@@ -4824,7 +4800,7 @@ async function postPublicEntry(mediaKey, payload) {
 }
 
 function renderDetailModal(item, opts = {}) {
-  const content = document.getElementById("detailModalContent");
+  const content = opts.host || document.getElementById("detailModalContent");
   const isTv = item.media_type === "tv";
   const isOngoing = isTv && ["Returning Series", "In Production", "Planned"].includes(item.status);
   const currentCat = state.library[item.key]?.category || item.category || "";
@@ -4963,6 +4939,7 @@ function renderDetailModal(item, opts = {}) {
     </div>
   `;
 
+  if(opts.previewOnly)return;
   mountSmartTrailerPlayer(document.getElementById("modalTrailerContainer"), item);
 
   // חיבור אירועים במודל — עדכון במקום ללא רינדור מחדש כדי שהטריילר ימשיך להתנגן רצוף!
@@ -9167,7 +9144,7 @@ function initAppBackNavigation() {
     backExitArmedUntil = 0;
 
    // 1) אם יש חלון CMS או בועה פתוחה — סוגר אותם לפי שכבה
-    if (!document.getElementById("cmsStudioModal")?.classList.contains("hidden")) {
+    if (visualStudio?.active()) {
       closeCmsStudioModal();
       if (history.state?.mdcRoot) {
         hasUserActivatedGuard = false;
@@ -9367,7 +9344,7 @@ function bindEvents() {
   // קיצורי מקלדת לדסקטופ
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
-        if (!document.getElementById("cmsStudioModal")?.classList.contains("hidden")) { closeCmsStudioModal(); return; }
+        if (visualStudio?.active()) { closeCmsStudioModal(); return; }
       const legalOverlay = document.getElementById("legalModalOverlay");
       if (legalOverlay && !legalOverlay.classList.contains("hidden")) {
         if (localStorage.getItem(STORAGE_KEYS.LEGAL_ACK) === "1") closeLegalModal();
@@ -9952,7 +9929,7 @@ function renderLegalCopyrightUI() {
   }
   if (mAdmin) mAdmin.textContent = copy.adminBtn;
   if (mAccept) mAccept.textContent = copy.acceptBtn;
-  if(!visualStudio?.active())paintVisual(sharedSite?.visual,state.settings.lang);
+  if(!visualStudio?.active())paintVisual(actualStudioDesign()?.visual,state.settings.lang);
 }
 
 function initCopyrightAndLegal() {
@@ -10039,7 +10016,7 @@ function initCopyrightAndLegal() {
 // 🛠️ מערכת עריכה מלאה ללא קוד (Full CMS + Live Edit — ברמת HADAD-360 ומעלה)
 // =========================================================================
 // Shared site is readable as a single published projection. Private copies remain owner-only.
-let personalStudio, visualStudio, studioIdentity, studioLoad=0, appliedSite=null, sharedSite=null, studioSavedView=null, studioSavedScroll=0;
+let personalStudio, visualStudio, studioIdentity, studioLoad=0, appliedSite=null, sharedSite=null, sharedVerified=null, studioSavedView=null, studioSavedScroll=0;
 const SHARED='@shared';
 const siteRef=(db,uid,name)=>uid===SHARED?doc(db,'directorStudioV1','site','state',name):doc(db,'directorSiteV2',uid,'state',name);
 const sharedPublishedRef=db=>doc(db,'directorPublicSiteV1','site');
@@ -10049,13 +10026,13 @@ const originalNavView=()=>currentActiveView;
 function resetPersonalStudio(){
   studioLoad++;
   studioIdentity=null;
-  personalStudio?.setIdentity(null);
   if(appliedSite!==null)applyStudioAppearance(null,state.user?.uid);
 }
+function actualStudioDesign(){return personalStudio?.current() || (appliedSite ? {...appliedSite,visual:sharedSite?.visual||appliedSite.visual}:sharedSite);}
 function refreshStudioPresentation(raw=null, lang=state.settings.lang, preview=false){
   const site=raw?cleanSite(raw):null;
-  const design=site || appliedSite || sharedSite;
-  const visual=site?.visual || sharedSite?.visual;
+  const design=site || actualStudioDesign();
+  const visual=design?.visual;
   const catalog=design?.catalog?.length?design.catalog:sharedSite?.catalog;
   const oldCatalog=JSON.stringify(state.cms.starterCatalog);
   let incoming={};
@@ -10098,7 +10075,7 @@ function updateCmsAdminVisibility(){
   const op=++studioLoad;
   user.getIdTokenResult().then(async token=>{
     if(op!==studioLoad||state.user?.uid!==user.uid||!state.isApproved||token.signInProvider!=='google.com'||token.claims.email_verified!==true)return;
-    studioIdentity={uid:user.uid,admin:isCurrentUserAdmin()};personalStudio.setIdentity(studioIdentity);
+    studioIdentity={uid:user.uid,admin:isCurrentUserAdmin()};
     try{
       const snap=await getDocFromServer(siteRef(state.db,user.uid,'current'));
       if(op===studioLoad&&state.user?.uid===user.uid&&state.isApproved)applyStudioAppearance(snapshotValue(snap)?.snapshot||null,user.uid);
@@ -10106,55 +10083,59 @@ function updateCmsAdminVisibility(){
   }).catch(()=>{});
 }
 function closeCmsStudioModal(){personalStudio?.close();}
-function studioActor(uid){
-  const actor=studioIdentity;
-  if(!actor||actor.uid!==state.auth?.currentUser?.uid||!state.isApproved||(uid===SHARED?!actor.admin||!isCurrentUserAdmin():uid!==actor.uid))throw Error('studio-denied');
-  return actor;
-}
 function initPersonalStudio(){
   const seedCatalog=()=>STARTER_CATALOG.map(c=>({id:c.id,type:c.media_type,title:c.title,year:Number(c.release_year)||0,summary:c.overview||'',poster:c.poster_path||'',trailer:c.trailer_key||'',runtime:c.total_runtime_mins>600?0:c.total_runtime_mins||0}));
+  let previewHost=null;
   visualStudio=createVisualStudio({
     repaint:(draft,lang)=>refreshStudioPresentation(draft,lang,true),
-    renderRestore:()=>{refreshStudioPresentation();if(studioSavedView){switchView(studioSavedView,{previewOnly:true,preserveScroll:true});window.scrollTo(0,studioSavedScroll);studioSavedView=null;}},
+    renderRestore:()=>{previewHost?.remove();previewHost=null;refreshStudioPresentation();if(studioSavedView){switchView(studioSavedView,{previewOnly:true,preserveScroll:true});window.scrollTo(0,studioSavedScroll);studioSavedView=null;}},
     switchView:key=>switchView(key,{previewOnly:true}),view:originalNavView,language:()=>state.settings.lang,seedCatalog,
-    onDirty:()=>personalStudio.markDirty(),onReturn:()=>personalStudio.returnFromVisual()
+    onDirty:()=>personalStudio.markDirty(),onReturn:()=>personalStudio.close(),
+    previewDetail(enable){
+      previewHost?.remove();previewHost=null;
+      if(!enable)return null;
+      const overlay=document.createElement('section');overlay.className='modal-overlay director-overlay-preview director-detail-sample';
+      const panel=document.createElement('div');panel.className='modal-bubble glass';panel.dataset.vKey='surface-detailmodalbox';panel.dataset.vTitle='מבנה חלון פרטי כותר';
+      const inner=document.createElement('div');inner.className='modal-content';panel.append(inner);overlay.append(panel);document.body.append(overlay);previewHost=overlay;
+      const demo={key:'tv:0',media_type:'tv',title:'כותר לדוגמה',en_title:'Example title',original_title:'Example title',overview:'כאן מופיע תקציר הכותר.',release_year:'2026',poster_path:'',number_of_seasons:2,number_of_episodes:16,cast:[{name:'שחקן לדוגמה',character:'דמות'}],ratings:{},genres:[],providers:[]};
+      renderDetailModal(demo,{previewOnly:true,host:inner});return overlay;
+    }
   });
   const live=visualStudio.start;
   visualStudio.start=working=>{studioSavedView=currentActiveView;studioSavedScroll=window.scrollY;live(working);};
-  personalStudio=createSiteStudio({apply:applyStudioAppearance,seedCatalog,visual:visualStudio,cloud:{
-    roleStatus:()=>studioRoleStatus,
-    recheck:()=>recheckAdminRole(),
-    async read(uid){
-      const actor=studioActor(uid);
-      const [current,draft]=await Promise.all(['current','draft'].map(name=>studioReadFromServer(siteRef(state.db,uid,name))));
-      if(studioActor(uid)!==actor)throw Error('studio-denied');
-      return {current:snapshotValue(current),draft:snapshotValue(draft)};
+  personalStudio=createSiteStudio({
+    apply:()=>refreshStudioPresentation(),appearance:actualStudioDesign,readBase:()=>sharedSite,sharedBase:()=>sharedVerified,visual:visualStudio,
+    async readPrevious(kind){
+      const uid=state.auth?.currentUser?.uid,epoch=authEpoch,db=state.db;
+      if(!uid||!db||(kind==='draft'&&!isCurrentUserAdmin()))throw Error('studio-denied');
+      const snap=await studioReadFromServer(siteRef(db,kind==='privateDraft'||(!isCurrentUserAdmin()&&kind==='previous')?uid:SHARED,kind==='previous'?'current':'draft'));
+      if(epoch!==authEpoch||uid!==state.auth?.currentUser?.uid)throw Error('studio-denied');
+      return snapshotValue(snap)?.[kind==='previous'?'previous':'snapshot']||null;
     },
-    async write(uid,mode,safe,baseVersion,baseDraft){
-      const actor=studioActor(uid),db=state.db;
-      const cr=siteRef(db,uid,'current'),dr=siteRef(db,uid,'draft');
-      return runTransaction(db,async tx=>{
-        const current=snapshotValue(await tx.get(cr)),draft=snapshotValue(await tx.get(dr));
-        if(studioActor(uid)!==actor)throw Error('studio-denied');
-        if((current?.version||0)!==baseVersion||(draft?.revision||0)!==baseDraft)throw Error('studio-conflict');
-        const {visual,...privateData}=safe;
-        const snapshot={...privateData,catalog:JSON.stringify(safe.catalog)};
-        if(uid===SHARED)snapshot.visual=JSON.stringify(visual);
-        const meta={actorUid:actor.uid,updatedAt:serverTimestamp()};
-        if(mode==='draft'){
-          const write={...meta,snapshot,baseVersion,revision:baseDraft+1};tx.set(dr,write);return write;
-        }
-        if(mode==='rollback'&&!current?.previous)throw Error('studio-conflict');
-        const published=mode==='rollback'?current.previous:snapshot;
-        const write={...meta,snapshot:published,version:baseVersion+1,previous:current?.snapshot||null};
-        tx.set(cr,write);
-        if(uid===SHARED)tx.set(sharedPublishedRef(db),{snapshot:published,version:write.version,updatedAt:meta.updatedAt});
-        if(draft)tx.delete(dr);
-        return write;
-      });
+    publish:{available:()=>Boolean(state.db&&isCurrentUserAdmin()&&state.auth?.currentUser?.uid===state.user?.uid),
+      async write(safe,baseVersion){
+        const uid=state.auth?.currentUser?.uid,epoch=authEpoch,db=state.db;
+        const checkActor=()=>{if(!uid||epoch!==authEpoch||uid!==state.auth?.currentUser?.uid||db!==state.db||!isCurrentUserAdmin())throw Error('studio-denied');};
+        checkActor();
+        const cr=siteRef(db,SHARED,'current'),pr=sharedPublishedRef(db);
+        return runTransaction(db,async work=>{
+          const [before,projection]=await Promise.all([work.get(cr),work.get(pr)]);
+          const current=snapshotValue(before),published=snapshotValue(projection);
+          checkActor();
+          if((current?.version||0)!==baseVersion||(published?.version||0)!==baseVersion)throw Error('studio-conflict');
+          const {visual,catalog,...content}=safe;
+          const snapshot={...content,catalog:JSON.stringify(catalog),visual:JSON.stringify(visual)};
+          const version=baseVersion+1,updatedAt=serverTimestamp();
+          work.set(cr,{snapshot,version,updatedAt,actorUid:uid,previous:current?.snapshot||null});
+          work.set(pr,{snapshot,version,updatedAt});
+          return version;
+        });
+      }
     }
-  }});
-  for(const id of ['btnHeaderCmsMenu','btnAccountCmsLive','btnAccountCmsStudio'])document.getElementById(id)?.addEventListener('click',()=>personalStudio.show(id!=='btnAccountCmsStudio')); 
+  });
+  personalStudio.setScope(`local:${getActiveFirebaseConfig()?.projectId||'default'}`);
+  for(const id of ['btnHeaderCmsMenu','btnAccountCmsLive','btnGateCmsLive'])document.getElementById(id)?.addEventListener('click',()=>personalStudio.start());
+  refreshStudioPresentation();
   document.addEventListener('visibilitychange',()=>{
     const identity=studioIdentity,op=studioLoad;
     if(document.visibilityState!=='visible'||!identity||!navigator.onLine)return;
@@ -10184,7 +10165,7 @@ function applyCmsTheme(cms = state.cms) {
   `;
 }
 
-function applyCmsToDom(lang = state.settings.lang, visual = sharedSite?.visual) {
+function applyCmsToDom(lang = state.settings.lang, visual = actualStudioDesign()?.visual) {
   const cms = state.cms || DEFAULT_CMS_CONFIG;
   applyCmsTheme(cms);
   document.querySelectorAll("[data-v-copy][data-i18n]").forEach(el=>{ const copy=I18N[lang]?.[el.dataset.i18n];if(copy&&!el.children.length)el.textContent=copy; });

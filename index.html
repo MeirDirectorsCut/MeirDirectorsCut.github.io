@@ -31,17 +31,18 @@
 </head>
 <body>
   <aside id="visualStudioBar" class="director-visual-bar" dir="rtl" lang="he" aria-label="כלי עריכה חזותית" hidden>
-    <div class="director-visual-meta"><strong>עריכת האתר המשותף</strong><span>טיוטה בלבד · לחץ על מסגרת כתומה</span></div>
+    <div class="director-visual-meta"><strong>✏️ עריכה ישירה</strong><span>לחץ על פריט באתר כדי לערוך אותו</span></div>
     <div class="director-visual-actions">
       <label>מסך <select id="visualView" aria-label="מסך לעריכה"></select></label>
       <label>תצוגה <select id="visualLang" aria-label="שפת התצוגה"><option value="he">עברית</option><option value="en">English</option></select></label>
+      <button type="button" id="visualTargets" class="btn btn-sm btn-glass">פריטים במסך</button>
       <button type="button" id="visualTheme" class="btn btn-sm btn-glass">עיצוב כללי</button>
       <button type="button" id="visualAnnouncement" class="btn btn-sm btn-glass">פס הודעה</button>
       <button type="button" id="visualCatalog" class="btn btn-sm btn-glass">קטלוג פתיחה</button>
-      <button type="button" id="visualSave" class="btn btn-sm btn-glass" disabled>שמור טיוטה</button>
-      <button type="button" id="visualPublish" class="btn btn-sm btn-accent" disabled>שמור ופרסם עכשיו</button>
-      <button type="button" id="visualReview" class="btn btn-sm btn-glass">סקירה ופרסום</button>
-      <button type="button" id="visualReturn" class="btn btn-sm btn-glass">Studio</button>
+      <button type="button" id="visualSave" class="btn btn-sm btn-glass" disabled>שמור במכשיר</button>
+      <button type="button" id="visualPublish" class="btn btn-sm btn-accent" disabled>פרסם באתר</button>
+      <button type="button" id="visualReview" class="btn btn-sm btn-glass">עוד כלים</button>
+      <button type="button" id="visualReturn" class="btn btn-sm btn-glass">סיום עריכה</button>
     </div>
     <p id="visualNotice" class="director-visual-notice" role="status"></p>
   </aside>
@@ -64,6 +65,7 @@
       <button id="btnContinueLocal" class="btn btn-ghost full-width">
         <span data-i18n="continueLocal" data-v-key="copy-continue-local" data-v-copy>המשך במצב מקומי (ללא ענן כרגע)</span>
       </button>
+      <button id="btnGateCmsLive" type="button" class="btn btn-ghost full-width">✏️ ערוך את התצוגה במכשיר הזה</button>
       <p class="auth-hint" data-i18n="authHint" data-v-key="copy-auth-hint" data-v-copy>ניתן להתחבר או להחליף חשבון בכל עת ממסך "חשבון".</p>
     </div>
   </div>
@@ -83,7 +85,7 @@
       </div>
     </div>
     <div class="header-actions">
-      <button type="button" id="btnHeaderCmsMenu" class="icon-btn cms-admin-btn hidden" title="עריכה על גבי האתר המשותף" aria-label="עריכה על גבי האתר המשותף">✏️</button>
+      <button type="button" id="btnHeaderCmsMenu" class="icon-btn cms-admin-btn" title="עריכה ישירה באתר" aria-label="עריכה ישירה באתר">✏️</button>
       <button id="btnQuickTonight" class="icon-btn" title="מה לראות הערב?" data-v-key="quick-tonight" data-v-title="מה לראות הערב" data-v-hide>🎲</button>
       <button id="btnInstallPwa" class="icon-btn hidden" title="התקן אפליקציה">📲</button>
       <button id="btnQuickNotif" class="icon-btn notif-bell-btn" title="מרכז התראות ועדכונים" data-v-key="quick-notif" data-v-title="מרכז התראות" data-v-hide>🔔<span id="notifBellBadge" class="notif-bell-badge hidden">0</span></button>
@@ -502,12 +504,11 @@
         </div>
 
        <!-- כרטיס עריכה וניהול מלא של האתר (ללא קוד) -->
-        <div id="accountCmsCard" class="glass panel-box full-span hidden" data-v-key="surface-accountcmscard" data-v-title="כרטיס הגדרות / תוכן">
-          <h3 data-v-key="copy-view-account-h3-3" data-v-copy>Studio: עריכת האתר</h3>
-          <p class="muted-text" data-v-key="copy-view-account-p-4" data-v-copy>עריכה על גבי האתר פתוחה למנהלים ומשפיעה על המבקרים רק אחרי פרסום. עריכת תצוגה פרטית משפיעה על החשבון שלך בלבד.</p>
+        <div id="accountCmsCard" class="glass panel-box full-span" data-v-key="surface-accountcmscard" data-v-title="כרטיס הגדרות / תוכן">
+          <h3 data-v-key="copy-view-account-h3-3" data-v-copy>עריכה ישירה באתר</h3>
+          <p class="muted-text" data-v-key="copy-view-account-p-4" data-v-copy>בחר פריט במסך כדי לשנות טקסט או עיצוב. שמירה במכשיר לא משנה את מה שמבקרים אחרים רואים.</p>
           <div class="site-studio-actions">
-            <button type="button" id="btnAccountCmsLive" class="btn btn-sm btn-accent">עריכה על גבי האתר המשותף</button>
-            <button type="button" id="btnAccountCmsStudio" class="btn btn-sm btn-glass">עריכת התצוגה הפרטית שלי</button>
+            <button type="button" id="btnAccountCmsLive" class="btn btn-sm btn-accent">פתיחת עריכה ישירה</button>
           </div>
         </div>
 
@@ -674,50 +675,19 @@
     <div class="pwa-banner-progress"><div id="pwaBannerBar" class="pwa-banner-bar"></div></div>
   </div>
 
-  <div id="cmsStudioModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="siteStudioTitle" dir="rtl" lang="he">
-    <div class="modal-bubble glass site-studio">
-      <div class="site-studio-header">
-        <div><h3 id="siteStudioTitle">Studio: עריכת האתר</h3><p id="siteStudioScope" class="site-studio-scope"></p></div>
-        <button type="button" id="siteStudioClose" class="btn btn-glass btn-sm" aria-label="סגור">✕</button>
-      </div>
-      <div class="modal-content site-studio-body">
-        <div id="siteStudioSetup" class="site-studio-setup" hidden>
-          <p id="siteStudioSetupDetail"></p>
-          <details id="siteStudioSetupMore" hidden>
-            <summary>לבעל האתר: מה לבדוק ב־Firebase</summary>
-            <p id="siteStudioSetupGuide"></p>
-            <a href="https://console.firebase.google.com/" target="_blank" rel="noopener noreferrer">פתיחת Firebase Console</a>
-          </details>
-        </div>
-        <button type="button" id="siteStudioPrivate" class="btn btn-glass btn-sm" hidden>עריכת התצוגה הפרטית שלי</button>
-        <button type="button" id="siteStudioRetry" class="btn btn-glass btn-sm" hidden>בדוק שוב</button>
-        <button type="button" id="siteStudioUseCurrent" class="btn btn-glass btn-sm" hidden>טען את העיצוב הפעיל במקום הטיוטה</button>
-        <fieldset id="siteStudioForm" hidden disabled>
-          <legend>זהות, עיצוב ותפריט</legend><div id="siteStudioFields" class="site-studio-grid"></div>
-          <div class="site-studio-section"><h3>קטלוג פתיחה</h3><button id="siteStudioAdd" type="button" class="btn btn-sm btn-accent">הוסף כותר</button></div>
-          <p class="muted-text">עד 12 כותרים ברשימת הפתיחה ללא מפתח TMDB. קטלוג ריק מציג את קטלוג ברירת המחדל.</p>
-          <button type="button" id="siteStudioLoadExamples" class="btn btn-glass btn-sm">טען קטלוג פתיחה לעריכה</button>
-          <div id="siteStudioCatalog"></div>
-          <div class="site-studio-actions site-studio-transfer">
-            <button type="button" id="siteStudioReset" class="btn btn-glass btn-sm">טען ברירת מחדל לטיוטה</button>
-            <button type="button" id="siteStudioLegacy" class="btn btn-glass btn-sm">טען עיצוב ישן מהמכשיר</button>
-            <label id="siteStudioImportLabel" class="site-studio-field">ייבוא Studio ישן (JSON)<input id="siteStudioImport" type="file" accept=".json,application/json"></label>
-          </div>
-        </fieldset>
-        <section id="siteStudioPreview" class="site-studio-preview" hidden aria-label="תצוגה מקדימה"></section>
-      </div>
-      <div class="site-studio-footer">
-        <div id="siteStudioStatus" role="status"></div>
-        <div id="siteStudioEditActions" class="site-studio-actions" hidden>
-           <button type="button" id="siteStudioSave" class="btn btn-glass btn-sm">שמור טיוטה</button>
-           <button type="button" id="siteStudioLive" class="btn btn-glass btn-sm" hidden>עריכה על גבי האתר</button>
-           <button type="button" id="siteStudioShow" class="btn btn-glass btn-sm">תצוגה מקדימה</button>
-           <button type="button" id="siteStudioApply" class="btn btn-accent btn-sm">החל באתר הפרטי</button>
-           <button type="button" id="siteStudioRollback" class="btn btn-glass btn-sm">שחזר גרסה קודמת</button>
-        </div>
-      </div>
+  <dialog id="visualTools" class="director-inspector glass" dir="rtl" lang="he" aria-labelledby="visualToolsTitle">
+    <div class="director-inspector-head"><h3 id="visualToolsTitle">כלים לעיצוב האתר</h3><button id="visualToolsClose" type="button" class="btn btn-sm btn-glass">סגור</button></div>
+    <div class="director-inspector-fields">
+      <p>הכלים כאן טוענים או מייצאים עיצוב בלבד. הם לא משנים רשימות, נתוני חשבון או מפתחות.</p>
+      <button id="visualExport" type="button" class="btn btn-sm btn-glass">הורד עיצוב כ־JSON</button>
+      <label class="site-studio-field">ייבא קובץ עיצוב<input id="visualImport" type="file" accept=".json,application/json"></label>
+      <button id="visualRefreshBase" type="button" class="btn btn-sm btn-glass">טען את העיצוב הציבורי העדכני</button>
+      <button id="visualLegacy" type="button" class="btn btn-sm btn-glass">טען עיצוב ישן מהמכשיר</button>
+      <button id="visualOldDraft" type="button" class="btn btn-sm btn-glass">טען טיוטת ענן קודמת</button>
+      <button id="visualPrivateDraft" type="button" class="btn btn-sm btn-glass">טען טיוטת חשבון ישנה</button>
+      <button id="visualPrevious" type="button" class="btn btn-sm btn-glass">טען גרסה קודמת מהענן</button>
     </div>
-  </div>
+  </dialog>
 
   <dialog id="visualInspector" class="director-inspector glass" dir="rtl" lang="he" aria-labelledby="visualInspectedName">
     <div class="director-inspector-head"><h3 id="visualInspectedName"></h3><button type="button" id="visualInspectClose" class="btn btn-sm btn-glass" aria-label="סגור עריכת אובייקט">סגור</button></div>

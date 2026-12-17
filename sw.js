@@ -1,5 +1,5 @@
-// גרסה 5.9.3 — Meir Director's Cut (Full CMS, Ad-Free Trailer Stream & Fixed uBO Ad-Shield)
-const CACHE_NAME = 'MeirDirectorsCut-v5.9.3';
+// גרסה 5.9.4 — Meir Director's Cut (Local-first visual editing)
+const CACHE_NAME = 'MeirDirectorsCut-v5.9.4';
 const ADLIST_CACHE_NAME = 'MeirDirectorsCut-AdLists-v1';
 let adBlockEnabled = true;
 let uboStrictMode = true;
@@ -180,6 +180,7 @@ function shouldUboBlock(url) {
 }
 
 const scopedUrl = path => new URL(path, self.registration.scope).href;
+const firebaseSDK = ['app','auth','firestore'].map(part=>`https://www.gstatic.com/firebasejs/10.7.1/firebase-${part}.js`);
 const urlsToCache = ['', 'index.html', 'styles.css', 'app.js', 'site-studio.js', 'visual-studio.js', 'manifest.json', 'icon.png', 'icon.svg'].map(scopedUrl);
 
 self.addEventListener('message', event => {
@@ -199,8 +200,8 @@ self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(CACHE_NAME).then(cache =>
       Promise.allSettled(
-        urlsToCache.map(async url => {
-          const res = await fetch(new Request(url, { cache: 'no-cache' }));
+        [...urlsToCache,...firebaseSDK].map(async url => {
+          const res = await fetch(new Request(url, { cache: 'no-cache', mode: 'cors' }));
           if (res && res.ok) await cache.put(url, res.clone());
         })
       )
@@ -237,6 +238,14 @@ self.addEventListener('fetch', event => {
     return;
   }
 
+  // Cache pinned SDK source only. Firebase authentication and database requests are never cached here.
+  if(firebaseSDK.includes(url.href)){
+    event.respondWith(caches.open(CACHE_NAME).then(async cache=>{
+      const cached=await cache.match(event.request);if(cached)return cached;
+      const response=await fetch(event.request);if(response.ok)await cache.put(event.request,response.clone());return response;
+    }));
+    return;
+  }
   // חוק ברזל 1: לא נוגעים בבקשות Firebase, TMDB, OMDb, YouTube או שרתים חיצוניים לגיטימיים
   if (url.origin !== self.location.origin || url.pathname.startsWith('/__/')) {
     return;

@@ -1,0 +1,249 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =======================================================
+    // 🧠 פונקציות זהות והרשאות (Meir Director's Cut)
+    // =======================================================
+
+    function isLoggedIn() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && request.auth.token.email is string && request.auth.token.email.size() > 0;
+    }
+    function userEmail() {
+      return isLoggedIn() ? request.auth.token.email.lower() : "";
+    }
+    function isAdmin() {
+      return isLoggedIn()
+        && exists(/databases/$(database)/documents/directorAdminsV1/$(request.auth.uid))
+        && get(/databases/$(database)/documents/directorAdminsV1/$(request.auth.uid)).data.enabled == true;
+    }
+    match /directorAdminsV1/{uid} {
+      allow get: if isLoggedIn() && request.auth.uid == uid;
+      // The project operator creates/removes the grant in the Firebase console, never the client.
+    }
+
+    function isApprovedUser() {
+      let email = userEmail();
+      return email != ""
+        && exists(/databases/$(database)/documents/allowedUsers/$(email))
+        && get(/databases/$(database)/documents/allowedUsers/$(email)).data.status == "approved";
+    }
+
+    // =======================================================
+    // 🛡️ ולידציה מותאמת למסמכי סרטים, סדרות, פרקים והערות
+    // =======================================================
+
+    function isMediaPayloadSafe() {
+      let data = request.resource.data;
+      return data.keys().size() <= 65 &&
+             ("id" in data) &&
+             ("media_type" in data) && data.media_type in ["movie", "tv"] &&
+             (!("category" in data) || data.category == null || data.category in ["like", "watched", "nope", "hide"]) &&
+             (!("notes" in data) || data.notes == null || (data.notes is string && data.notes.size() <= 200000)) &&
+             (!("links" in data) || data.links == null || (data.links is list && data.links.size() <= 200)) &&
+             (!("watchedEpisodes" in data) || data.watchedEpisodes == null || data.watchedEpisodes is map);
+    }
+
+    function isNotChangingImmutableFields() {
+      let data = request.resource.data;
+      let oldData = resource.data;
+      return (!("id" in oldData) || oldData.id == null || !("id" in data) || string(data.id) == string(oldData.id));
+    }
+
+    function isAccessDocSafe(emailId) {
+      let data = request.resource.data;
+      return emailId == emailId.lower() &&
+             data.keys().size() <= 12 &&
+             (!("email" in data) || data.email == emailId) &&
+             (!("displayName" in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 300)) &&
+             (!("photoURL" in data) || data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 1500)) &&
+             (!("reviewedBy" in data) || data.reviewedBy == null || (data.reviewedBy is string && data.reviewedBy.size() <= 300)) &&
+             (!("status" in data) || data.status in ["pending", "approved", "rejected"]);
+    }
+
+    function isPublicEntrySafe() {
+      let data = request.resource.data;
+      return data.keys().size() <= 14 &&
+             ("type" in data) && data.type in ["note", "link"] &&
+             ("authorUid" in data) && data.authorUid is string && data.authorUid.size() > 0 &&
+             (!("authorIsAdmin" in data) || data.authorIsAdmin is bool) &&
+             (!("authorName" in data) || data.authorName == null || (data.authorName is string && data.authorName.size() <= 200)) &&
+             (!("authorPhoto" in data) || data.authorPhoto == null || (data.authorPhoto is string && data.authorPhoto.size() <= 1500)) &&
+             (!("text" in data) || data.text == null || (data.text is string && data.text.size() <= 200000)) &&
+             (!("title" in data) || data.title == null || (data.title is string && data.title.size() <= 500)) &&
+             (!("url" in data) || data.url == null || (data.url is string && data.url.size() <= 5000));
+    }
+
+    // בעל החשבון בלבד — בודק isAdmin לפני isApprovedUser כדי למנוע שגיאות גישה ולקצר קריאות
+    function isStrictlySelf(userId) {
+      return isLoggedIn() && request.auth.uid == userId && (isAdmin() || isApprovedUser());
+    }
+
+    // =======================================================
+    // 🔒 חוקי גישה
+    // =======================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ניהול הרשאות ואישור משתמשים (לאדמין בלבד + בקשה עצמית של משתמש חדש)
+    match /allowedUsers/{emailId} {
+      allow list: if isAdmin();
+      allow get: if isAdmin() || (isLoggedIn() && userEmail() == emailId);
+
+      allow create: if (isAdmin() && isAccessDocSafe(emailId)) || (
+        isLoggedIn() &&
+        userEmail() == emailId &&
+        request.resource.data.keys().hasOnly([
+          "email", "uid", "displayName", "photoURL", "status", "requestedAt", "updatedAt"
+        ]) &&
+        request.resource.data.status == "pending" &&
+        request.resource.data.uid == request.auth.uid &&
+        isAccessDocSafe(emailId)
+      );
+
+      allow update: if (isAdmin() && isAccessDocSafe(emailId)) || (
+        isLoggedIn() &&
+        userEmail() == emailId &&
+        resource.data.status == "approved" &&
+        request.resource.data.status == "approved" &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          "uid", "displayName", "photoURL", "updatedAt"
+        ]) &&
+        (!("uid" in request.resource.data) || request.resource.data.uid == request.auth.uid) &&
+        isAccessDocSafe(emailId)
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // המאגר הפרטי והמבודד של כל משתמש (מפתחות API, רשימות צפייה, פרקים, דירוגים) — פרטי לחשבון בלבד!
+    match /users/{userId} {
+      allow read, create, update: if isStrictlySelf(userId);
+      allow delete: if isAdmin() && request.auth.uid == userId;
+
+      match /media/{mediaKey} {
+        allow read, delete: if isStrictlySelf(userId);
+        allow create: if isStrictlySelf(userId) && isMediaPayloadSafe();
+        allow update: if isStrictlySelf(userId) && isMediaPayloadSafe() && isNotChangingImmutableFields();
+      }
+    }
+
+    // הערות וקישורים כלליים — גלוי לכל המשתמשים המאושרים; תוכן של אדמין ניתן לעריכה/מחיקה אך ורק ע"י אדמין
+    match /publicMedia/{mediaKey}/items/{entryId} {
+      allow read: if isAdmin() || isApprovedUser();
+      allow create: if (isAdmin() || isApprovedUser())
+                    && isPublicEntrySafe()
+                    && request.resource.data.authorUid == request.auth.uid
+                    && (!("authorIsAdmin" in request.resource.data) || request.resource.data.authorIsAdmin == isAdmin());
+      allow update: if (isAdmin() && isPublicEntrySafe() && request.resource.data.authorUid == resource.data.authorUid) || (
+                      isApprovedUser()
+                      && resource.data.authorUid == request.auth.uid
+                      && !(("authorIsAdmin" in resource.data) && resource.data.authorIsAdmin == true)
+                      && isPublicEntrySafe()
+                      && request.resource.data.authorUid == resource.data.authorUid
+                      && (!("authorIsAdmin" in request.resource.data) || request.resource.data.authorIsAdmin == false)
+                    );
+      allow delete: if isAdmin() || (
+                      isApprovedUser()
+                      && resource.data.authorUid == request.auth.uid
+                      && !(("authorIsAdmin" in resource.data) && resource.data.authorIsAdmin == true)
+                    );
+    }
+
+    // Appearance only. No Studio route grants access to private watch data or API keys.
+    function siteEditor(uid) {
+      return isLoggedIn() && request.auth.uid == uid && (isAdmin() || isApprovedUser());
+    }
+    function siteText(value, size) {
+      return value is string && value.size() <= size;
+    }
+    function siteColor(value) {
+      return value is string && value.matches('^#[0-9A-Fa-f]{6}$');
+    }
+    function siteStyle(d) {
+      return d is map && d.keys().hasOnly(['primary','accent','bg','bgCard','text','cardMinWidth','fontScale','radius'])
+        && siteColor(d.primary) && siteColor(d.accent) && siteColor(d.bg) && siteColor(d.bgCard) && siteColor(d.text)
+        && d.cardMinWidth is int && d.cardMinWidth >= 130 && d.cardMinWidth <= 260
+        && d.fontScale is int && d.fontScale >= 85 && d.fontScale <= 120
+        && d.radius is int && d.radius >= 8 && d.radius <= 32;
+    }
+    function siteBrand(d) {
+      return d is map && d.keys().hasOnly(['name','pageTitle','announcement','announcementVisible'])
+        && siteText(d.name,80) && d.name.size() > 0 && siteText(d.pageTitle,80) && d.pageTitle.size() > 0
+        && siteText(d.announcement,400) && d.announcementVisible is bool;
+    }
+    function siteNavigation(d) {
+      return d is map && d.keys().hasOnly(['recommendations','search','stats'])
+        && d.recommendations is bool && d.search is bool && d.stats is bool;
+    }
+    function siteSnapshot(d, shared) {
+      return d is map && d.keys().hasOnly(['brand','style','navigation','catalog','visual'])
+        && siteBrand(d.brand) && siteStyle(d.style) && siteNavigation(d.navigation)
+        // Bounded JSON, parsed and validated as typed data before rendering. No executable code, raw HTML or CSS.
+        && siteText(d.catalog,24000)
+        && (shared ? siteText(d.visual,180000) : !('visual' in d));
+    }
+    function siteDraft(shared) {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['snapshot','baseVersion','revision','updatedAt','actorUid'])
+        && siteSnapshot(d.snapshot,shared) && d.baseVersion is int && d.baseVersion >= 0
+        && d.revision is int && d.revision > 0 && d.updatedAt == request.time && d.actorUid == request.auth.uid;
+    }
+    function sitePublishDoc(shared) {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['snapshot','version','updatedAt','actorUid','previous'])
+        && siteSnapshot(d.snapshot,shared) && d.version is int && d.version > 0
+        && d.updatedAt == request.time && d.actorUid == request.auth.uid;
+    }
+    match /directorSiteV2/{uid}/state/draft {
+      allow get: if siteEditor(uid);
+      allow create: if siteEditor(uid) && siteDraft(false) && request.resource.data.revision == 1;
+      allow update: if siteEditor(uid) && siteDraft(false) && request.resource.data.revision == resource.data.revision + 1;
+      allow delete: if siteEditor(uid)
+        && getAfter(/databases/$(database)/documents/directorSiteV2/$(uid)/state/current).data.updatedAt == request.time;
+    }
+    match /directorSiteV2/{uid}/state/current {
+      allow get: if siteEditor(uid);
+      allow create: if siteEditor(uid) && sitePublishDoc(false)
+        && request.resource.data.version == 1 && request.resource.data.previous == null;
+      allow update: if siteEditor(uid) && sitePublishDoc(false)
+        && request.resource.data.version == resource.data.version + 1 && request.resource.data.previous == resource.data.snapshot;
+    }
+
+    match /directorStudioV1/site/state/draft {
+      allow get: if isAdmin();
+      allow create: if isAdmin() && siteDraft(true) && request.resource.data.revision == 1;
+      allow update: if isAdmin() && siteDraft(true) && request.resource.data.revision == resource.data.revision + 1;
+      allow delete: if isAdmin()
+        && getAfter(/databases/$(database)/documents/directorStudioV1/site/state/current).data.updatedAt == request.time;
+    }
+    function publicMatchesCurrent() {
+      let published = getAfter(/databases/$(database)/documents/directorPublicSiteV1/site).data;
+      let d = request.resource.data;
+      return published.updatedAt == request.time && published.snapshot == d.snapshot && published.version == d.version;
+    }
+    match /directorStudioV1/site/state/current {
+      allow get: if isAdmin();
+      allow create: if isAdmin() && sitePublishDoc(true) && publicMatchesCurrent()
+        && request.resource.data.version == 1 && request.resource.data.previous == null;
+      allow update: if isAdmin() && sitePublishDoc(true) && publicMatchesCurrent()
+        && request.resource.data.version == resource.data.version + 1 && request.resource.data.previous == resource.data.snapshot;
+    }
+    function projectionAllowed() {
+      let d = request.resource.data;
+      let internal = getAfter(/databases/$(database)/documents/directorStudioV1/site/state/current).data;
+      return d.keys().hasOnly(['snapshot','version','updatedAt']) && d.updatedAt == request.time
+        && internal.updatedAt == request.time && internal.actorUid == request.auth.uid
+        && d.version == internal.version && d.snapshot == internal.snapshot;
+    }
+    match /directorPublicSiteV1/site {
+      allow get: if true;
+      allow create, update: if isAdmin() && projectionAllowed();
+    }
+  }
+}
