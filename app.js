@@ -1351,7 +1351,8 @@ async function handleSignedInUser(user) {
       state.profileLoadedFromCloud = false;
       startAdminUsersListener();
 
-      // 1) מושכים קודם פרופיל+מפתחות ורשימות במקביל (לפני כל כתיבה לענן — כך מפתחות לעולם לא נדרסים!)
+      // מפעילים את הסנכרון החי מיד במקביל למשיכת REST המהירה (כתיבת פרופיל עדיין מוגנת ב-profileLoadedFromCloud כך שמפתחות לעולם לא נדרסים!)
+      startRealtimeSync(user.uid);
       await Promise.allSettled([
         setDoc(accessRef, {
           email,
@@ -1364,10 +1365,8 @@ async function handleSignedInUser(user) {
         syncUserProfileWithCloud(user.uid).catch(err => console.warn("Profile initial sync fallback to realtime:", err)),
         pullAllMediaFromServer(user.uid, true).catch(err => console.warn("Media initial pull fallback to realtime:", err))
       ]);
-      // 2) רק לאחר שהמפתחות והספרייה נמשכו מהענן — מפעילים סנכרון חי ודוחפים שינויים מקומיים
       if(!stillHere()||!state.isApproved)return;
-      startRealtimeSync(user.uid);
-      await flushPendingSync(user.uid);
+      if(state.cloudInitialLoaded) await flushPendingSync(user.uid);
       maybeShowSwipeOnboardingAfterLogin();
       return;
     }
@@ -1397,6 +1396,7 @@ async function handleSignedInUser(user) {
       state.profileLoadedFromCloud = false;
       watchOwnAccessStatus(user);
 
+      startRealtimeSync(user.uid);
       await Promise.allSettled([
         setDoc(accessRef, {
           uid: user.uid,
@@ -1409,8 +1409,7 @@ async function handleSignedInUser(user) {
         pullAllMediaFromServer(user.uid, true).catch(err => console.warn("Media initial pull fallback to realtime:", err))
       ]);
       if(!stillHere()||!state.isApproved)return;
-      startRealtimeSync(user.uid);
-      await flushPendingSync(user.uid);
+      if(state.cloudInitialLoaded) await flushPendingSync(user.uid);
       maybeShowSwipeOnboardingAfterLogin();
     } else {
       if (!accessSnap.exists()) {
@@ -1654,22 +1653,23 @@ function firestoreValueToJs(v) {
 }
 
 // ⚡ משיכת בזק ישירה ב-HTTP/2 REST (עוקפת את השהיית ה-SDK במובייל וב-VPN — ~250ms!)
-async function pullMediaViaRestApi(uid) {
-  if (!state.user || !navigator.onLine) return null;
+async function pullMediaViaRestApi(uid, onPage = null) {
+  if (!state.user || !navigator.onLine) return { docs: null, complete: false };
   const cfg = getActiveFirebaseConfig();
-  if (!cfg?.projectId) return null;
+  if (!cfg?.projectId) return { docs: null, complete: false };
 
   let token = await state.user.getIdToken();
   const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/(default)/documents/users/${encodeURIComponent(uid)}/media`;
   const allDocs = [];
   let pageToken = "";
+  let complete = false;
 
   for (let pageIdx = 0; pageIdx < 30; pageIdx++) {
-    const url = `${baseUrl}?pageSize=300${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`;
+    const url = `${baseUrl}?pageSize=200${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`;
     let res;
     for (let attempt = 0; attempt < 2; attempt++) {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 12000);
+      const timer = setTimeout(() => controller.abort(), 7000);
       try {
         res = await fetch(url, {
           headers: { Authorization: `Bearer ${token}` },
@@ -1687,29 +1687,39 @@ async function pullMediaViaRestApi(uid) {
       }
       if (res || attempt === 1) break;
     }
-    if (!res) return null;
+    if (!res) break;
 
     if (res.status === 403) {
       const err = new Error("permission-denied");
       err.code = "permission-denied";
       throw err;
     }
-    if (!res.ok) return null;
+    if (!res.ok) break;
 
     const json = await res.json();
+    const pageDocs = [];
     (json.documents || []).forEach(docObj => {
       const key = (docObj.name || "").split("/").pop();
       const data = firestoreValueToJs({ mapValue: { fields: docObj.fields || {} } }) || {};
       if (key) {
         if (!data.key) data.key = key;
-        allDocs.push({ key, data, removed: false });
+        const entry = { key, data, removed: false };
+        allDocs.push(entry);
+        pageDocs.push(entry);
       }
     });
 
-    if (!json.nextPageToken) break;
+    if (pageDocs.length > 0 && typeof onPage === "function") {
+      onPage(pageDocs);
+    }
+
+    if (!json.nextPageToken) {
+      complete = true;
+      break;
+    }
     pageToken = json.nextPageToken;
   }
-  return allDocs;
+  return { docs: allDocs.length > 0 || complete ? allDocs : null, complete };
 }
 
 async function pullAllMediaFromServer(uid, forceRender = true) {
@@ -1718,20 +1728,23 @@ async function pullAllMediaFromServer(uid, forceRender = true) {
   if (Object.keys(state.library).length === 0) renderLibrary();
 
   try {
-    // 1) ניסיון ראשון מהיר במיוחד דרך REST API ישיר
-    const restDocs = await pullMediaViaRestApi(uid).catch(err => {
+    // 1) ניסיון ראשון מהיר במיוחד דרך REST API ישיר עם הזרמת עמודים למסך בזמן אמת
+    const restResult = await pullMediaViaRestApi(uid, (pageDocs) => {
+      if (state.auth?.currentUser?.uid !== uid || state.user?.uid !== uid || !state.isApproved) return;
+      applyCloudMediaSnapshot(pageDocs, false, true);
+    }).catch(err => {
       if (err?.code === "permission-denied") throw err;
-      return null;
+      return { docs: null, complete: false };
     });
 
     if(state.auth?.currentUser?.uid!==uid||state.user?.uid!==uid||!state.isApproved)return 0;
-    if (Array.isArray(restDocs)) {
+    if (restResult.complete && Array.isArray(restResult.docs)) {
       state.isCloudSyncingMedia = false;
-      applyCloudMediaSnapshot(restDocs, true, true);
-      return restDocs.length;
+      applyCloudMediaSnapshot(restResult.docs, true, true);
+      return restResult.docs.length;
     }
 
-    // 2) גיבוי אוטומטי דרך Firestore SDK (כולל תמיכה במצב אופליין)
+    // 2) גיבוי אוטומטי דרך Firestore SDK (כולל תמיכה במצב אופליין) — לא מסמן cloudInitialLoaded מקאש ריק!
     const colRef = collection(state.db, "users", uid, "media");
     let snap;
     try {
@@ -1740,9 +1753,12 @@ async function pullAllMediaFromServer(uid, forceRender = true) {
       snap = await getDocs(colRef);
     }
     if(state.auth?.currentUser?.uid!==uid||state.user?.uid!==uid||!state.isApproved)return 0;
+    const isFromCache = Boolean(snap.metadata?.fromCache);
     const fullDocs = snap.docs.map(d => ({ key: d.id, data: d.data(), removed: false }));
     state.isCloudSyncingMedia = false;
-    applyCloudMediaSnapshot(fullDocs, true, true);
+    if (fullDocs.length > 0 || !isFromCache) {
+      applyCloudMediaSnapshot(fullDocs, !isFromCache, true);
+    }
     return fullDocs.length;
   } catch (err) {
     console.error("Direct server pull failed:", err);
