@@ -4607,8 +4607,26 @@ function createDeckCardElement(item, isTop) {
   if (isTop) attachSwipeHandlers(card, item);
   ensureCatalogTitle(item).then(()=>{if(card.isConnected)updateTitleNodes(card,item);});
 
-  // אם לכרטיס שמגיע מהרקע עדיין יש תקציר בשפה אחרת — מתרגם ומעדכן חלק במקום
-  if (needsTranslation(item.overview, state.settings.lang)) {
+  // אם לכרטיס חסר תקציר בשפה המקומית — מושך גיבוי מ-TMDB באנגלית ומתרגם למקומו בצורה חלקה
+  if (!String(item.overview || "").trim() && !item._overviewBackfilled && (state.settings.tmdbKey || "").trim() && /^\d+$/.test(String(item.id)) && (item.media_type === "movie" || item.media_type === "tv")) {
+    item._overviewBackfilled = true;
+    tmdbFetch(`/${item.media_type}/${item.id}`, { language: "en-US" }, 3200).then(async data => {
+      const enOv = String(data?.overview || "").trim();
+      if (!enOv || !card.isConnected) return;
+      let finalOv = enOv;
+      if (state.settings.lang === "he" && needsTranslation(enOv, "he")) {
+        const tr = await translateTextSmart(enOv, "he", item.title).catch(() => "");
+        if (tr) finalOv = tr;
+      }
+      item.overview = finalOv;
+      if (state.library[item.key] && !state.library[item.key].overview) {
+        state.library[item.key].overview = finalOv;
+      }
+      const ovEl = card.querySelector(".card-overview");
+      if (ovEl && card.isConnected) ovEl.textContent = finalOv;
+    }).catch(() => {});
+  } else if (needsTranslation(item.overview, state.settings.lang)) {
+    // אם לכרטיס שמגיע מהרקע עדיין יש תקציר בשפה אחרת — מתרגם ומעדכן חלק במקום
     translateTextSmart(item.overview, state.settings.lang, item.title).then(tr => {
       if (tr && tr !== item.overview) {
         item.overview = tr;
