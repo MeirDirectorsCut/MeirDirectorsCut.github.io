@@ -1,5 +1,5 @@
 // גרסה 5.12.5 — Meir Director's Cut (Fast Entry, Auto Watched Tracking, Smart Era Taste)
-const CACHE_NAME = 'MeirDirectorsCut-v5.12.9';
+const CACHE_NAME = 'MeirDirectorsCut-v5.12.10';
 const ADLIST_CACHE_NAME = 'MeirDirectorsCut-AdLists-v1';
 let adBlockEnabled = true;
 let uboStrictMode = true;
@@ -59,7 +59,8 @@ const UBO_CORE_DOMAINS = [
 
 const UBO_PATH_PATTERNS = [
   '/pagead/', '/doubleclick/', '/adserver/', '/adservice/', '/popunder',
-  '/prebid', '/ads.js', '/adsbygoogle', '/gtag/js', '/gtm.js', '/fbevents.js'
+  '/prebid', '/ads.js', '/adsbygoogle', '/gtag/js', '/gtm.js', '/fbevents.js',
+  '/api/stats/ads', '/ptracking', '/get_midroll_info', '/youtubei/v1/player/ad_break'
 ];
 
 function parseUboFilterLines(rawText) {

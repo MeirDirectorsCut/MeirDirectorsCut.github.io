@@ -3353,8 +3353,10 @@ function updateTrailerActionBar(item) {
       if (state.currentModalItem?.key !== item.key || !document.body.contains(container)) return;
 
       if (stream?.streamUrl) {
-        container.innerHTML = `<video src="${escapeHtml(stream.streamUrl)}" poster="${escapeHtml(stream.poster || bgUrl)}" controls autoplay playsinline style="width:100%;height:100%;object-fit:contain;background:#000;"></video>`;
+        const mime = stream.mimeType || "video/mp4";
+        container.innerHTML = `<video controls autoplay playsinline poster="${escapeHtml(stream.poster || bgUrl)}" style="width:100%;height:100%;object-fit:contain;background:#000;"><source src="${escapeHtml(stream.streamUrl)}" type="${escapeHtml(mime)}" /></video>`;
         modalVideoState.activeMode = "youtube";
+        attachTrailerCleanAutoHide(container);
         showToast("🌍 הופעל בהצלחה זרם YouTube עוקף חסימת מדינה!", "success");
         return;
       }
@@ -3388,30 +3390,75 @@ function updateTrailerActionBar(item) {
   });
 }
 
-const ADFREE_PIPED_APIS = ["https://pipedapi.kavin.rocks", "https://api.piped.private.coffee", "https://pipedapi.adminforge.de"];
-const ADFREE_INVIDIOUS_APIS = ["https://inv.nadeko.net", "https://invidious.nerdvpn.de", "https://yewtu.be"];
+const ADFREE_PIPED_APIS = [
+  "https://pipedapi.kavin.rocks",
+  "https://api.piped.private.coffee",
+  "https://pipedapi.adminforge.de",
+  "https://pipedapi.nosebs.ru",
+  "https://piped-api.privacy.com.de"
+];
+const ADFREE_INVIDIOUS_APIS = [
+  "https://inv.nadeko.net",
+  "https://invidious.nerdvpn.de",
+  "https://yewtu.be",
+  "https://invidious.private.coffee",
+  "https://inv.tux.pizza"
+];
 const adFreeTrailerCache = new Map();
+let trailerCleanIdleTimer = null;
+
+function attachTrailerCleanAutoHide(container) {
+  const modalBox = container?.closest(".modal-card, .modal-box, .detail-modal, .modal-dialog") || document.getElementById("detailModalOverlay");
+  if (!container || !modalBox) return;
+  const resetIdle = () => {
+    modalBox.classList.remove("trailer-clean-idle");
+    if (trailerCleanIdleTimer) clearTimeout(trailerCleanIdleTimer);
+    trailerCleanIdleTimer = setTimeout(() => {
+      if (document.body.contains(container)) {
+        modalBox.classList.add("trailer-clean-idle");
+      }
+    }, 3000);
+  };
+  if (!container.dataset.cleanAutoHideBound) {
+    container.dataset.cleanAutoHideBound = "1";
+    ["mousemove", "pointermove", "pointerdown", "touchstart", "click", "keydown"].forEach(ev => {
+      container.addEventListener(ev, resetIdle, { passive: true });
+    });
+    modalBox.addEventListener("mousemove", resetIdle, { passive: true });
+  }
+  resetIdle();
+}
 
 async function fetchAdFreeYoutubeStream(videoId) {
   if (!videoId || !navigator.onLine) return null;
   if (adFreeTrailerCache.has(videoId)) return adFreeTrailerCache.get(videoId);
 
+  const pickBestStream = (streams, qualityField, mimeField) => {
+    const sorted = streams.slice().sort((a, b) => {
+      const aMp4 = /mp4/i.test(a[mimeField] || "") ? 1 : 0;
+      const bMp4 = /mp4/i.test(b[mimeField] || "") ? 1 : 0;
+      if (aMp4 !== bMp4) return bMp4 - aMp4; // Prefer universally supported MP4 over WebM
+      return (parseInt(b[qualityField]) || 0) - (parseInt(a[qualityField]) || 0);
+    });
+    return sorted.find(s => (parseInt(s[qualityField]) || 0) <= 720) || sorted[0];
+  };
+
   const pipedTasks = ADFREE_PIPED_APIS.map(async (base) => {
-    const data = await fetchJsonWithTimeout(`${base}/streams/${encodeURIComponent(videoId)}`, {}, 2600);
+    const data = await fetchJsonWithTimeout(`${base}/streams/${encodeURIComponent(videoId)}`, {}, 4500);
     const streams = (data?.videoStreams || []).filter(s => !s.videoOnly && s.url && /mp4|webm/i.test(s.mimeType || ""));
-    streams.sort((a, b) => (parseInt(b.quality) || 0) - (parseInt(a.quality) || 0));
-    const best = streams.find(s => (parseInt(s.quality) || 0) <= 720) || streams[0];
+    const best = pickBestStream(streams, "quality", "mimeType");
     if (!best?.url) throw new Error("no piped");
-    return { streamUrl: best.url, poster: data?.thumbnailUrl || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` };
+    const mime = /webm/i.test(best.mimeType || "") ? "video/webm" : "video/mp4";
+    return { streamUrl: best.url, mimeType: mime, poster: data?.thumbnailUrl || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` };
   });
 
   const invTasks = ADFREE_INVIDIOUS_APIS.map(async (base) => {
-    const data = await fetchJsonWithTimeout(`${base}/api/v1/videos/${encodeURIComponent(videoId)}?fields=formatStreams`, {}, 2600);
+    const data = await fetchJsonWithTimeout(`${base}/api/v1/videos/${encodeURIComponent(videoId)}?fields=formatStreams`, {}, 4500);
     const streams = (data?.formatStreams || []).filter(s => s.url && /mp4|webm/i.test(s.type || ""));
-    streams.sort((a, b) => (parseInt(b.qualityLabel) || 0) - (parseInt(a.qualityLabel) || 0));
-    const best = streams.find(s => (parseInt(s.qualityLabel) || 0) <= 720) || streams[0];
+    const best = pickBestStream(streams, "qualityLabel", "type");
     if (!best?.url) throw new Error("no inv");
-    return { streamUrl: best.url, poster: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` };
+    const mime = /webm/i.test(best.type || "") ? "video/webm" : "video/mp4";
+    return { streamUrl: best.url, mimeType: mime, poster: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` };
   });
 
   try {
@@ -3429,10 +3476,11 @@ function mountYoutubeIframe(container, videoKey, item = null) {
   const originParam = location.origin && location.origin.startsWith("http")
     ? `&origin=${encodeURIComponent(location.origin)}`
     : "";
-  const noCookieUrl = `https://www.youtube-nocookie.com/embed/${escapeHtml(videoKey)}?rel=0&modestbranding=1&iv_load_policy=3&playsinline=1&enablejsapi=1${originParam}`;
+  const noCookieUrl = `https://www.youtube-nocookie.com/embed/${escapeHtml(videoKey)}?rel=0&modestbranding=1&iv_load_policy=3&cc_load_policy=0&playsinline=1&enablejsapi=1${originParam}`;
 
   const renderEmbed = () => {
     container.innerHTML = `<iframe src="${noCookieUrl}" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen></iframe>`;
+    attachTrailerCleanAutoHide(container);
   };
 
   const wantAdFree = state.settings.adBlockEnabled !== false && state.cms?.videoAdBlockMode !== "nocookie";
@@ -3442,11 +3490,13 @@ function mountYoutubeIframe(container, videoKey, item = null) {
     fetchAdFreeYoutubeStream(videoKey).then(stream => {
       if (!document.body.contains(container) || modalVideoState.itemKey !== activeItem?.key || modalVideoState.activeMode !== "youtube" || modalVideoState.ytQueue[modalVideoState.ytIdx]?.key !== videoKey) return;
       if (stream?.streamUrl) {
-        container.innerHTML = `<video id="adFreeYtVideo" controls autoplay playsinline poster="${escapeHtml(stream.poster)}"><source src="${escapeHtml(stream.streamUrl)}" type="video/mp4" /></video>`;
+        const mime = stream.mimeType || "video/mp4";
+        container.innerHTML = `<video id="adFreeYtVideo" controls autoplay playsinline poster="${escapeHtml(stream.poster)}"><source src="${escapeHtml(stream.streamUrl)}" type="${escapeHtml(mime)}" /></video>`;
         const vEl = container.querySelector("#adFreeYtVideo");
         vEl?.addEventListener("error", renderEmbed, { once: true });
         vEl?.querySelector("source")?.addEventListener("error", renderEmbed, { once: true });
         vEl?.play?.().catch(() => {});
+        attachTrailerCleanAutoHide(container);
         recordAdBlocked(1);
       } else {
         renderEmbed();

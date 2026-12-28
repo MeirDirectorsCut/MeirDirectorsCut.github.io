@@ -2211,3 +2211,22 @@ html:has(.director-live-edit){scroll-padding:calc(var(--dc-root-top,88px) + 12px
   font-size: 0.8rem;
   text-align: center;
 }
+
+
+/* === v5.12.10: 3-second clean cinema auto-hide for trailer overlays === */
+.trailer-clean-idle .modal-close-btn,
+.trailer-clean-idle .close-modal-btn,
+.trailer-clean-idle #btnCloseDetailModal {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transition: opacity 0.35s ease !important;
+}
+.modal-close-btn,
+.close-modal-btn,
+#btnCloseDetailModal {
+  transition: opacity 0.25s ease;
+}
+.trailer-clean-idle video::-webkit-media-controls-enclosure {
+  opacity: 0;
+  transition: opacity 0.35s ease;
+}
