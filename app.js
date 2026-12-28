@@ -79,8 +79,8 @@ const DEFAULT_CMS_CONFIG = {
     showTonightBtn: true,
     showNotifBtn: true,
     showSyncBadge: true,
-    showSwipeHints: true,
-    showSwipeActions: true,
+    showSwipeHints: false,
+    showSwipeActions: false,
     showAiBox: true,
     showContinueWatching: true,
     showFooter: true
@@ -11046,8 +11046,8 @@ function applyCmsToDom(lang = state.settings.lang, visual = actualStudioDesign()
   document.getElementById("btnQuickTonight")?.classList.toggle("hidden", v.showTonightBtn === false);
   document.getElementById("btnQuickNotif")?.classList.toggle("hidden", v.showNotifBtn === false);
   document.getElementById("syncBadge")?.classList.toggle("hidden", v.showSyncBadge === false);
-  document.querySelector(".swipe-hints")?.classList.toggle("hidden", v.showSwipeHints !== true);
-  document.querySelector(".swipe-actions")?.classList.toggle("hidden", v.showSwipeActions !== true);
+  document.querySelector(".swipe-hints")?.classList.add("hidden");
+  document.querySelector(".swipe-actions")?.classList.add("hidden");
   document.querySelector(".ai-ask-box")?.classList.toggle("hidden", v.showAiBox === false);
   if (v.showContinueWatching === false) document.getElementById("continueWatchingSection")?.classList.add("hidden");
   document.getElementById("settingsCopyrightFooter")?.classList.toggle("hidden", v.showFooter === false);
