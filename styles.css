@@ -2379,3 +2379,91 @@ html:has(.director-live-edit){scroll-padding:calc(var(--dc-root-top,88px) + 12px
     padding: 4px 6px !important;
   }
 }
+
+/* === v5.12.22: Mobile-first scrollable auth gate & collapsible compact info drawer === */
+.auth-gate {
+  display: flex !important;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  overflow-y: auto !important;
+  -webkit-overflow-scrolling: touch;
+  padding: max(14px, env(safe-area-inset-top)) 14px max(18px, env(safe-area-inset-bottom)) !important;
+}
+.auth-card {
+  margin: auto 0;
+  max-height: calc(100dvh - 28px);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 20px 18px !important;
+  gap: 10px !important;
+}
+.auth-info-box {
+  margin-top: 4px !important;
+  padding: 0 !important;
+  border-radius: 12px !important;
+  background: rgba(15, 23, 42, 0.42) !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  text-align: start !important;
+  overflow: hidden;
+}
+.auth-info-summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 12px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--accent, #fde68a);
+  user-select: none;
+}
+.auth-info-summary::-webkit-details-marker {
+  display: none;
+}
+.auth-info-summary::after {
+  content: "▾";
+  font-size: 0.72rem;
+  opacity: 0.85;
+  transition: transform 0.2s ease;
+}
+.auth-info-box[open] .auth-info-summary::after {
+  transform: rotate(180deg);
+}
+.auth-info-body {
+  padding: 0 12px 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  padding-top: 8px;
+  text-align: center;
+  font-size: 0.7rem;
+  line-height: 1.42;
+}
+.auth-info-body .auth-info-legal {
+  font-size: 0.65rem;
+}
+@media (max-width: 480px) {
+  .auth-card {
+    padding: 16px 14px !important;
+    border-radius: 20px !important;
+    gap: 8px !important;
+  }
+  .auth-logo {
+    width: 62px !important;
+    height: 62px !important;
+    border-radius: 16px !important;
+  }
+  .brand-cut-pill-lg {
+    font-size: 0.94rem !important;
+    letter-spacing: 1.4px !important;
+    padding: 5px 13px !important;
+  }
+  .auth-subtitle {
+    font-size: 0.8rem !important;
+    line-height: 1.38 !important;
+  }
+  .auth-hint {
+    font-size: 0.7rem !important;
+  }
+}

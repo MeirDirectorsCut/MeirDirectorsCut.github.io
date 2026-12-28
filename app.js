@@ -1191,7 +1191,7 @@ let authEpoch=0, stopAdminRole=null, stopSharedSite=null, privilegedUid=null;
 // A stalled Firebase read must not leave the setup dialog spinning indefinitely. These reads never write.
 function studioReadFromServer(ref){
   let timeout;
-  const deadline=new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('studio-timeout')),8500);});
+  const deadline=new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('studio-timeout')),4000);});
   return Promise.race([getDocFromServer(ref),deadline]).finally(()=>clearTimeout(timeout));
 }
 function claimLocalCache(user){
@@ -1265,12 +1265,12 @@ function initFirebaseIfConfigured() {
       try {
         state.db = initializeFirestore(state.fbApp, {
           localCache: persistentLocalCache(),
-          experimentalForceLongPolling: true
+          experimentalAutoDetectLongPolling: true
         });
       } catch {
         state.db = initializeFirestore(state.fbApp, {
           localCache: memoryLocalCache(),
-          experimentalForceLongPolling: true
+          experimentalAutoDetectLongPolling: true
         });
       }
 
@@ -1352,7 +1352,7 @@ async function handleSignedInUser(user) {
       startAdminUsersListener();
 
       // 1) מושכים קודם פרופיל+מפתחות ורשימות במקביל (לפני כל כתיבה לענן — כך מפתחות לעולם לא נדרסים!)
-      await Promise.all([
+      await Promise.allSettled([
         setDoc(accessRef, {
           email,
           uid: user.uid,
@@ -1361,8 +1361,8 @@ async function handleSignedInUser(user) {
           status: "approved",
           updatedAt: new Date().toISOString()
         }, { merge: true }).catch(() => {}),
-        syncUserProfileWithCloud(user.uid),
-        pullAllMediaFromServer(user.uid, false)
+        syncUserProfileWithCloud(user.uid).catch(err => console.warn("Profile initial sync fallback to realtime:", err)),
+        pullAllMediaFromServer(user.uid, true).catch(err => console.warn("Media initial pull fallback to realtime:", err))
       ]);
       // 2) רק לאחר שהמפתחות והספרייה נמשכו מהענן — מפעילים סנכרון חי ודוחפים שינויים מקומיים
       if(!stillHere()||!state.isApproved)return;
@@ -1397,7 +1397,7 @@ async function handleSignedInUser(user) {
       state.profileLoadedFromCloud = false;
       watchOwnAccessStatus(user);
 
-      await Promise.all([
+      await Promise.allSettled([
         setDoc(accessRef, {
           uid: user.uid,
           displayName: user.displayName || "",
@@ -1405,8 +1405,8 @@ async function handleSignedInUser(user) {
           status: "approved",
           updatedAt: new Date().toISOString()
         }, { merge: true }).catch(() => {}),
-        syncUserProfileWithCloud(user.uid),
-        pullAllMediaFromServer(user.uid, false)
+        syncUserProfileWithCloud(user.uid).catch(err => console.warn("Profile initial sync fallback to realtime:", err)),
+        pullAllMediaFromServer(user.uid, true).catch(err => console.warn("Media initial pull fallback to realtime:", err))
       ]);
       if(!stillHere()||!state.isApproved)return;
       startRealtimeSync(user.uid);
@@ -1495,16 +1495,26 @@ async function fetchUserProfileViaRestApi(uid) {
   const cfg = getActiveFirebaseConfig();
   if (!cfg?.projectId) return null;
   try {
-    const token = await state.user.getIdToken();
+    let token = await state.user.getIdToken();
     const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/(default)/documents/users/${encodeURIComponent(uid)}`;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
     let res;
-    try {
-      res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal });
-    } finally {
-      clearTimeout(timer);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 9000);
+      try {
+        res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store", signal: controller.signal });
+      } catch {
+        res = null;
+      } finally {
+        clearTimeout(timer);
+      }
+      if (res?.status === 401 && attempt === 0) {
+        token = await state.user.getIdToken(true);
+        continue;
+      }
+      if (res || attempt === 1) break;
     }
+    if (!res) return null;
     if (res.status === 404) return { exists: false, data: {} };
     if (!res.ok) return null;
     const json = await res.json();
@@ -1649,24 +1659,35 @@ async function pullMediaViaRestApi(uid) {
   const cfg = getActiveFirebaseConfig();
   if (!cfg?.projectId) return null;
 
-  const token = await state.user.getIdToken();
+  let token = await state.user.getIdToken();
   const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/(default)/documents/users/${encodeURIComponent(uid)}/media`;
   const allDocs = [];
   let pageToken = "";
 
-  for (let pageIdx = 0; pageIdx < 12; pageIdx++) {
+  for (let pageIdx = 0; pageIdx < 30; pageIdx++) {
     const url = `${baseUrl}?pageSize=300${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 7000);
     let res;
-    try {
-      res = await fetch(url, {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: controller.signal
-      });
-    } finally {
-      clearTimeout(timer);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 12000);
+      try {
+        res = await fetch(url, {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
+          signal: controller.signal
+        });
+      } catch {
+        res = null;
+      } finally {
+        clearTimeout(timer);
+      }
+      if (res?.status === 401 && attempt === 0) {
+        token = await state.user.getIdToken(true);
+        continue;
+      }
+      if (res || attempt === 1) break;
     }
+    if (!res) return null;
 
     if (res.status === 403) {
       const err = new Error("permission-denied");
