@@ -9120,12 +9120,13 @@ async function checkNewEpisodeNotifications(isManualTest = false) {
                   updates.push(`עונה חדשה (${newMeta.seasons}) נוספה!`);
                   alertKind = "episode";
                 }
-                if (newMeta.episodes > oldMeta.episodes) {
+                const hasOnlyFutureBump = newMeta.episodes - oldMeta.episodes === 1 && isFutureReleaseDate(newMeta.nextAirDate);
+                if (newMeta.episodes > oldMeta.episodes && !hasOnlyFutureBump) {
                   updates.push(`נוספו פרקים חדשים (סה״כ ${newMeta.episodes} פרקים)`);
                   alertKind = "episode";
                 }
-                if (newMeta.nextAirDate && newMeta.nextAirDate !== oldMeta.nextAirDate) {
-                  updates.push(`נקבע תאריך לפרק הבא: ${fresh.next_episode_to_air?.air_date || newMeta.nextAirDate}`);
+                if (newMeta.nextAirDate && newMeta.nextAirDate !== oldMeta.nextAirDate && !isFutureReleaseDate(newMeta.nextAirDate)) {
+                  updates.push(`יצא פרק חדש: ${fresh.next_episode_to_air?.air_date || newMeta.nextAirDate}`);
                   alertKind = "episode";
                 }
               } else {
@@ -9187,23 +9188,25 @@ async function checkNewEpisodeNotifications(isManualTest = false) {
               if (nextEp?.air_date) {
                 const newAir = String(nextEp.air_date).slice(0, 10);
                 if (newAir !== oldMeta.nextAirDate) {
-                  const stamp = `${item.key}_TVM_${nextEp.season_number}E${nextEp.episode_number}_${newAir}`;
-                  const msg = `עונה ${nextEp.season_number} פרק ${nextEp.episode_number}${nextEp.name ? ` (${nextEp.name})` : ""} — ${newAir}`;
-                  if (!notified[stamp]) {
-                    notified[stamp] = true;
-                    alertsSent++;
-                    addTrackAlert({
-                      id: stamp,
-                      itemKey: item.key,
-                      title: item.title,
-                      poster_path: item.poster_path || "",
-                      media_type: "tv",
-                      kind: "episode",
-                      message: msg,
-                      airDate: newAir
-                    });
-                    showToast(`🔔 פרק חדש בדרך: ${item.title} — ${msg}`, "success");
-                    await sendLocalNotification(`🔔 פרק חדש בדרך: ${item.title}`, msg);
+                  if (!isFutureReleaseDate(newAir)) {
+                    const stamp = `${item.key}_TVM_${nextEp.season_number}E${nextEp.episode_number}_${newAir}`;
+                    const msg = `עונה ${nextEp.season_number} פרק ${nextEp.episode_number}${nextEp.name ? ` (${nextEp.name})` : ""} — ${newAir}`;
+                    if (!notified[stamp]) {
+                      notified[stamp] = true;
+                      alertsSent++;
+                      addTrackAlert({
+                        id: stamp,
+                        itemKey: item.key,
+                        title: item.title,
+                        poster_path: item.poster_path || "",
+                        media_type: "tv",
+                        kind: "episode",
+                        message: msg,
+                        airDate: newAir
+                      });
+                      showToast(`🔔 פרק חדש יצא: ${item.title} — ${msg}`, "success");
+                      await sendLocalNotification(`🔔 פרק חדש יצא: ${item.title}`, msg);
+                    }
                   }
                   await saveItemToCloud({
                     ...item,
@@ -9277,6 +9280,7 @@ function collectNotificationCenterItems() {
   // 1) התראות קבועות על סרטי המשך, עונות/פרקים חדשים, שינוי סטטוס וטריילרים
   getTrackAlerts().forEach(alert => {
     if (!alert?.id || dismissed[alert.id] || seenIds.has(alert.id)) return;
+    if (alert.airDate && isFutureReleaseDate(alert.airDate)) return;
     const item = state.library[alert.itemKey];
     if (!item) return;
     seenIds.add(alert.id);
@@ -9305,9 +9309,9 @@ function collectNotificationCenterItems() {
       const notifId = `${item.key}_S${season}E${ep}_${airDate}`;
       if (dismissed[notifId] || seenIds.has(notifId)) return;
 
+      // Show ONLY episodes that have actually aired (never future unreleased episodes!)
       const isNew = airDate <= today && airDate >= twoWeeksAgo;
-      const isUpcoming = airDate > today;
-      if (isNew || isUpcoming) {
+      if (isNew) {
         seenIds.add(notifId);
         newOrUpcoming.push({
           notifId,
