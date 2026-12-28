@@ -2546,11 +2546,12 @@ function displayTitleParts(item, lang=state.settings.lang){
     (!origLang&&!String(item.id).startsWith('mal_')?latinTitle(raw):'');
   const localized=cacheGet(localTitleCache,`${titleKey(item)}:${original}`,24*60*60*1000)||{};
   const heLocal=he? '': localized.he, enLocal=en?'':localized.en;
-  const primary=(lang==='he'?(he||heLocal||en||enLocal):(en||enLocal||he||heLocal));
+  const fallbackReal = original || raw || trimTitle(item.en_title) || trimTitle(item.original_title) || trimTitle(item.original_name) || '';
+  const primary=(lang==='he'?(he||heLocal||en||enLocal||fallbackReal):(en||enLocal||fallbackReal||he||heLocal));
   return {
-    primary:primary||(lang==='he'?'שם מקומי לא זמין':'Localized title unavailable'),
+    primary:primary||fallbackReal||(lang==='he'?'טוען שם...':'Loading title...'),
     translated:Boolean(primary&&(primary===heLocal||primary===enLocal)),
-    en:en||enLocal||'', enTranslated:!en&&Boolean(enLocal),
+    en:en||enLocal||latinTitle(fallbackReal)||'', enTranslated:!en&&Boolean(enLocal),
     original:original||raw
   };
 }
@@ -3327,32 +3328,60 @@ function updateTrailerActionBar(item) {
     }
   });
 
-  // עוקף חסימת מדינה — מפעיל מיד את הפלטפורמה הישירה הזמינה הראשונה (Apple US / AnimeThemes / Archive / PeerTube / Vimeo)
+  // עוקף חסימת מדינה — נשאר על אותו סרטון YouTube בלבד ומנסה עקיפה אמיתית דרך שרתי פרוקסי (Piped / Invidious) + אופציית VPN
   document.getElementById("btnTrailerGeoBypass")?.addEventListener("click", async () => {
     const container = document.getElementById("modalTrailerContainer");
     if (!container) return;
     setBtnBusy("btnTrailerGeoBypass", true, "עוקף חסימה...");
     try {
       await expandYoutubeQueue(item);
-      await expandNonYoutubePlatforms(item);
       if (state.currentModalItem?.key !== item.key || !document.body.contains(container)) return;
 
-      const videoAltIdx = modalVideoState.altQueue.findIndex(x => x.kind !== "scenes");
-      if (videoAltIdx !== -1) {
-        playAltPlatformAt(container, item, videoAltIdx);
-        showToast(`🌍 הופעל מקור פתוח ללא חסימת מדינה: ${modalVideoState.altQueue[videoAltIdx].label}`, "success");
+      const activeYt = modalVideoState.ytQueue[modalVideoState.ytIdx] || modalVideoState.ytQueue[0];
+      const videoId = activeYt?.key || item.trailer_key;
+      if (!videoId) {
+        showToast("לא נמצא מזהה סרטון YouTube עבור כותר זה", "info");
         return;
       }
 
-      if (modalVideoState.ytQueue.length > 1) {
-        const nextYt = (modalVideoState.ytIdx + 1) % modalVideoState.ytQueue.length;
-        playYoutubeAt(container, item, nextYt);
-        showToast("🌍 הוחלף לטריילר/טיזר בינלאומי חלופי", "success");
+      const bgUrl = posterUrl(item.backdrop_path || item.poster_path, "w780");
+      container.innerHTML = `<div class="trailer-fallback" style="background-image:linear-gradient(to top,#090d16,rgba(9,13,22,0.55)),url('${bgUrl}')">${renderInlineLoader("🌍 מנסה עקיפת חסימת מדינה דרך שרתי פרוקסי בינלאומיים...")}</div>`;
+
+      // Force fresh proxy lookup (bypass cache in case previous attempt hit a blocked node)
+      adFreeTrailerCache.delete(videoId);
+      const stream = await fetchAdFreeYoutubeStream(videoId);
+      if (state.currentModalItem?.key !== item.key || !document.body.contains(container)) return;
+
+      if (stream?.streamUrl) {
+        container.innerHTML = `<video src="${escapeHtml(stream.streamUrl)}" poster="${escapeHtml(stream.poster || bgUrl)}" controls autoplay playsinline style="width:100%;height:100%;object-fit:contain;background:#000;"></video>`;
+        modalVideoState.activeMode = "youtube";
+        showToast("🌍 הופעל בהצלחה זרם YouTube עוקף חסימת מדינה!", "success");
         return;
       }
 
-      playAltPlatformAt(container, item, modalVideoState.altQueue.length - 1);
-      showToast("לא נמצא טריילר פתוח בפלטפורמות אחרות — מוצגת הצצת סצנות מהכותר", "info");
+      // Honest fallback — NEVER switch to another platform; offer direct proxy mirror + VPN copy link
+      const ytUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
+      const mirrorUrl = `https://yewtu.be/watch?v=${encodeURIComponent(videoId)}`;
+      container.innerHTML = `
+        <div class="trailer-fallback" style="background-image:linear-gradient(to top,#090d16,rgba(9,13,22,0.78)),url('${bgUrl}');padding:18px;text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;">
+          <div style="font-weight:700;font-size:0.95rem;color:#fde047;">🌍 YouTube חסם סרטון זה במדינה שלך</div>
+          <div style="font-size:0.8rem;color:rgba(226,232,240,0.88);max-width:340px;">הפרוקסי הזמין כרגע חסום גם הוא עבור הסרטון הזה. לצפייה ישירה באותו סרטון הפעל <strong>VPN</strong> ופתח את הקישור, או נסה מראת Invidious:</div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:center;">
+            <a href="${mirrorUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-accent">🌍 פתח במראה (Invidious) ↗</a>
+            <button id="btnCopyBlockedYtUrl" type="button" class="btn btn-sm btn-primary">📋 העתק קישור ל-VPN</button>
+            <a href="${ytUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-glass">▶ YouTube ↗</a>
+          </div>
+        </div>
+      `;
+      document.getElementById("btnCopyBlockedYtUrl")?.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(ytUrl);
+          showToast("📋 קישור ה-YouTube הועתק! הפעל VPN ופתח אותו בדפדפן.", "success");
+        } catch {
+          showToast(ytUrl, "info");
+        }
+      });
+      showToast("YouTube חוסם סרטון זה גם בפרוקסי — פתח במראה או עם VPN", "info");
     } finally {
       setBtnBusy("btnTrailerGeoBypass", false);
     }
@@ -5916,8 +5945,22 @@ async function loadSeasonEpisodes(item, seasonNum, opts = {}) {
   // מוודא שהמשתמש לא עבר בינתיים לעונה אחרת בזמן הטעינה
   if (!isCurrent()) return;
 
-  // עדכון טווח הפרקים המדויק של העונה (כולל תמיכה במספור רציף באנימה כמו E113–E143)
+  // הסתרת פרקים שטרם שודרו (תאריך עתידי / טרם יצאו) + מניעת הצגת פרקי Placeholder עתידיים כגון "Episode 1" בסוף עונה 1
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const unreleasedEpisodes = [];
   if (hasCatalogEpisodes) {
+    const releasedOnly = [];
+    episodes.forEach(ep => {
+      const ad = String(ep.air_date || "").slice(0, 10);
+      const isFuture = /^\d{4}-\d{2}-\d{2}$/.test(ad) && ad > todayIso;
+      if (isFuture) unreleasedEpisodes.push(ep);
+      else releasedOnly.push(ep);
+    });
+    episodes = releasedOnly;
+  }
+
+  // עדכון טווח הפרקים המדויק של העונה (רק פרקים שכבר יצאו, כולל תמיכה במספור רציף באנימה כמו E113–E143)
+  if (hasCatalogEpisodes && episodes.length > 0) {
     const epNums = episodes.map(e => Number(e.ep_num)).filter(n => Number.isFinite(n) && n > 0);
     const firstEp = epNums.length ? Math.min(...epNums) : 1;
     const lastEp = epNums.length ? Math.max(...epNums) : episodes.length;
@@ -5941,7 +5984,7 @@ async function loadSeasonEpisodes(item, seasonNum, opts = {}) {
   }
 
   item.watchedEpisodes = item.watchedEpisodes || {};
-  const allWatched = episodes.every(ep => Boolean(item.watchedEpisodes[`S${seasonNum}E${ep.ep_num}`]));
+  const allWatched = episodes.length > 0 && episodes.every(ep => Boolean(item.watchedEpisodes[`S${seasonNum}E${ep.ep_num}`]));
   const lastInfo = getContinueWatchingAnchorInfo(item);
   const nextInfo = getNextEpisodeAfter(item, lastInfo);
 
@@ -5978,16 +6021,25 @@ async function loadSeasonEpisodes(item, seasonNum, opts = {}) {
     return { known, candidates: uniqueEpisodeOverviewCandidates(candidates) };
   });
 
+  const nextUnreleasedDate = unreleasedEpisodes
+    .map(ep => String(ep.air_date || "").slice(0, 10))
+    .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d))
+    .sort()[0] || "";
+  const upcomingNoteHtml = nextUnreleasedDate
+    ? `<div class="upcoming-ep-note">🕒 ${searchLanguage(`פרק הבא טרם שודר — צפוי לצאת בתאריך ${nextUnreleasedDate}`, `Next episode hasn't aired yet — expected on ${nextUnreleasedDate}`)}</div>`
+    : "";
+
   container.innerHTML = `
     <div class="season-header-bar">
       <span class="muted-text">${shownValue('season-only',seasonNum,'',{slot:'season-heading'})} (${shownValue('count',episodes.length,'',{slot:'season-episode-count'})} ${copyCaption('unit-episodes',t('episodes'))})</span>
       <div class="season-header-actions">
-        ${nextInfo ? `<button id="btnSeasonQuickCheckNext" type="button" class="btn btn-sm btn-primary">${copyCaption('mark-next-episode','✓ סמן וי')} (${shownEpisode(nextInfo,{slot:'mark-next-episode'})})</button>` : ""}
-        <button id="btnToggleWholeSeason" class="btn btn-sm ${allWatched ? "btn-danger" : "btn-accent"}">
+        ${nextInfo && episodes.length > 0 ? `<button id="btnSeasonQuickCheckNext" type="button" class="btn btn-sm btn-primary">${copyCaption('mark-next-episode','✓ סמן וי')} (${shownEpisode(nextInfo,{slot:'mark-next-episode'})})</button>` : ""}
+        ${episodes.length > 0 ? `<button id="btnToggleWholeSeason" class="btn btn-sm ${allWatched ? "btn-danger" : "btn-accent"}">
           ${allWatched ? `✕ ${t("unmarkWholeSeason")}` : `✓ ${t("markWholeSeason")}`}
-        </button>
+        </button>` : ""}
       </div>
     </div>
+    ${episodes.length === 0 ? `<div class="empty-state" style="padding:18px 12px;">🕒 ${searchLanguage("עונה זו טרם שודרה.", "This season has not aired yet.")}${nextUnreleasedDate ? `<br/><span class="muted-text">${searchLanguage(`פרק ראשון צפוי לצאת בתאריך ${nextUnreleasedDate}`, `First episode expected ${nextUnreleasedDate}`)}</span>` : ""}</div>` : ""}
     ${episodes.map((ep, index) => {
       const epKey = `S${seasonNum}E${ep.ep_num}`;
       const checked = Boolean(item.watchedEpisodes[epKey]);
@@ -6011,6 +6063,7 @@ async function loadSeasonEpisodes(item, seasonNum, opts = {}) {
         </div>
       `;
     }).join("")}
+    ${upcomingNoteHtml}
   `;
 
   const observer = typeof ResizeObserver === "function" ? new ResizeObserver(entries => {

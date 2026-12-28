@@ -2178,3 +2178,36 @@ html:has(.director-live-edit){scroll-padding:calc(var(--dc-root-top,88px) + 12px
     animation: none !important;
   }
 }
+
+
+/* === v5.12.8: Taller Discover card (reclaiming hidden swipe-buttons space) & upcoming episode pill === */
+.swipe-stage {
+  max-width: 460px;
+  max-height: min(780px, calc(100vh - 185px));
+}
+.card-bottom-info {
+  padding: 16px 18px 18px;
+  gap: 7px;
+}
+.card-overview {
+  -webkit-line-clamp: 4;
+  line-height: 1.44;
+}
+@media (max-width: 480px) {
+  .swipe-stage {
+    max-height: min(720px, calc(100dvh - 165px));
+  }
+  .card-overview {
+    -webkit-line-clamp: 3;
+  }
+}
+.upcoming-ep-note {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px dashed rgba(56, 189, 248, 0.35);
+  color: #bae6fd;
+  font-size: 0.8rem;
+  text-align: center;
+}
