@@ -1362,8 +1362,7 @@ async function handleSignedInUser(user) {
           status: "approved",
           updatedAt: new Date().toISOString()
         }, { merge: true }).catch(() => {}),
-        syncUserProfileWithCloud(user.uid).catch(err => console.warn("Profile initial sync fallback to realtime:", err)),
-        pullAllMediaFromServer(user.uid, true).catch(err => console.warn("Media initial pull fallback to realtime:", err))
+        syncUserProfileWithCloud(user.uid).catch(err => console.warn("Profile initial sync fallback to realtime:", err))
       ]);
       if(!stillHere()||!state.isApproved)return;
       if(state.cloudInitialLoaded) await flushPendingSync(user.uid);
@@ -1405,8 +1404,7 @@ async function handleSignedInUser(user) {
           status: "approved",
           updatedAt: new Date().toISOString()
         }, { merge: true }).catch(() => {}),
-        syncUserProfileWithCloud(user.uid).catch(err => console.warn("Profile initial sync fallback to realtime:", err)),
-        pullAllMediaFromServer(user.uid, true).catch(err => console.warn("Media initial pull fallback to realtime:", err))
+        syncUserProfileWithCloud(user.uid).catch(err => console.warn("Profile initial sync fallback to realtime:", err))
       ]);
       if(!stillHere()||!state.isApproved)return;
       if(state.cloudInitialLoaded) await flushPendingSync(user.uid);
@@ -1723,7 +1721,7 @@ async function pullMediaViaRestApi(uid, onPage = null) {
 }
 
 async function pullAllMediaFromServer(uid, forceRender = true) {
-  if (!uid || !state.db) return 0;
+  if (!uid || !state.db || state.isCloudSyncingMedia) return 0;
   state.isCloudSyncingMedia = true;
   if (Object.keys(state.library).length === 0) renderLibrary();
 
@@ -10234,14 +10232,14 @@ function switchView(viewName, opts = {}) {
   if(opts.previewOnly)return;
   if (viewName === "library") {
     renderLibrary();
-    if (state.user && state.isApproved && (!state.cloudInitialLoaded || Object.keys(state.library).length === 0) && navigator.onLine) {
+    if (state.user && state.isApproved && !state.unsubSnapshot && !state.isCloudSyncingMedia && navigator.onLine) {
       pullAllMediaFromServer(state.user.uid, true);
     }
   }
   if (viewName === "recs") renderSmartRecommendations();
   if (viewName === "stats") {
     renderStats();
-    if (state.user && state.isApproved && (!state.cloudInitialLoaded || Object.keys(state.library).length === 0) && navigator.onLine) {
+    if (state.user && state.isApproved && !state.unsubSnapshot && !state.isCloudSyncingMedia && navigator.onLine) {
       pullAllMediaFromServer(state.user.uid, true);
     }
   }
@@ -11600,7 +11598,7 @@ function initDiscoverKeyboardShortcuts() {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && state.user && state.isApproved && navigator.onLine) {
       flushPendingSync(state.user.uid, false);
-      pullAllMediaFromServer(state.user.uid, true);
+      if (!state.unsubSnapshot) startRealtimeSync(state.user.uid);
     }
   });
 
