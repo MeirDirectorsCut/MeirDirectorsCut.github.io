@@ -2381,7 +2381,7 @@ html:has(.director-live-edit){scroll-padding:calc(var(--dc-root-top,88px) + 12px
 }
 
 /* === v5.12.22: Mobile-first scrollable auth gate & collapsible compact info drawer === */
-.auth-gate {
+.auth-gate:not(.hidden) {
   display: flex !important;
   flex-direction: column;
   align-items: center;
