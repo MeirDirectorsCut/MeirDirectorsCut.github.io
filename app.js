@@ -3526,83 +3526,9 @@ function mountYoutubeIframe(container, videoKey, item = null) {
     : "";
   const noCookieUrl = `https://www.youtube-nocookie.com/embed/${escapeHtml(videoKey)}?rel=0&modestbranding=1&iv_load_policy=3&cc_load_policy=0&playsinline=1&enablejsapi=1${originParam}`;
 
-  const isStillActive = () => (
-    document.body.contains(container) &&
-    modalVideoState.itemKey === activeItem?.key &&
-    modalVideoState.activeMode === "youtube" &&
-    modalVideoState.ytQueue[modalVideoState.ytIdx]?.key === videoKey
-  );
-
-  const renderEmbed = () => {
-    if (!document.body.contains(container)) return;
-    container.innerHTML = `<iframe src="${noCookieUrl}" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen></iframe>`;
-    attachTrailerCleanAutoHide(container);
-  };
-
-  const tryAdFreeAltOrFallback = () => {
-    if (!isStillActive()) return;
-    // Before falling back to YouTube iframe (which serves ads), prefer any ad-free direct/Vimeo trailer already found
-    const cleanAltIdx = (modalVideoState.altQueue || []).findIndex(a => a && (a.kind === "video" || a.kind === "vimeo"));
-    if (cleanAltIdx !== -1 && activeItem) {
-      playAltPlatformAt(container, activeItem, cleanAltIdx);
-      recordAdBlocked(1);
-      return;
-    }
-    renderEmbed();
-  };
-
-  const mountInvidiousEmbed = (embedUrls, idx = 0) => {
-    if (!isStillActive()) return;
-    const url = embedUrls[idx];
-    if (!url) {
-      tryAdFreeAltOrFallback();
-      return;
-    }
-    container.innerHTML = `<iframe src="${escapeHtml(url)}" referrerpolicy="no-referrer" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>`;
-    attachTrailerCleanAutoHide(container);
-    recordAdBlocked(1);
-  };
-
-  const mountDirectChain = (streams, embedUrls, idx = 0) => {
-    if (!isStillActive()) return;
-    const stream = streams[idx];
-    if (!stream?.streamUrl) {
-      mountInvidiousEmbed(embedUrls, 0);
-      return;
-    }
-    const mime = stream.mimeType || "video/mp4";
-    container.innerHTML = `<video id="adFreeYtVideo" controls autoplay playsinline poster="${escapeHtml(stream.poster)}"><source src="${escapeHtml(stream.streamUrl)}" type="${escapeHtml(mime)}" /></video>`;
-    const vEl = container.querySelector("#adFreeYtVideo");
-    let advanced = false;
-    const nextCandidate = () => {
-      if (advanced) return;
-      advanced = true;
-      mountDirectChain(streams, embedUrls, idx + 1);
-    };
-    vEl?.addEventListener("error", nextCandidate, { once: true });
-    vEl?.querySelector("source")?.addEventListener("error", nextCandidate, { once: true });
-    vEl?.play?.().catch(() => {});
-    attachTrailerCleanAutoHide(container);
-    recordAdBlocked(1);
-  };
-
-  const wantAdFree = state.settings.adBlockEnabled !== false && state.cms?.videoAdBlockMode !== "nocookie";
-  if (wantAdFree) {
-    const bgUrl = activeItem ? posterUrl(activeItem.backdrop_path || activeItem.poster_path, "w780") : "";
-    container.innerHTML = `<div class="trailer-fallback" style="background-image:linear-gradient(to top,#090d16,rgba(9,13,22,0.5)),url('${bgUrl}')">${renderInlineLoader("🛡️ טוען זרם טריילר נקי ללא פרסומות...")}</div>`;
-    fetchAdFreeYoutubeStreams(videoKey).then(({ direct, embeds }) => {
-      if (!isStillActive()) return;
-      if (direct.length > 0) {
-        mountDirectChain(direct, embeds, 0);
-      } else if (embeds.length > 0) {
-        mountInvidiousEmbed(embeds, 0);
-      } else {
-        tryAdFreeAltOrFallback();
-      }
-    });
-  } else {
-    renderEmbed();
-  }
+  // Default directly to the official YouTube no-cookie embed (zero Invidious bot-challenge screens or broken proxies)
+  container.innerHTML = `<iframe src="${noCookieUrl}" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen></iframe>`;
+  attachTrailerCleanAutoHide(container);
 
   if (activeItem) updateTrailerActionBar(activeItem);
 }
