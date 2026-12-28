@@ -46,7 +46,8 @@ const STORAGE_KEYS = {
   LEGAL_ACK: "mdc_legal_ack_v1",
   ADMIN_KNOWN: "mdc_admin_known_v1",
   AUTH_KNOWN: "mdc_auth_known_v1",
-  TRACK_ALERTS: "mdc_track_alerts_v1"
+  TRACK_ALERTS: "mdc_track_alerts_v1",
+  SWIPE_ONBOARD_SEEN: "mdc_swipe_onboard_seen_v1"
 };
 
 const DEFAULT_CMS_CONFIG = {
@@ -1185,7 +1186,7 @@ function getActiveFirebaseConfig() {
 
 // On account changes, keep a local copy for the old account and stop it being merged into the new UID.
 // Existing untouched 5.7 caches have no owner stamp; the existing session claims them on first approved sync.
-const actorCacheParts = ['LIBRARY','LIBRARY_LAYOUT','FEED_MEMORY','NOTIFIED_EPS','DISMISSED_NOTIFS','TRACK_ALERTS','SETTINGS','KEYS_VAULT','SYNC_QUEUE','SESSION_STATE','LAST_TRACK_CHECK'];
+const actorCacheParts = ['LIBRARY','LIBRARY_LAYOUT','FEED_MEMORY','NOTIFIED_EPS','DISMISSED_NOTIFS','TRACK_ALERTS','SWIPE_ONBOARD_SEEN','SETTINGS','KEYS_VAULT','SYNC_QUEUE','SESSION_STATE','LAST_TRACK_CHECK'];
 let authEpoch=0, stopAdminRole=null, stopSharedSite=null, privilegedUid=null;
 // A stalled Firebase read must not leave the setup dialog spinning indefinitely. These reads never write.
 function studioReadFromServer(ref){
@@ -1367,6 +1368,7 @@ async function handleSignedInUser(user) {
       if(!stillHere()||!state.isApproved)return;
       startRealtimeSync(user.uid);
       await flushPendingSync(user.uid);
+      maybeShowSwipeOnboardingAfterLogin();
       return;
     }
 
@@ -1409,6 +1411,7 @@ async function handleSignedInUser(user) {
       if(!stillHere()||!state.isApproved)return;
       startRealtimeSync(user.uid);
       await flushPendingSync(user.uid);
+      maybeShowSwipeOnboardingAfterLogin();
     } else {
       if (!accessSnap.exists()) {
         await setDoc(accessRef, {
@@ -1482,6 +1485,7 @@ function buildUserProfilePayload() {
     notifiedEps,
     dismissedNotifs,
     trackAlerts,
+    swipeOnboardingSeen: Boolean(localStorage.getItem(STORAGE_KEYS.SWIPE_ONBOARD_SEEN)),
     updatedAt: new Date().toISOString()
   });
 }
@@ -1598,6 +1602,9 @@ async function syncUserProfileWithCloud(uid) {
   const mergedDismissed = { ...(cloudData.dismissedNotifs || {}), ...localDismissed };
   safeStorageSet(STORAGE_KEYS.DISMISSED_NOTIFS, JSON.stringify(mergedDismissed));
   mergeCloudTrackAlerts(cloudData.trackAlerts);
+  if (cloudData.swipeOnboardingSeen) {
+    safeStorageSet(STORAGE_KEYS.SWIPE_ONBOARD_SEEN, "1");
+  }
   updateNotifBellBadge();
   // כותב חזרה לענן רק אם באמת יש מידע חדש/חסר בענן
   if (!cloudExists || localHadNewerKeys || (state.settings.updatedAt > (cloudSettings.updatedAt || "")) || cleanSearchLanguagePref(state.settings.searchLanguagePref).updatedAt > cleanSearchLanguagePref(cloudSettings.searchLanguagePref).updatedAt) {
@@ -2236,6 +2243,7 @@ async function signOutAndClean() {
       localStorage.removeItem(STORAGE_KEYS.DISMISSED_NOTIFS);
       localStorage.removeItem(STORAGE_KEYS.TRACK_ALERTS);
       localStorage.removeItem(STORAGE_KEYS.AUTH_KNOWN);
+      localStorage.removeItem(STORAGE_KEYS.SWIPE_ONBOARD_SEEN);
       localStorage.removeItem(STORAGE_KEYS.SETTINGS);
       if(configBeforeSignOut)safeStorageSet(STORAGE_KEYS.SETTINGS,JSON.stringify({firebaseConfig:configBeforeSignOut}));
       localStorage.removeItem(STORAGE_KEYS.KEYS_VAULT);
@@ -10985,8 +10993,8 @@ function applyCmsToDom(lang = state.settings.lang, visual = actualStudioDesign()
   document.getElementById("btnQuickTonight")?.classList.toggle("hidden", v.showTonightBtn === false);
   document.getElementById("btnQuickNotif")?.classList.toggle("hidden", v.showNotifBtn === false);
   document.getElementById("syncBadge")?.classList.toggle("hidden", v.showSyncBadge === false);
-  document.querySelector(".swipe-hints")?.classList.toggle("hidden", v.showSwipeHints === false);
-  document.querySelector(".swipe-actions")?.classList.toggle("hidden", v.showSwipeActions === false);
+  document.querySelector(".swipe-hints")?.classList.toggle("hidden", v.showSwipeHints !== true);
+  document.querySelector(".swipe-actions")?.classList.toggle("hidden", v.showSwipeActions !== true);
   document.querySelector(".ai-ask-box")?.classList.toggle("hidden", v.showAiBox === false);
   if (v.showContinueWatching === false) document.getElementById("continueWatchingSection")?.classList.add("hidden");
   document.getElementById("settingsCopyrightFooter")?.classList.toggle("hidden", v.showFooter === false);
@@ -10998,6 +11006,200 @@ function applyCmsToDom(lang = state.settings.lang, visual = actualStudioDesign()
   renderLegalCopyrightUI(lang);
   paintVisual(visual,lang);
 
+}
+
+
+// =========================================================================
+// ✨ הדרכת החלקות אנימטיבית (מופיעה פעם אחת בהתחברות ראשונה עם Google)
+// =========================================================================
+const SWIPE_ONBOARD_STEPS = [
+  {
+    badge: "♥",
+    badgeBg: "#10b981",
+    title: "החלק ימינה ל-LIKE ♥",
+    desc: "אהבת סרט או סדרה? החלק ימינה כדי לשמור למועדפים וללמד את מנוע ההמלצות את הטעם שלך.",
+    hint: ""
+  },
+  {
+    badge: "✕",
+    badgeBg: "#f43f5e",
+    title: "החלק שמאלה ל-NOPE ✕",
+    desc: "לא מתאים לך? החלק שמאלה לדילוג — האתר ילמד פחות להציע לך סגנונות ותקופות שלא אהבת.",
+    hint: ""
+  },
+  {
+    badge: "👁️",
+    badgeBg: "#0ea5e9",
+    title: "החלק למעלה ל-WATCHED 👁️",
+    desc: "כבר צפית? החלק למעלה! כל תוכן ב״נצפה״ נכנס אוטומטית למעקב ומתריע על סרטי המשך ופרקים חדשים.",
+    hint: "🔔 מעקב אוטומטי מופעל מרגע הסימון כ״נצפה״"
+  },
+  {
+    badge: "🚫",
+    badgeBg: "#f59e0b",
+    title: "החלק למטה ל-HIDE 🚫",
+    desc: "רוצה שלא יופיע שוב לעולם? החלק למטה להסתרה קבועה מהפיד הראשי.",
+    hint: ""
+  },
+  {
+    badge: "▶",
+    badgeBg: "#eab308",
+    title: "לחיצה קצרה לפרטים מלאים 🎬",
+    desc: "לחץ על הכרטיס לטריילר, דירוגים מכל האתרים, שחקנים, פרקים, קישורי צפייה ורשימות.",
+    hint: "💻 במחשב אפשר גם להשתמש בחצים (← → ↑ ↓) ובמקש Enter"
+  }
+];
+
+let swipeOnboardStepIdx = 0;
+let swipeOnboardTimer = null;
+let swipeOnboardEventsBound = false;
+
+function stopSwipeOnboardTimer() {
+  if (swipeOnboardTimer) {
+    clearTimeout(swipeOnboardTimer);
+    swipeOnboardTimer = null;
+  }
+}
+
+function renderSwipeOnboardStep(idx, autoAdvance = false) {
+  swipeOnboardStepIdx = Math.max(0, Math.min(SWIPE_ONBOARD_STEPS.length - 1, idx));
+  const step = SWIPE_ONBOARD_STEPS[swipeOnboardStepIdx];
+  const stage = document.getElementById("onboardStage");
+  const badge = document.getElementById("onboardMockBadge");
+  const titleEl = document.getElementById("onboardStepTitle");
+  const descEl = document.getElementById("onboardStepDesc");
+  const hintEl = document.getElementById("onboardStepHint");
+  const prevBtn = document.getElementById("btnOnboardPrev");
+  const nextBtn = document.getElementById("btnOnboardNext");
+
+  if (stage) stage.setAttribute("data-step", String(swipeOnboardStepIdx));
+  if (badge) {
+    badge.textContent = step.badge;
+    badge.style.background = step.badgeBg;
+  }
+  if (titleEl) titleEl.textContent = step.title;
+  if (descEl) descEl.textContent = step.desc;
+  if (hintEl) {
+    if (step.hint) {
+      hintEl.textContent = step.hint;
+      hintEl.classList.remove("hidden");
+    } else {
+      hintEl.classList.add("hidden");
+    }
+  }
+  if (prevBtn) prevBtn.disabled = swipeOnboardStepIdx === 0;
+  if (nextBtn) {
+    nextBtn.textContent = swipeOnboardStepIdx === SWIPE_ONBOARD_STEPS.length - 1
+      ? "הבנתי, בוא נתחיל! 🚀"
+      : "הבא ←";
+  }
+  document.querySelectorAll("[data-onboard-dot]").forEach(dot => {
+    dot.classList.toggle("active", Number(dot.getAttribute("data-onboard-dot")) === swipeOnboardStepIdx);
+  });
+
+  stopSwipeOnboardTimer();
+  if (autoAdvance && swipeOnboardStepIdx < SWIPE_ONBOARD_STEPS.length - 1) {
+    swipeOnboardTimer = setTimeout(() => {
+      const ov = document.getElementById("swipeOnboardingOverlay");
+      if (ov && !ov.classList.contains("hidden")) {
+        renderSwipeOnboardStep(swipeOnboardStepIdx + 1, true);
+      }
+    }, 3400);
+  }
+}
+
+function bindSwipeOnboardingEvents() {
+  if (swipeOnboardEventsBound) return;
+  swipeOnboardEventsBound = true;
+
+  document.getElementById("btnOnboardSkip")?.addEventListener("click", () => closeSwipeOnboarding(true));
+  document.getElementById("btnOnboardPrev")?.addEventListener("click", () => renderSwipeOnboardStep(swipeOnboardStepIdx - 1, false));
+  document.getElementById("btnOnboardNext")?.addEventListener("click", () => {
+    if (swipeOnboardStepIdx >= SWIPE_ONBOARD_STEPS.length - 1) {
+      closeSwipeOnboarding(true);
+    } else {
+      renderSwipeOnboardStep(swipeOnboardStepIdx + 1, false);
+    }
+  });
+  document.querySelectorAll("[data-onboard-dot]").forEach(dot => {
+    dot.addEventListener("click", () => {
+      renderSwipeOnboardStep(Number(dot.getAttribute("data-onboard-dot")), false);
+    });
+  });
+  document.getElementById("btnReplaySwipeGuide")?.addEventListener("click", () => {
+    switchView("discover");
+    openSwipeOnboarding({ force: true });
+  });
+  document.getElementById("swipeOnboardingOverlay")?.addEventListener("click", (e) => {
+    if (e.target.id === "swipeOnboardingOverlay") closeSwipeOnboarding(true);
+  });
+}
+
+function openSwipeOnboarding({ force = false } = {}) {
+  bindSwipeOnboardingEvents();
+  const ov = document.getElementById("swipeOnboardingOverlay");
+  if (!ov) return;
+  if (!force && localStorage.getItem(STORAGE_KEYS.SWIPE_ONBOARD_SEEN)) return;
+  ov.classList.remove("hidden");
+  renderSwipeOnboardStep(0, true);
+}
+
+function closeSwipeOnboarding(markSeen = true) {
+  stopSwipeOnboardTimer();
+  const ov = document.getElementById("swipeOnboardingOverlay");
+  ov?.classList.add("hidden");
+  if (markSeen) {
+    safeStorageSet(STORAGE_KEYS.SWIPE_ONBOARD_SEEN, "1");
+    if (state.user && state.isApproved) {
+      scheduleUserProfileCloudSave();
+    }
+  }
+}
+
+function maybeShowSwipeOnboardingAfterLogin() {
+  if (localStorage.getItem(STORAGE_KEYS.SWIPE_ONBOARD_SEEN)) return;
+  setTimeout(() => {
+    if (state.user && state.isApproved && !localStorage.getItem(STORAGE_KEYS.SWIPE_ONBOARD_SEEN)) {
+      const authGate = document.getElementById("authGate");
+      if (authGate && authGate.classList.contains("hidden")) {
+        openSwipeOnboarding({ force: false });
+      }
+    }
+  }, 450);
+}
+
+function initDiscoverKeyboardShortcuts() {
+  document.addEventListener("keydown", (e) => {
+    const onboardOv = document.getElementById("swipeOnboardingOverlay");
+    if (onboardOv && !onboardOv.classList.contains("hidden")) {
+      if (e.key === "Escape") { closeSwipeOnboarding(true); e.preventDefault(); }
+      else if (e.key === "ArrowLeft" || e.key === "Enter") {
+        if (swipeOnboardStepIdx >= SWIPE_ONBOARD_STEPS.length - 1) closeSwipeOnboarding(true);
+        else renderSwipeOnboardStep(swipeOnboardStepIdx + 1, false);
+        e.preventDefault();
+      } else if (e.key === "ArrowRight") {
+        renderSwipeOnboardStep(swipeOnboardStepIdx - 1, false);
+        e.preventDefault();
+      }
+      return;
+    }
+
+    if (currentActiveView !== "discover") return;
+    const tag = (document.activeElement?.tagName || "").toLowerCase();
+    if (tag === "input" || tag === "textarea" || tag === "select" || document.activeElement?.isContentEditable) return;
+    const anyModalOpen = ["authGate", "detailModalOverlay", "notifModalOverlay", "shareModalOverlay", "legalModalOverlay", "tonightModalOverlay"]
+      .some(id => {
+        const el = document.getElementById(id);
+        return el && !el.classList.contains("hidden");
+      });
+    if (anyModalOpen) return;
+
+    if (e.key === "ArrowRight") { e.preventDefault(); commitSwipe("like"); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); commitSwipe("nope"); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); commitSwipe("watched"); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); commitSwipe("hide"); }
+    else if (e.key === "Enter" && state.deck?.[0]) { e.preventDefault(); openDetailModal(state.deck[0]); }
+  });
 }
 
 // הפעלה ראשית — חוזרת בדיוק למסך, ללשונית, לכרטיס ולגלילה שבהם עצרת!
@@ -11051,6 +11253,8 @@ function applyCmsToDom(lang = state.settings.lang, visual = actualStudioDesign()
   navViewStack = startView === "discover" ? ["discover"] : ["discover", startView];
   currentActiveView = startView;
   initAppBackNavigation();
+  bindSwipeOnboardingEvents();
+  initDiscoverKeyboardShortcuts();
 
   // סנכרון אוטומטי מיד כשחוזרים לאפליקציה בטלפון
   document.addEventListener("visibilitychange", () => {

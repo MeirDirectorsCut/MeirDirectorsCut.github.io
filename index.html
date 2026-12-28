@@ -81,6 +81,50 @@
     </div>
   </div>
 
+  <!-- הדרכת החלקות אנימטיבית (מופיעה פעם אחת בהתחברות ראשונה עם Google) -->
+  <div id="swipeOnboardingOverlay" class="swipe-onboard-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="onboardStepTitle">
+    <div class="swipe-onboard-card glass">
+      <div class="swipe-onboard-top">
+        <span class="swipe-onboard-pill">✨ הדרכה מהירה</span>
+        <button id="btnOnboardSkip" type="button" class="swipe-onboard-skip">דלג ✕</button>
+      </div>
+
+      <div class="swipe-onboard-stage" data-step="0" id="onboardStage">
+        <div class="onboard-glow"></div>
+        <div class="onboard-dir-label onboard-label-right">♥ LIKE</div>
+        <div class="onboard-dir-label onboard-label-left">✕ NOPE</div>
+        <div class="onboard-dir-label onboard-label-up">👁️ נצפה + מעקב</div>
+        <div class="onboard-dir-label onboard-label-down">🚫 HIDE</div>
+
+        <div class="onboard-mock-card" id="onboardMockCard">
+          <div class="onboard-mock-poster">🎬</div>
+          <div class="onboard-mock-line lg"></div>
+          <div class="onboard-mock-line sm"></div>
+          <div class="onboard-mock-badge" id="onboardMockBadge">♥</div>
+        </div>
+        <div class="onboard-hand" id="onboardHand" aria-hidden="true">👆</div>
+        <div class="onboard-tap-ring" aria-hidden="true"></div>
+      </div>
+
+      <h3 id="onboardStepTitle" class="swipe-onboard-title">החלק ימינה ל-LIKE ♥</h3>
+      <p id="onboardStepDesc" class="swipe-onboard-desc">אהבת? החלק ימינה כדי לשמור לרשימת המועדפים וללמד את מנוע ההמלצות את הטעם שלך.</p>
+      <div id="onboardStepHint" class="swipe-onboard-hint hidden"></div>
+
+      <div class="swipe-onboard-dots" id="onboardDots">
+        <button type="button" class="onboard-dot active" data-onboard-dot="0" aria-label="שלב 1"></button>
+        <button type="button" class="onboard-dot" data-onboard-dot="1" aria-label="שלב 2"></button>
+        <button type="button" class="onboard-dot" data-onboard-dot="2" aria-label="שלב 3"></button>
+        <button type="button" class="onboard-dot" data-onboard-dot="3" aria-label="שלב 4"></button>
+        <button type="button" class="onboard-dot" data-onboard-dot="4" aria-label="שלב 5"></button>
+      </div>
+
+      <div class="swipe-onboard-actions">
+        <button id="btnOnboardPrev" type="button" class="btn btn-ghost btn-sm" disabled>הקודם</button>
+        <button id="btnOnboardNext" type="button" class="btn btn-primary btn-sm">הבא ←</button>
+      </div>
+    </div>
+  </div>
+
   <!-- פס טעינה גלובלי לכל פעולת רקע / AI / חיפוש -->
   <div id="globalTopLoader" class="global-top-loader hidden" aria-hidden="true"></div>
 
@@ -140,7 +184,7 @@
       </div>
 
       <!-- כפתורי פעולה זוהרים מתחת לכרטיס -->
-      <div class="swipe-actions" data-v-key="surface-view-discover-swipe-actions" data-v-title="כפתורי החלקה" data-v-hide>
+      <div class="swipe-actions hidden" data-v-key="surface-view-discover-swipe-actions" data-v-title="כפתורי החלקה" data-v-hide>
         <button class="action-fab fab-nope" data-swipe-action="nope" title="NOPE (שמאלה)">
           <span class="fab-icon" data-v-key="copy-view-discover-fab-icon" data-v-copy>✕</span>
           <span class="fab-label" data-v-key="copy-view-discover-fab-label" data-v-copy>NOPE</span>
@@ -158,7 +202,7 @@
           <span class="fab-label" data-v-key="copy-view-discover-fab-label-4" data-v-copy>LIKE</span>
         </button>
       </div>
-      <div class="swipe-hints" data-i18n="swipeHints" data-v-key="copy-swipe-hints" data-v-copy>ימינה: LIKE • שמאלה: NOPE • למעלה: WATCHED • למטה: HIDE • לחיצה: פרטים מלאים וטריילר</div>
+      <div class="swipe-hints hidden" data-i18n="swipeHints" data-v-key="copy-swipe-hints" data-v-copy>ימינה: LIKE • שמאלה: NOPE • למעלה: WATCHED • למטה: HIDE • לחיצה: פרטים מלאים וטריילר</div>
     </section>
 
     <!-- דף 2: הבחירות שלי לפי קטגוריות (עם עריכה מלאה + בורר "מה לראות הערב") -->
@@ -561,6 +605,7 @@
               ⬆️ <span data-i18n="importJson" data-v-key="copy-import-json" data-v-copy>ייבוא גיבוי JSON</span>
               <input id="inputImportJson" type="file" accept=".json" hidden />
             </label>
+            <button id="btnReplaySwipeGuide" type="button" class="btn btn-glass">✨ הדרכת החלקות</button>
           </div>
         </div>
       </div>
