@@ -1864,3 +1864,46 @@ html:has(.director-live-edit){scroll-padding:calc(var(--dc-root-top,88px) + 12px
 #visualFinishSave{white-space:nowrap}
 #visualFinishSave{flex:none}
 @media(max-width:420px){.director-visual-bar .dc-edit-title{display:none}}
+
+
+/* === v5.12.5: Main screen info & copyright footer + sequel/update alert badges === */
+.discover-info-footer {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  text-align: center;
+  line-height: 1.48;
+  font-size: 0.74rem;
+  color: var(--text-muted, rgba(226, 232, 240, 0.78));
+  background: rgba(15, 23, 42, 0.45);
+}
+.discover-info-title {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--accent, #facc15);
+  margin-bottom: 4px;
+  letter-spacing: 0.01em;
+}
+.discover-info-text {
+  margin: 0 0 5px;
+  opacity: 0.9;
+}
+.discover-info-legal {
+  margin: 0;
+  font-size: 0.69rem;
+  opacity: 0.78;
+}
+.discover-info-legal strong {
+  color: rgba(248, 250, 252, 0.9);
+}
+.badge-sequel {
+  background: rgba(250, 204, 21, 0.18);
+  color: #fde047;
+  border: 1px solid rgba(250, 204, 21, 0.35);
+}
+.badge-update {
+  background: rgba(56, 189, 248, 0.18);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
