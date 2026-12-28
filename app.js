@@ -4557,10 +4557,30 @@ function buildCardInnerHtml(item) {
       <div class="card-big-title" data-title-primary>${titlePrimaryHtml(titleParts)}</div>
       ${englishLine(titleParts,'div','class="card-en-title" data-title-secondary')}
       <div class="card-ratings-row">${ratingsHtml}</div>
+      ${(() => {
+        const extraBits = [];
+        const langCode = String(item.original_language || "").toLowerCase();
+        if (/^[a-z]{2}$/.test(langCode)) {
+          try {
+            const dn = new Intl.DisplayNames([state.settings.lang === "en" ? "en" : "he"], { type: "language" });
+            const langLabel = dn.of(langCode);
+            if (langLabel) extraBits.push(`🌐 ${escapeHtml(langLabel)}`);
+          } catch {}
+        }
+        const countries = Array.isArray(item.origin_country) ? item.origin_country.filter(Boolean).slice(0, 2) : [];
+        if (countries.length) extraBits.push(escapeHtml(countries.join(", ")));
+        const votes = Number(item.vote_count || 0);
+        if (votes > 0) {
+          const compactVotes = votes >= 1000 ? `${(votes / 1000).toFixed(votes >= 10000 ? 0 : 1)}K` : String(votes);
+          extraBits.push(`👥 ${compactVotes}`);
+        }
+        return `
       <div class="card-meta-row">
         <span>${countText}</span>
         <span>⏱️ ${copyCaption('watch-duration-label',t('universeTime'))}: ${shownDuration(item.total_runtime_mins)}</span>
-      </div>
+        ${extraBits.length ? `<span class="card-extra-meta">${extraBits.join(" • ")}</span>` : ""}
+      </div>`;
+      })()}
       <div class="card-providers-row">
         <strong>${t("watchOn")}:</strong> ${providersHtml}
       </div>
