@@ -5420,7 +5420,13 @@ function updateEpisodeProgressBadge(item) {
   const el = document.getElementById("epProgressBadge");
   if (!el) return;
   const watchedCount = Object.keys(item.watchedEpisodes || {}).length;
-  el.innerHTML = `${shownValue('ratio',watchedCount,item.number_of_episodes||'?',{slot:'detail-progress', defaultSpaced:true})} ${copyCaption('detail-progress-watched',state.settings.lang==='en'?'watched':'נצפו')}`;
+  const seasonsSum = Array.isArray(item.seasons_meta)
+    ? item.seasons_meta
+        .filter(s => !isFutureReleaseDate(s?.air_date))
+        .reduce((sum, s) => sum + Number(s.episode_count || 0), 0)
+    : 0;
+  const totalCount = Math.max(Number(item.number_of_episodes || 0), seasonsSum) || '?';
+  el.innerHTML = `${shownValue('ratio',watchedCount,totalCount,{slot:'detail-progress', defaultSpaced:true})} ${copyCaption('detail-progress-watched',state.settings.lang==='en'?'watched':'נצפו')}`;
 }
 
 function renderModalQuickNextBar(item) {
@@ -5914,12 +5920,17 @@ async function loadSeasonEpisodes(item, seasonNum, opts = {}) {
     const data = await tmdbFetch(seasonPath, { language }, 4000).catch(() => null);
     return Array.isArray(data?.episodes) ? data.episodes.filter(ep => Number.isSafeInteger(ep?.episode_number) && ep.episode_number > 0) : null;
   };
+  let tmdbFailed = false;
   if (hasTmdb) {
-    const primary = await tmdbSeason(lang === "he" ? "he-IL" : "en-US") || [];
+    const primaryRes = await tmdbSeason(lang === "he" ? "he-IL" : "en-US");
     if (!isCurrent()) return;
+    const primary = primaryRes || [];
     const needsEnglish = lang !== "en" && (!primary.length || primary.some(ep =>
       isGenericEpisodeTitle(ep.name, ep.episode_number) || !episodeOverviewMatchesLanguage(usableEpisodeOverview(ep.overview, ep.episode_number, ep.name), lang)));
-    const english = needsEnglish ? await tmdbSeason("en-US") || [] : [];
+    const englishRes = needsEnglish ? await tmdbSeason("en-US") : null;
+    if (!isCurrent()) return;
+    const english = englishRes || [];
+    if (primaryRes === null && (!needsEnglish || englishRes === null)) tmdbFailed = true;
     if (!isCurrent()) return;
     const localMap = new Map(primary.map(ep => [ep.episode_number, ep]));
     const enMap = new Map(english.map(ep => [ep.episode_number, ep]));
@@ -6010,20 +6021,10 @@ async function loadSeasonEpisodes(item, seasonNum, opts = {}) {
     });
   }
 
-  // Fallback rows must not overwrite a known season range with estimated data.
+  // Do not fabricate placeholder rows with fake year/runtime when catalogs return no episodes for this season.
   const hasCatalogEpisodes = episodes.length > 0;
-  if (!hasCatalogEpisodes) {
-    const first = Math.max(1, Number(metaSeason?.first_ep) || 1);
-    const estCount = Number(metaSeason?.episode_count) || Math.max(6, Math.round((item.number_of_episodes || 10) / (item.number_of_seasons || 1)));
-    episodes = Array.from({ length: Math.min(estCount, 100) }, (_, i) => ({
-      ep_num: first + i,
-      name: searchLanguage(`פרק ${first + i}`, `Episode ${first + i}`),
-      en_name: "",
-      overview: "",
-      air_date: item.release_year || "",
-      runtime: 45
-    }));
-  } else {
+  const catalogFetchFailed = !hasCatalogEpisodes && (tmdbFailed || (tvMazeNeeded && tvMazeResult === null));
+  if (hasCatalogEpisodes) {
     episodes = episodes.map(ep => ({
       ...ep,
       name: ep.name || searchLanguage(`פרק ${ep.ep_num}`, `Episode ${ep.ep_num}`),
@@ -6118,17 +6119,33 @@ async function loadSeasonEpisodes(item, seasonNum, opts = {}) {
     ? `<div class="upcoming-ep-note">🕒 ${searchLanguage(`פרק הבא טרם שודר — צפוי לצאת בתאריך ${nextUnreleasedDate}`, `Next episode hasn't aired yet — expected on ${nextUnreleasedDate}`)}</div>`
     : "";
 
+  const emptySeasonHtml = !hasCatalogEpisodes
+    ? `<div class="empty-state" style="padding:20px 14px; text-align:center;">
+        <div style="margin-bottom:8px;">${catalogFetchFailed
+          ? `⚠️ ${searchLanguage("לא הצלחנו לטעון את רשימת הפרקים של עונה זו כרגע.", "Could not load this season's episode list right now.")}`
+          : `🕒 ${searchLanguage("אין פרקים זמינים לעונה זו במקורות כרגע.", "No episodes are currently available for this season in the sources.")}`
+        }</div>
+        <div class="muted-text" style="font-size:0.86rem; margin-bottom:12px;">${catalogFetchFailed
+          ? searchLanguage("בדוק את החיבור או את מפתח TMDB ונסה שוב.", "Check your connection or TMDB key and try again.")
+          : searchLanguage("ייתכן שהעונה טרם שודרה או שטרם עודכנה ב-TMDB / TVmaze.", "This season may not have aired yet or hasn't been updated on TMDB / TVmaze.")
+        }</div>
+        <button id="btnRetrySeasonLoad" type="button" class="btn btn-glass btn-sm">🔄 ${catalogFetchFailed ? searchLanguage("נסה לטעון שוב", "Retry loading") : searchLanguage("בדוק שוב", "Check again")}</button>
+      </div>`
+    : episodes.length === 0
+      ? `<div class="empty-state" style="padding:18px 12px;">🕒 ${searchLanguage("עונה זו טרם שודרה.", "This season has not aired yet.")}${nextUnreleasedDate ? `<br/><span class="muted-text">${searchLanguage(`פרק ראשון צפוי לצאת בתאריך ${nextUnreleasedDate}`, `First episode expected ${nextUnreleasedDate}`)}</span>` : ""}</div>`
+      : "";
+
   container.innerHTML = `
     <div class="season-header-bar">
-      <span class="muted-text">${shownValue('season-only',seasonNum,'',{slot:'season-heading'})} (${shownValue('count',episodes.length,'',{slot:'season-episode-count'})} ${copyCaption('unit-episodes',t('episodes'))})</span>
+      <span class="muted-text">${shownValue('season-only',seasonNum,'',{slot:'season-heading'})}${hasCatalogEpisodes ? ` (${shownValue('count',episodes.length,'',{slot:'season-episode-count'})} ${copyCaption('unit-episodes',t('episodes'))})` : ""}</span>
       <div class="season-header-actions">
-        ${nextInfo && episodes.length > 0 ? `<button id="btnSeasonQuickCheckNext" type="button" class="btn btn-sm btn-primary">${copyCaption('mark-next-episode','✓ סמן וי')} (${shownEpisode(nextInfo,{slot:'mark-next-episode'})})</button>` : ""}
-        ${episodes.length > 0 ? `<button id="btnToggleWholeSeason" class="btn btn-sm ${allWatched ? "btn-danger" : "btn-accent"}">
+        ${hasCatalogEpisodes && nextInfo && episodes.length > 0 ? `<button id="btnSeasonQuickCheckNext" type="button" class="btn btn-sm btn-primary">${copyCaption('mark-next-episode','✓ סמן וי')} (${shownEpisode(nextInfo,{slot:'mark-next-episode'})})</button>` : ""}
+        ${hasCatalogEpisodes && episodes.length > 0 ? `<button id="btnToggleWholeSeason" class="btn btn-sm ${allWatched ? "btn-danger" : "btn-accent"}">
           ${allWatched ? `✕ ${t("unmarkWholeSeason")}` : `✓ ${t("markWholeSeason")}`}
         </button>` : ""}
       </div>
     </div>
-    ${episodes.length === 0 ? `<div class="empty-state" style="padding:18px 12px;">🕒 ${searchLanguage("עונה זו טרם שודרה.", "This season has not aired yet.")}${nextUnreleasedDate ? `<br/><span class="muted-text">${searchLanguage(`פרק ראשון צפוי לצאת בתאריך ${nextUnreleasedDate}`, `First episode expected ${nextUnreleasedDate}`)}</span>` : ""}</div>` : ""}
+    ${emptySeasonHtml}
     ${episodes.map((ep, index) => {
       const epKey = `S${seasonNum}E${ep.ep_num}`;
       const checked = Boolean(item.watchedEpisodes[epKey]);
@@ -6167,6 +6184,10 @@ async function loadSeasonEpisodes(item, seasonNum, opts = {}) {
     });
   });
   localizePendingEpisodeOverviews(pendingOverviews.map(row => ({ ...row, slot: overviewSlots[row.index] })), lang, isCurrent, observer);
+
+  document.getElementById("btnRetrySeasonLoad")?.addEventListener("click", () => {
+    if (isCurrent()) loadSeasonEpisodes(item, seasonNum, opts);
+  });
 
   renderModalQuickNextBar(item);
 
@@ -6841,31 +6862,49 @@ function getTvWatchingProgress(item) {
   const lastInfo = getLastWatchedEpisodeInfo(item);
   const nextInfo = getNextEpisodeAfter(item, lastInfo);
 
+  // Check if nextInfo itself belongs to an explicitly future/unreleased episode or season
+  const nextSeasonMeta = (nextInfo && Array.isArray(item.seasons_meta))
+    ? item.seasons_meta.find(s => Number(s.season_number) === Number(nextInfo.season))
+    : null;
+  const nextIsFuture = Boolean(
+    nextInfo && (
+      (nextAirIsFuture &&
+        Number(nextInfo.season) === Number(nextAir.season_number) &&
+        Number(nextInfo.ep) === Number(nextAir.episode_number)) ||
+      isFutureReleaseDate(nextSeasonMeta?.air_date)
+    )
+  );
+
   // If the only remaining episode is an unreleased future episode (e.g. hasn't aired yet),
-  // hide it from Continue Watching (background tracking & bell alerts stay 100% active!).
-  if (nextAirIsFuture && nextInfo &&
-      Number(nextInfo.season) === Number(nextAir.season_number) &&
-      Number(nextInfo.ep) === Number(nextAir.episode_number)) {
-    return null;
-  }
+  // hide it from Continue Watching & Watching Now (background tracking & bell alerts stay 100% active!).
+  if (nextIsFuture) return null;
 
   const seasonsSum = Array.isArray(item.seasons_meta)
-    ? item.seasons_meta.reduce((sum, s) => sum + Number(s.episode_count || 0), 0)
+    ? item.seasons_meta
+        .filter(s => !isFutureReleaseDate(s?.air_date))
+        .reduce((sum, s) => sum + Number(s.episode_count || 0), 0)
     : 0;
-  const totalEps = (seasonsSum > 0 && nextAirIsFuture)
-    ? seasonsSum
-    : (Number(item.number_of_episodes || 0) || seasonsSum);
+  // Use the higher of number_of_episodes and released seasons_meta sum so a stale number_of_episodes
+  // never hides a show that already has new released episodes (e.g. SPY x FAMILY S4).
+  const totalEps = Math.max(Number(item.number_of_episodes || 0), seasonsSum);
 
-  // נשאר ב-"בצפייה כעת" עד שסימנת את כל הפרקים שכבר יצאו בסדרה
-  if (totalEps > 0 && watchedCount >= totalEps) return null;
-  // If user finished everything released and only an unreleased future episode exists, wait until it airs
-  if (!nextInfo && nextAirIsFuture) return null;
+  const hasReleasedPending = Boolean(
+    nextAir && !nextAirIsFuture && !watchedMap[`S${nextAir.season_number}E${nextAir.episode_number}`]
+  );
+  const hasReleasedNext = Boolean(nextInfo && !nextIsFuture);
 
-  const pct = totalEps > 0 ? Math.min(99, Math.round((watchedCount / totalEps) * 100)) : Math.min(95, watchedCount * 8);
+  // Stay in "בצפייה כעת" & "המשך צפייה" whenever released unwatched episodes exist
+  if (!hasReleasedNext && !hasReleasedPending) {
+    if (totalEps > 0 && watchedCount >= totalEps) return null;
+    if (!nextInfo && nextAirIsFuture) return null;
+  }
+
+  const effectiveTotal = totalEps > 0 ? Math.max(totalEps, watchedCount + (hasReleasedNext || hasReleasedPending ? 1 : 0)) : 0;
+  const pct = effectiveTotal > 0 ? Math.min(99, Math.round((watchedCount / effectiveTotal) * 100)) : Math.min(95, watchedCount * 8);
 
   return {
     watchedCount,
-    totalEps: totalEps || "?",
+    totalEps: effectiveTotal || "?",
     pct,
     lastKey: lastInfo?.key || null,
     nextKey: nextInfo?.key || null,
