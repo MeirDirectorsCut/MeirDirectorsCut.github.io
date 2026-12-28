@@ -5420,12 +5420,12 @@ function updateEpisodeProgressBadge(item) {
   const el = document.getElementById("epProgressBadge");
   if (!el) return;
   const watchedCount = Object.keys(item.watchedEpisodes || {}).length;
-  const seasonsSum = Array.isArray(item.seasons_meta)
+  const releasedSum = Array.isArray(item.seasons_meta)
     ? item.seasons_meta
-        .filter(s => !isFutureReleaseDate(s?.air_date))
-        .reduce((sum, s) => sum + Number(s.episode_count || 0), 0)
+        .filter(s => isSeasonReleased(s))
+        .reduce((sum, s) => sum + Number(s.released_count ?? s.episode_count ?? 0), 0)
     : 0;
-  const totalCount = Math.max(Number(item.number_of_episodes || 0), seasonsSum) || '?';
+  const totalCount = Number(item.number_of_episodes || 0) || releasedSum || '?';
   el.innerHTML = `${shownValue('ratio',watchedCount,totalCount,{slot:'detail-progress', defaultSpaced:true})} ${copyCaption('detail-progress-watched',state.settings.lang==='en'?'watched':'נצפו')}`;
 }
 
@@ -6049,27 +6049,51 @@ async function loadSeasonEpisodes(item, seasonNum, opts = {}) {
     episodes = releasedOnly;
   }
 
-  // עדכון טווח הפרקים המדויק של העונה (רק פרקים שכבר יצאו, כולל תמיכה במספור רציף באנימה כמו E113–E143)
-  if (hasCatalogEpisodes && episodes.length > 0) {
-    const epNums = episodes.map(e => Number(e.ep_num)).filter(n => Number.isFinite(n) && n > 0);
-    const firstEp = epNums.length ? Math.min(...epNums) : 1;
-    const lastEp = epNums.length ? Math.max(...epNums) : episodes.length;
+  // עדכון טווח הפרקים המדויק של העונה (רק פרקים שכבר יצאו, כולל סימון עונה ריקה/טרם שודרה כדי שלא תופיע כ-S4E1 ב"בצפייה כעת")
+  const shouldRecordMeta = (hasCatalogEpisodes) || (!hasCatalogEpisodes && !catalogFetchFailed);
+  if (shouldRecordMeta) {
     item.seasons_meta = Array.isArray(item.seasons_meta) ? item.seasons_meta.slice() : [];
     const sIdx = item.seasons_meta.findIndex(s => Number(s.season_number) === Number(seasonNum));
-    const metaPatch = {
-      season_number: Number(seasonNum),
-      name: sIdx !== -1 ? (item.seasons_meta[sIdx].name || `עונה ${seasonNum}`) : `עונה ${seasonNum}`,
-      episode_count: episodes.length,
-      first_ep: firstEp,
-      last_ep: lastEp
-    };
-    if (sIdx !== -1) item.seasons_meta[sIdx] = { ...item.seasons_meta[sIdx], ...metaPatch };
+    const prevMeta = sIdx !== -1 ? item.seasons_meta[sIdx] : {};
+    let metaPatch;
+    if (hasCatalogEpisodes && episodes.length > 0) {
+      const epNums = episodes.map(e => Number(e.ep_num)).filter(n => Number.isFinite(n) && n > 0);
+      const firstEp = epNums.length ? Math.min(...epNums) : 1;
+      const lastEp = epNums.length ? Math.max(...epNums) : episodes.length;
+      metaPatch = {
+        ...prevMeta,
+        season_number: Number(seasonNum),
+        name: prevMeta.name || `עונה ${seasonNum}`,
+        episode_count: episodes.length,
+        released_count: episodes.length,
+        has_released_episodes: true,
+        first_ep: firstEp,
+        last_ep: lastEp
+      };
+    } else {
+      const futureDate = unreleasedEpisodes
+        .map(ep => String(ep.air_date || "").slice(0, 10))
+        .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d))
+        .sort()[0] || "";
+      metaPatch = {
+        ...prevMeta,
+        season_number: Number(seasonNum),
+        name: prevMeta.name || `עונה ${seasonNum}`,
+        released_count: 0,
+        has_released_episodes: false,
+        next_air_date: futureDate || prevMeta.next_air_date || "",
+        checked_at: todayIso
+      };
+    }
+    if (sIdx !== -1) item.seasons_meta[sIdx] = metaPatch;
     else item.seasons_meta.push(metaPatch);
     item.seasons_meta.sort((a, b) => Number(a.season_number) - Number(b.season_number));
     if (state.library[item.key]) {
       state.library[item.key].seasons_meta = item.seasons_meta;
       saveLocalLibrary();
+      updateEpisodeProgressBadge(item);
       renderContinueWatchingSection(Object.values(state.library));
+      renderLibrary();
     }
   }
 
@@ -6731,6 +6755,16 @@ function getContinueWatchingAnchorInfo(item) {
   return lastInfo || nextInfo || null;
 }
 
+function isSeasonReleased(s) {
+  if (!s) return false;
+  if (s.has_released_episodes === false) return false;
+  if (s.released_count !== undefined && Number(s.released_count) <= 0) return false;
+  if (isFutureReleaseDate(s.air_date)) return false;
+  if (isFutureReleaseDate(s.next_air_date) && !Number(s.released_count)) return false;
+  if (Number(s.episode_count) === 0) return false;
+  return true;
+}
+
 function resolveSeasonEpisodeRanges(item, lastInfo = null) {
   const watchedMap = item?.watchedEpisodes || {};
   const hasRealMeta = Array.isArray(item?.seasons_meta) && item.seasons_meta.length > 0;
@@ -6740,10 +6774,10 @@ function resolveSeasonEpisodeRanges(item, lastInfo = null) {
 
   const rawSeasons = hasRealMeta
     ? item.seasons_meta
-        .filter(s => Number(s.season_number) > 0)
+        .filter(s => Number(s.season_number) > 0 && isSeasonReleased(s))
         .map(s => ({
           season_number: Number(s.season_number),
-          episode_count: Math.max(1, Number(s.episode_count || avgPerSeason)),
+          episode_count: Math.max(1, Number(s.released_count ?? s.episode_count ?? avgPerSeason)),
           first_ep: Number(s.first_ep || 0),
           last_ep: Number(s.last_ep || 0)
         }))
@@ -6825,9 +6859,14 @@ function getNextEpisodeAfter(item, lastInfo = null) {
 
     if (lastInfo.season < seasonsCount) {
       const nextSeasonObj = seasons.find(s => s.season_number === lastInfo.season + 1);
-      const nextEpNum = nextSeasonObj ? nextSeasonObj.firstEp : (isContinuous ? lastInfo.ep + 1 : 1);
-      const nextKey = `S${lastInfo.season + 1}E${nextEpNum}`;
-      if (!watchedMap[nextKey]) return { key: nextKey, season: lastInfo.season + 1, ep: nextEpNum };
+      // Only suggest stepping into next season if it actually has released episodes (or there are confirmed unwatched episodes remaining)
+      const watchedCount = Object.keys(watchedMap).length;
+      const hasMoreConfirmedEps = totalEps > 0 && watchedCount < totalEps;
+      if (nextSeasonObj || (!hasRealMeta && hasMoreConfirmedEps)) {
+        const nextEpNum = nextSeasonObj ? nextSeasonObj.firstEp : (isContinuous ? lastInfo.ep + 1 : 1);
+        const nextKey = `S${lastInfo.season + 1}E${nextEpNum}`;
+        if (!watchedMap[nextKey]) return { key: nextKey, season: lastInfo.season + 1, ep: nextEpNum };
+      }
     }
   }
 
@@ -6849,7 +6888,7 @@ function isFutureReleaseDate(dateStr) {
 
 function getTvWatchingProgress(item) {
   if (!item) return null;
-  // Do not show unreleased movies/sequels inside Continue Watching
+  // Never show unreleased movies/sequels in Continue Watching or Watching Now
   if (item.media_type === "movie" && isFutureReleaseDate(item.release_date)) return null;
 
   const watchedMap = item.watchedEpisodes || {};
@@ -6859,47 +6898,38 @@ function getTvWatchingProgress(item) {
 
   const nextAir = item.next_episode_to_air;
   const nextAirIsFuture = Boolean(nextAir?.air_date && isFutureReleaseDate(nextAir.air_date));
+  const nextAirKey = nextAir ? `S${nextAir.season_number}E${nextAir.episode_number}` : "";
+  const hasConfirmedReleasedAir = Boolean(nextAir && !nextAirIsFuture && nextAirKey && !watchedMap[nextAirKey]);
+
   const lastInfo = getLastWatchedEpisodeInfo(item);
   const nextInfo = getNextEpisodeAfter(item, lastInfo);
 
-  // Check if nextInfo itself belongs to an explicitly future/unreleased episode or season
-  const nextSeasonMeta = (nextInfo && Array.isArray(item.seasons_meta))
-    ? item.seasons_meta.find(s => Number(s.season_number) === Number(nextInfo.season))
-    : null;
-  const nextIsFuture = Boolean(
-    nextInfo && (
-      (nextAirIsFuture &&
-        Number(nextInfo.season) === Number(nextAir.season_number) &&
-        Number(nextInfo.ep) === Number(nextAir.episode_number)) ||
-      isFutureReleaseDate(nextSeasonMeta?.air_date)
-    )
-  );
-
-  // If the only remaining episode is an unreleased future episode (e.g. hasn't aired yet),
+  // If the only remaining episode is an unreleased future episode or unreleased/empty season,
   // hide it from Continue Watching & Watching Now (background tracking & bell alerts stay 100% active!).
-  if (nextIsFuture) return null;
-
-  const seasonsSum = Array.isArray(item.seasons_meta)
-    ? item.seasons_meta
-        .filter(s => !isFutureReleaseDate(s?.air_date))
-        .reduce((sum, s) => sum + Number(s.episode_count || 0), 0)
-    : 0;
-  // Use the higher of number_of_episodes and released seasons_meta sum so a stale number_of_episodes
-  // never hides a show that already has new released episodes (e.g. SPY x FAMILY S4).
-  const totalEps = Math.max(Number(item.number_of_episodes || 0), seasonsSum);
-
-  const hasReleasedPending = Boolean(
-    nextAir && !nextAirIsFuture && !watchedMap[`S${nextAir.season_number}E${nextAir.episode_number}`]
-  );
-  const hasReleasedNext = Boolean(nextInfo && !nextIsFuture);
-
-  // Stay in "בצפייה כעת" & "המשך צפייה" whenever released unwatched episodes exist
-  if (!hasReleasedNext && !hasReleasedPending) {
-    if (totalEps > 0 && watchedCount >= totalEps) return null;
-    if (!nextInfo && nextAirIsFuture) return null;
+  if (nextAirIsFuture && nextInfo &&
+      Number(nextInfo.season) === Number(nextAir.season_number) &&
+      Number(nextInfo.ep) === Number(nextAir.episode_number)) {
+    return null;
   }
 
-  const effectiveTotal = totalEps > 0 ? Math.max(totalEps, watchedCount + (hasReleasedNext || hasReleasedPending ? 1 : 0)) : 0;
+  const releasedSeasonsSum = Array.isArray(item.seasons_meta)
+    ? item.seasons_meta
+        .filter(s => isSeasonReleased(s))
+        .reduce((sum, s) => sum + Number(s.released_count ?? s.episode_count ?? 0), 0)
+    : 0;
+  // Rely on TMDB's confirmed number_of_episodes first (never inflate with unreleased/empty seasons_meta placeholders).
+  const totalEps = Number(item.number_of_episodes || 0) || releasedSeasonsSum;
+
+  // Core rule: if all existing/released episodes have been watched and no confirmed new episode has aired,
+  // do NOT show in "בצפייה כעת" or "המשך צפייה".
+  if (!hasConfirmedReleasedAir) {
+    if (totalEps > 0 && watchedCount >= totalEps) return null;
+    if (!nextInfo) return null;
+  }
+
+  const effectiveTotal = totalEps > 0
+    ? (hasConfirmedReleasedAir ? Math.max(totalEps, watchedCount + 1) : totalEps)
+    : 0;
   const pct = effectiveTotal > 0 ? Math.min(99, Math.round((watchedCount / effectiveTotal) * 100)) : Math.min(95, watchedCount * 8);
 
   return {
@@ -6909,7 +6939,7 @@ function getTvWatchingProgress(item) {
     lastKey: lastInfo?.key || null,
     nextKey: nextInfo?.key || null,
     nextInfo,
-    pendingInfo: (nextAir && !nextAirIsFuture) ? { season: nextAir.season_number, ep: nextAir.episode_number } : null
+    pendingInfo: hasConfirmedReleasedAir ? { season: nextAir.season_number, ep: nextAir.episode_number } : null
   };
 }
 
