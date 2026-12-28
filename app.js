@@ -4681,40 +4681,79 @@ function attachSwipeHandlers(card, item) {
     }
   };
 
+  const INTERACTIVE_SEL = "a, button, .genre-pill, .rating-chip, .provider-chip, .universe-link-btn";
+  const DRAG_SLOP = 10;
+  let pointerActive = false;
+  let activePointerId = null;
+  let startedOnInteractive = false;
+  let suppressNextClick = false;
+
   card.addEventListener("dragstart", (e) => e.preventDefault());
+
+  // Prevent accidental click/navigation after a drag that started on a button, rating, or provider link
+  card.addEventListener("click", (e) => {
+    if (suppressNextClick) {
+      e.preventDefault();
+      e.stopPropagation();
+      suppressNextClick = false;
+    }
+  }, true);
 
   card.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
-    if (e.target.closest("a, button, .genre-pill, .rating-chip, .provider-chip, .universe-link-btn, .live-edit-pencil")) return;
-    dragging = true;
+    if (e.target.closest(".live-edit-pencil")) return;
+    pointerActive = true;
+    activePointerId = e.pointerId;
+    dragging = false;
+    suppressNextClick = false;
+    startedOnInteractive = Boolean(e.target.closest(INTERACTIVE_SEL));
     startX = e.clientX;
     startY = e.clientY;
     dx = 0; dy = 0;
-    card.classList.add("dragging");
-    try { card.setPointerCapture(e.pointerId); } catch {}
   });
 
   card.addEventListener("pointermove", (e) => {
-    if (!dragging) return;
+    if (!pointerActive || e.pointerId !== activePointerId) return;
     dx = e.clientX - startX;
     dy = e.clientY - startY;
+
+    if (!dragging) {
+      if (Math.hypot(dx, dy) < DRAG_SLOP) return;
+      dragging = true;
+      suppressNextClick = true;
+      card.classList.add("dragging");
+      try { card.setPointerCapture(e.pointerId); } catch {}
+    }
+
     if (!rafId) rafId = requestAnimationFrame(applyFrame);
   });
 
   const endDrag = (e) => {
-    if (!dragging) return;
+    if (!pointerActive) return;
+    if (e && e.pointerId !== undefined && e.pointerId !== activePointerId) return;
+    const wasDragging = dragging;
+    const wasInteractive = startedOnInteractive;
+    pointerActive = false;
+    activePointerId = null;
     dragging = false;
     if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
-    try { if (e && e.pointerId !== undefined) card.releasePointerCapture(e.pointerId); } catch {}
+    try { if (wasDragging && e && e.pointerId !== undefined) card.releasePointerCapture(e.pointerId); } catch {}
     card.classList.remove("dragging");
 
     const dist = Math.hypot(dx, dy);
-    if (dist < 10) {
+    if (!wasDragging || dist < DRAG_SLOP) {
       card.style.transform = "";
       clearStamps();
-      openDetailModal(item);
+      suppressNextClick = false;
+      // If user tapped a button/link/rating/provider, let its native click handler run normally!
+      if (!wasInteractive && e?.type === "pointerup") {
+        openDetailModal(item);
+      }
       return;
     }
+
+    // Reset suppressNextClick shortly after in case the browser doesn't emit a follow-up click event
+    setTimeout(() => { suppressNextClick = false; }, 120);
 
     const threshold = 85;
     if (Math.abs(dx) >= Math.abs(dy)) {
@@ -6781,22 +6820,47 @@ function getNextEpisodeAfter(item, lastInfo = null) {
   return null;
 }
 
+function isFutureReleaseDate(dateStr) {
+  const s = String(dateStr || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  return s > new Date().toISOString().slice(0, 10);
+}
+
 function getTvWatchingProgress(item) {
   if (!item) return null;
+  // Do not show unreleased movies/sequels inside Continue Watching
+  if (item.media_type === "movie" && isFutureReleaseDate(item.release_date)) return null;
+
   const watchedMap = item.watchedEpisodes || {};
   const watchedKeys = Object.keys(watchedMap);
   const watchedCount = watchedKeys.length;
   if (watchedCount === 0) return null;
 
+  const nextAir = item.next_episode_to_air;
+  const nextAirIsFuture = Boolean(nextAir?.air_date && isFutureReleaseDate(nextAir.air_date));
+  const lastInfo = getLastWatchedEpisodeInfo(item);
+  const nextInfo = getNextEpisodeAfter(item, lastInfo);
+
+  // If the only remaining episode is an unreleased future episode (e.g. hasn't aired yet),
+  // hide it from Continue Watching (background tracking & bell alerts stay 100% active!).
+  if (nextAirIsFuture && nextInfo &&
+      Number(nextInfo.season) === Number(nextAir.season_number) &&
+      Number(nextInfo.ep) === Number(nextAir.episode_number)) {
+    return null;
+  }
+
   const seasonsSum = Array.isArray(item.seasons_meta)
     ? item.seasons_meta.reduce((sum, s) => sum + Number(s.episode_count || 0), 0)
     : 0;
-  const totalEps = Number(item.number_of_episodes || 0) || seasonsSum;
-  // נשאר ב-"בצפייה כעת" עד שסימנת את כל הפרקים הקיימים בסדרה
-  if (totalEps > 0 && watchedCount >= totalEps) return null;
+  const totalEps = (seasonsSum > 0 && nextAirIsFuture)
+    ? seasonsSum
+    : (Number(item.number_of_episodes || 0) || seasonsSum);
 
-  const lastInfo = getLastWatchedEpisodeInfo(item);
-  const nextInfo = getNextEpisodeAfter(item, lastInfo);
+  // נשאר ב-"בצפייה כעת" עד שסימנת את כל הפרקים שכבר יצאו בסדרה
+  if (totalEps > 0 && watchedCount >= totalEps) return null;
+  // If user finished everything released and only an unreleased future episode exists, wait until it airs
+  if (!nextInfo && nextAirIsFuture) return null;
+
   const pct = totalEps > 0 ? Math.min(99, Math.round((watchedCount / totalEps) * 100)) : Math.min(95, watchedCount * 8);
 
   return {
@@ -6806,7 +6870,7 @@ function getTvWatchingProgress(item) {
     lastKey: lastInfo?.key || null,
     nextKey: nextInfo?.key || null,
     nextInfo,
-    pendingInfo:item.next_episode_to_air ? {season:item.next_episode_to_air.season_number,ep:item.next_episode_to_air.episode_number}:null
+    pendingInfo: (nextAir && !nextAirIsFuture) ? { season: nextAir.season_number, ep: nextAir.episode_number } : null
   };
 }
 
@@ -6836,6 +6900,7 @@ function renderContinueWatchingSection(allItems) {
   if (!box || !strip) return;
 
   const activeShows = allItems
+    .filter(item => !isFutureReleaseDate(item?.release_date))
     .map(item => ({ item, prog: getTvWatchingProgress(item) }))
     .filter(x => Boolean(x.prog))
     .sort((a, b) => new Date(b.item.updatedAt || 0) - new Date(a.item.updatedAt || 0));
