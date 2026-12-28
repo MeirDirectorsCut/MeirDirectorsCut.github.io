@@ -1865,37 +1865,35 @@ html:has(.director-live-edit){scroll-padding:calc(var(--dc-root-top,88px) + 12px
 #visualFinishSave{flex:none}
 @media(max-width:420px){.director-visual-bar .dc-edit-title{display:none}}
 
-
-/* === v5.12.5: Main screen info & copyright footer + sequel/update alert badges === */
-.discover-info-footer {
-  margin-top: 12px;
-  padding: 10px 14px;
+/* === v5.12.6: Auth gate info & copyright box + sequel/update alert badges === */
+.auth-info-box {
+  margin-top: 14px;
+  padding: 11px 13px;
   border-radius: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(15, 23, 42, 0.52);
   text-align: center;
   line-height: 1.48;
-  font-size: 0.74rem;
-  color: var(--text-muted, rgba(226, 232, 240, 0.78));
-  background: rgba(15, 23, 42, 0.45);
+  font-size: 0.75rem;
+  color: var(--text-muted, rgba(226, 232, 240, 0.82));
 }
-.discover-info-title {
-  font-size: 0.78rem;
+.auth-info-title {
+  font-size: 0.79rem;
   font-weight: 700;
   color: var(--accent, #facc15);
   margin-bottom: 4px;
-  letter-spacing: 0.01em;
 }
-.discover-info-text {
-  margin: 0 0 5px;
-  opacity: 0.9;
+.auth-info-text {
+  margin: 0 0 6px;
+  opacity: 0.92;
 }
-.discover-info-legal {
+.auth-info-legal {
   margin: 0;
   font-size: 0.69rem;
-  opacity: 0.78;
+  opacity: 0.8;
 }
-.discover-info-legal strong {
-  color: rgba(248, 250, 252, 0.9);
+.auth-info-legal strong {
+  color: rgba(248, 250, 252, 0.92);
 }
 .badge-sequel {
   background: rgba(250, 204, 21, 0.18);

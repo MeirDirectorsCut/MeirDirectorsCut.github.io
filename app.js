@@ -1304,9 +1304,10 @@ function initFirebaseIfConfigured() {
           document.getElementById("authStatusMsg")?.classList.add("hidden");
           updateSyncBadge("local");
           renderAccountCard();
-          // Keep app content immediately accessible without flashing the authGate modal on startup.
-          // Users can sign in or switch accounts anytime from Account or header controls.
           localStorage.removeItem(STORAGE_KEYS.AUTH_KNOWN);
+          if (!localStorage.getItem(STORAGE_KEYS.LOCAL_BYPASS)) {
+            document.getElementById("authGate").classList.remove("hidden");
+          }
         }
       });
     }
@@ -11061,9 +11062,11 @@ function applyCmsToDom(lang = state.settings.lang, visual = actualStudioDesign()
 
   ensureWatchedTrackingMigration();
   const hasCloud = initFirebaseIfConfigured();
-  // Enter app content immediately without blocking on the authGate modal.
-  // Signed-in users reconnect silently in the background; pending/rejected accounts will still see authGate if needed.
-  if (hasCloud && localStorage.getItem(STORAGE_KEYS.AUTH_KNOWN)) {
+  // Returning signed-in users (AUTH_KNOWN) and local-mode users (LOCAL_BYPASS) enter the app immediately with zero splash delay.
+  // First-time / signed-out visitors see the authGate welcome screen (with app info, copyright notice & Google login).
+  if (hasCloud && !localStorage.getItem(STORAGE_KEYS.LOCAL_BYPASS) && !localStorage.getItem(STORAGE_KEYS.AUTH_KNOWN)) {
+    document.getElementById("authGate").classList.remove("hidden");
+  } else {
     document.getElementById("authGate").classList.add("hidden");
   }
 
