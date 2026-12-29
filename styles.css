@@ -2489,16 +2489,7 @@ html:has(.director-live-edit){scroll-padding:calc(var(--dc-root-top,88px) + 12px
 .tinder-card .genre-pill { background: rgba(9, 13, 22, 0.58) !important; }
 .tinder-card .card-overview { background: rgba(6, 10, 20, 0.52) !important; }
 
-/* צל כבד וזוהר חותמות מצוירים מחדש בכל פריים — מוקטנים בזמן תנועה בלבד. */
-.tinder-card.dragging,
-.tinder-card.exiting-card {
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
-}
-.tinder-card.dragging .swipe-stamp,
-.tinder-card.exiting-card .swipe-stamp {
-  text-shadow: none;
-  box-shadow: none;
-}
+/* הצל והזוהר נשארים כמו במקור גם בזמן תנועה — החלפתם בתחילת/סוף גרירה הקפיצה את שולי הכרטיס. */
 
 /* הכרטיס שמתחת: ההכהיה נשלטת ממשתנה שה-JS מעדכן עם התקדמות הגרירה,
    בלי מעבר CSS שמפגר אחרי האצבע. */
@@ -2511,4 +2502,30 @@ html:has(.director-live-edit){scroll-padding:calc(var(--dc-root-top,88px) + 12px
 @media (prefers-reduced-motion: reduce) {
   .tinder-card { transition-duration: 0.12s; }
   .tinder-card.under-card::after { transition: none; }
+}
+
+/* v5.12.28: תג הסנכרון בגובה יציב וללא שבירת שורה — שינוי טקסט לא מזיז שום דבר בכותרת. */
+.sync-badge { min-height: 1em; white-space: nowrap; }
+
+/* === v5.12.29: גודל כרטיסים "קטן · 3 בשורה" (ברירת מחדל) ===
+   קטן מהקומפקטי: בטלפון בדיוק 3 כרטיסיות בשורה, במסך רחב כרטיסים צרים יותר
+   מהקומפקטי ולכן נכנסות יותר בשורה. הטקסט והכפתורים מוקטנים בהתאם כדי
+   שהכרטיס יישאר קריא ולא צפוף. */
+#libraryGrid[data-layout="mini"] {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 128px), 1fr));
+  gap: 10px;
+}
+#libraryGrid[data-layout="mini"] .media-card { border-radius: 14px; contain-intrinsic-size: 230px; }
+#libraryGrid[data-layout="mini"] .media-body { padding: 7px; gap: 4px; }
+#libraryGrid[data-layout="mini"] .media-title { font-size: 0.78rem; line-height: 1.2; }
+#libraryGrid[data-layout="mini"] .media-sub { font-size: 0.68rem; }
+#libraryGrid[data-layout="mini"] .media-poster-badge { top: 5px; inset-inline-start: 5px; font-size: 0.62rem; padding: 2px 6px; }
+#libraryGrid[data-layout="mini"] .media-rating-badge { top: 5px; inset-inline-end: 5px; font-size: 0.64rem; padding: 2px 5px; }
+#libraryGrid[data-layout="mini"] .media-card-actions { gap: 4px; padding-top: 4px; }
+#libraryGrid[data-layout="mini"] .media-cat-select { font-size: 0.68rem; padding: 4px; }
+#libraryGrid[data-layout="mini"] .media-card-actions .btn-sm { padding: 4px 7px; font-size: 0.72rem; border-radius: 8px; }
+@media (max-width: 640px) {
+  #libraryGrid[data-layout="mini"] { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  #libraryGrid[data-layout="mini"] .media-card-actions button { min-height: 30px; }
+  #libraryGrid[data-layout="mini"] .media-cat-select { min-height: 30px; }
 }

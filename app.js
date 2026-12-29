@@ -159,6 +159,7 @@ function getActiveStarterCatalog() {
 const I18N = {
   he: {
     libraryLayout: "גודל הכרטיסים",
+    libraryMini: "קטן · 3 בשורה",
     libraryCompact: "קומפקטי",
     libraryLarge: "גדול",
     libraryRatings: "סינון לפי דירוג",
@@ -290,6 +291,7 @@ const I18N = {
   },
   en: {
     libraryLayout: "Card size",
+    libraryMini: "Small · 3 per row",
     libraryCompact: "Compact",
     libraryLarge: "Large",
     libraryRatings: "Filter by rating",
@@ -1208,20 +1210,23 @@ function updateSyncBadge(statusOverride = null) {
     else if (!navigator.onLine) mode = "pending";
     else mode = "synced";
   }
-  badge.className = `sync-badge ${mode}`;
+  let text;
   if (mode === "synced") {
-    badge.textContent = pending > 0 ? `🔄 מסנכרן (${pending})...` : t("syncSynced");
+    text = pending > 0 ? `🔄 מסנכרן (${pending})...` : t("syncSynced");
   } else if (mode === "pending") {
     if (!navigator.onLine && state.user) {
-      badge.textContent = pending > 0 ? `🟡 אופליין • ${pending} יסונכרנו` : "🟡 מצב אופליין";
+      text = pending > 0 ? `🟡 אופליין • ${pending} יסונכרנו` : "🟡 מצב אופליין";
     } else {
-      badge.textContent = t("syncPending");
+      text = t("syncPending");
     }
   } else if (mode === "error") {
-    badge.textContent = t("syncError");
+    text = t("syncError");
   } else {
-    badge.textContent = pending > 0 ? `${t("syncLocal")} • ${pending} ממתינים` : t("syncLocal");
+    text = pending > 0 ? `${t("syncLocal")} • ${pending} ממתינים` : t("syncLocal");
   }
+  const className = `sync-badge ${mode}`;
+  if (badge.className !== className) badge.className = className;
+  if (badge.textContent !== text) badge.textContent = text;
 }
 
 // =========================================================================
@@ -4915,7 +4920,7 @@ function attachSwipeHandlers(card, item) {
       const th = thresholds();
       const progress = Math.min(1, Math.max(Math.abs(dx) / th.x, Math.abs(dy) / th.y));
       underCard.style.transform = `translate3d(0, ${(12 * (1 - progress)).toFixed(2)}px, 0) scale(${(0.95 + 0.05 * progress).toFixed(4)})`;
-      underCard.style.setProperty("--under-dim", String(1 - progress));
+      underCard.style.setProperty("--under-dim", (1 - progress).toFixed(2));
     }
 
     let nextStamp = null, op = 0;
@@ -4993,23 +4998,24 @@ function attachSwipeHandlers(card, item) {
   }, { passive: true });
 
   const releaseUnderCard = (animateBack) => {
-    if (!underCard) return;
-    underCard.style.transition = animateBack ? "" : "none";
-    underCard.style.transform = "";
-    underCard.style.removeProperty("--under-dim");
+    const el = underCard;
+    underCard = null;
+    if (!el) return;
+    el.style.transition = animateBack ? "" : "none";
+    el.style.transform = "";
+    el.style.removeProperty("--under-dim");
     if (!animateBack) {
       // מחזיר את המעבר הרגיל רק אחרי שהמצב החדש כבר צויר, בלי קפיצה.
-      requestAnimationFrame(() => { if (underCard) underCard.style.transition = ""; });
+      requestAnimationFrame(() => { el.style.transition = ""; });
     }
-    underCard = null;
   };
 
   const snapBack = () => {
-    card.style.transition = "transform 0.3s cubic-bezier(.2,.9,.25,1.12)";
+    card.style.transition = "transform 0.26s cubic-bezier(.22,.61,.36,1)";
     card.style.transform = "";
     clearStamps(true);
     releaseUnderCard(true);
-    setTimeout(() => { card.style.transition = ""; }, 320);
+    setTimeout(() => { card.style.transition = ""; }, 280);
   };
 
   const endDrag = (e) => {
@@ -5071,7 +5077,7 @@ function attachSwipeHandlers(card, item) {
     }
 
     if (action) {
-      releaseUnderCard(false);
+      underCard = null;
       return commitSwipe(action, card, item, { dx, dy, vx, vy, cardWidth, cardHeight });
     }
     snapBack();
@@ -5081,8 +5087,10 @@ function attachSwipeHandlers(card, item) {
   card.addEventListener("pointercancel", endDrag, { passive: true });
 }
 
-// שמירת החלקה ברקע: הספרייה מתעדכנת מיד במצב אופטימי, וההעשרה/ענן רצים בזמן פנוי
-// בלי לחסום את ההחלקה הבאה. ביטול (Undo) מבטל גם שמירה שטרם רצה.
+// שמירת החלקה: הספרייה מתעדכנת מיד במצב אופטימי, וההעשרה/ענן רצים מיד אחרי
+// אנימציית היציאה — בדיוק כמו לפני התיקון. תג הסנכרון מראה "מסנכרן" רק בזמן
+// הכתיבה האמיתית לענן בתוך saveItemToCloud, לא לאורך כל ההמתנה. ביטול (Undo)
+// מבטל גם שמירה שטרם רצה.
 const pendingSwipeSaves = new Map();
 function queueSwipeSave(item, action, optimisticEntry) {
   const token = { cancelled: false };
@@ -5116,10 +5124,7 @@ function queueSwipeSave(item, action, optimisticEntry) {
       if (pendingSwipeSaves.get(item.key) === token) pendingSwipeSaves.delete(item.key);
     }
   };
-  runWhenIdle(() => {
-    if (isCardBeingDragged()) { setTimeout(() => runWhenIdle(run, 2000), 250); return; }
-    run();
-  }, 1600);
+  setTimeout(run, 380);
   return token;
 }
 
@@ -5183,10 +5188,13 @@ async function commitSwipe(action, cardEl = null, itemObj = null, gesture = null
 
   const promoted = stack.querySelector(".tinder-card.under-card");
   if (promoted && state.deck[0]) {
+    // התייצבות חלקה מהמיקום הנוכחי לגודל מלא — בלי קפיצת גודל מיידית שנראית כרעידה.
+    promoted.style.transition = "transform 0.22s cubic-bezier(.22,.61,.36,1)";
     promoted.classList.remove("under-card");
     promoted.classList.add("top-card");
     promoted.style.transform = "";
     promoted.style.removeProperty("--under-dim");
+    setTimeout(() => { promoted.style.transition = ""; }, 240);
     const posterImg = promoted.querySelector(".card-poster-bg");
     if (posterImg && "fetchPriority" in posterImg) posterImg.fetchPriority = "high";
     attachSwipeHandlers(promoted, state.deck[0]);
@@ -5218,9 +5226,6 @@ async function commitSwipe(action, cardEl = null, itemObj = null, gesture = null
   };
   state.library[item.key] = optimisticEntry;
   state.seenKeys.add(item.key);
-  state.syncQueue.upserts[item.key] = nowIso;
-  delete state.syncQueue.deletes[item.key];
-  saveSyncQueue();
   saveLocalLibrary();
   queueSwipeSave(item, action, optimisticEntry);
 }
@@ -7439,7 +7444,7 @@ function updateLibraryRatingThresholds({ preserve = true } = {}) {
 }
 
 function applyLibraryLayout(layout, persist = false) {
-  const normalized = layout === "large" ? "large" : "compact";
+  const normalized = layout === "large" ? "large" : layout === "compact" ? "compact" : "mini";
   document.getElementById("libraryGrid").dataset.layout = normalized;
   document.getElementById("libraryLayoutSelect").value = normalized;
   if (persist) safeStorageSet(STORAGE_KEYS.LIBRARY_LAYOUT, normalized);
@@ -10275,10 +10280,14 @@ async function checkNewEpisodeNotifications(isManualTest = false) {
         JSON.stringify(updatedEntry.next_episode_to_air || null) !== JSON.stringify(item.next_episode_to_air || null) ||
         updatedEntry.collection_count !== item.collection_count ||
         !item.tracked;
-      if (materialChange) {
+      if (materialChange && result.alerts.length > 0) {
         await saveItemToCloud(updatedEntry);
       } else {
-        state.library[item.key] = { ...item, trackMeta: result.nextMeta, tracked: true };
+        // נקודת בסיס/מצב ממתין/מטא-מעקב הם הנהלת חשבונות מקומית בלבד — לא כותבים
+        // כל תוכן במעקב לענן ולא מקפיצים את תג הסנכרון. מכשיר אחר יקבע בסיס שקט
+        // משלו, והתראות כפולות נמנעות דרך חותמות ההתראות המסונכרנות בפרופיל.
+        state.library[item.key] = updatedEntry;
+        if (materialChange) saveLocalLibrary();
       }
     };
 
@@ -11274,7 +11283,16 @@ function bindEvents() {
 
   const layoutSelect = document.getElementById("libraryLayoutSelect");
   let storedLayout;
-  try { storedLayout = localStorage.getItem(STORAGE_KEYS.LIBRARY_LAYOUT); } catch { /* use compact */ }
+  try {
+    storedLayout = localStorage.getItem(STORAGE_KEYS.LIBRARY_LAYOUT);
+    // ברירת המחדל החדשה היא "קטן · 3 בשורה": מעבר חד-פעמי מהבחירה הישנה,
+    // ואחריו כל בחירה ידנית של המשתמש נשמרת ומכובדת כרגיל.
+    if (!localStorage.getItem("mdc_library_layout_mini_default_v1")) {
+      localStorage.setItem("mdc_library_layout_mini_default_v1", "1");
+      storedLayout = "mini";
+      safeStorageSet(STORAGE_KEYS.LIBRARY_LAYOUT, "mini");
+    }
+  } catch { storedLayout = "mini"; }
   applyLibraryLayout(storedLayout);
   layoutSelect.addEventListener("change", () => applyLibraryLayout(layoutSelect.value, true));
   document.getElementById("libraryRatingSource").addEventListener("change", () => {
