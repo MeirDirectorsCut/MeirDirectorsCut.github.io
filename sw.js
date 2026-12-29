@@ -1,5 +1,5 @@
 // גרסה 5.12.5 — Meir Director's Cut (Fast Entry, Auto Watched Tracking, Smart Era Taste)
-const CACHE_NAME = 'MeirDirectorsCut-v5.12.25';
+const CACHE_NAME = 'MeirDirectorsCut-v5.12.26';
 const ADLIST_CACHE_NAME = 'MeirDirectorsCut-AdLists-v1';
 let adBlockEnabled = true;
 let uboStrictMode = true;
@@ -20,7 +20,7 @@ const CORE_ALLOW_HOSTS = [
   'firebaseapp.com', 'firebaseio.com', 'firestore.googleapis.com',
   'identitytoolkit.googleapis.com', 'securetoken.googleapis.com',
   'www.gstatic.com', 'apis.google.com', 'accounts.google.com',
-  'api.themoviedb.org', 'image.tmdb.org', 'api.mdblist.com', 'mdblist.com',
+  'api.themoviedb.org', 'image.tmdb.org', 'api.mdblist.com', 'mdblist.com', 'graphql.anilist.co',
   'omdbapi.com', 'api.tvmaze.com', 'api.jikan.moe',
   'generativelanguage.googleapis.com', 'translate.googleapis.com',
   'api.mymemory.translated.net', 'fonts.googleapis.com', 'fonts.gstatic.com',

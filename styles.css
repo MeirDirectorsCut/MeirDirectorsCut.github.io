@@ -2467,3 +2467,48 @@ html:has(.director-live-edit){scroll-padding:calc(var(--dc-root-top,88px) + 12px
     font-size: 0.7rem !important;
   }
 }
+
+/* === v5.12.26: החלקת כרטיסים חלקה באמת ===
+   הבעיה העיקרית: עשרות צ'יפים בתוך הכרטיס הנע השתמשו ב-backdrop-filter: blur.
+   בכל פריים של גרירה הדפדפן נאלץ לטשטש מחדש את כל מה שמתחת לכל צ'יפ — זה מה
+   שהפך את ההחלקה לאיטית ומקרטעת בטלפון. הוחלף ברקע כהה מעט יותר, בלי טשטוש,
+   כך שהקריאות נשמרת והכרטיס נע כמשטח אחד מואץ-חומרה. */
+.tinder-card .badge,
+.tinder-card .rating-chip,
+.tinder-card .provider-chip,
+.tinder-card .genre-pill,
+.tinder-card .card-overview {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+.tinder-card .badge { background: rgba(9, 13, 22, 0.62) !important; }
+.tinder-card .badge-movie { background: rgba(99, 102, 241, 0.92) !important; }
+.tinder-card .badge-tv { background: rgba(14, 165, 233, 0.92) !important; }
+.tinder-card .rating-chip,
+.tinder-card .provider-chip,
+.tinder-card .genre-pill { background: rgba(9, 13, 22, 0.58) !important; }
+.tinder-card .card-overview { background: rgba(6, 10, 20, 0.52) !important; }
+
+/* צל כבד וזוהר חותמות מצוירים מחדש בכל פריים — מוקטנים בזמן תנועה בלבד. */
+.tinder-card.dragging,
+.tinder-card.exiting-card {
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
+}
+.tinder-card.dragging .swipe-stamp,
+.tinder-card.exiting-card .swipe-stamp {
+  text-shadow: none;
+  box-shadow: none;
+}
+
+/* הכרטיס שמתחת: ההכהיה נשלטת ממשתנה שה-JS מעדכן עם התקדמות הגרירה,
+   בלי מעבר CSS שמפגר אחרי האצבע. */
+.tinder-card.under-card::after { opacity: var(--under-dim, 1); }
+.card-stack:has(.tinder-card.dragging) .tinder-card.under-card::after { transition: none; }
+
+/* שורת התראה: גלילה אנכית נשארת של הרשימה, החלקה אופקית נתפסת לסגירה. */
+.notif-ep-item { touch-action: pan-y; }
+
+@media (prefers-reduced-motion: reduce) {
+  .tinder-card { transition-duration: 0.12s; }
+  .tinder-card.under-card::after { transition: none; }
+}

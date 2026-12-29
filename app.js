@@ -236,8 +236,8 @@ const I18N = {
     languageRegionTitle: "🌐 שפה ואזור סטרימינג",
     appLanguageLabel: "שפת האפליקציה והתוכן",
     streamingRegionLabel: "אזור בדיקת שירותי סטרימינג",
-    notificationsTitle: "🔔 התראות פרקים חדשים",
-    notificationsDesc: "קבל התראה לטלפון/דפדפן ברגע שיוצא פרק חדש בסדרות שסימנת כ-LIKE או WATCHED.",
+    notificationsTitle: "🔔 התראות פרקים והמשכים זמינים",
+    notificationsDesc: "התראה רק כשפרק חדש או סרט המשך זמינים באמת לצפייה מחוץ ליפן או במיינסטרים — לא על סטטוס, טריילר או הכרזות.",
     enableNotifications: "הפעל התראות",
     testNotification: "בדוק התראה עכשיו",
     apiKeysTitle: "🔑 מפתחות API והגדרות (מסונכרן לענן)",
@@ -368,7 +368,7 @@ const I18N = {
     appLanguageLabel: "App & Content Language",
     streamingRegionLabel: "Watch Providers Region",
     notificationsTitle: "🔔 New Episode Alerts",
-    notificationsDesc: "Get notified as soon as a new episode airs for shows in your LIKE or WATCHED lists.",
+    notificationsDesc: "Alerts only when a new episode or sequel is actually watchable outside Japan or in the mainstream — never for status, trailers or announcements.",
     enableNotifications: "Enable Alerts",
     testNotification: "Test Alert Now",
     apiKeysTitle: "🔑 API Keys & Settings (Cloud Synced)",
@@ -685,14 +685,32 @@ function getPendingSyncCount() {
   return Object.keys(state.syncQueue.upserts || {}).length + Object.keys(state.syncQueue.deletes || {}).length;
 }
 
+// מרענן רק את המסך שבאמת נראה. רינדור ספרייה/סטטיסטיקות מוסתרים בכל החלקה
+// היה בונה מחדש גריד שלם עם מאות כרטיסים באמצע אנימציית ההחלקה וגורם לקיטועים.
+// switchView מרנדר אותם ממילא ברגע שנכנסים אליהם, כך ששום דבר לא נשאר לא מעודכן.
 function scheduleUiRefresh() {
   if (state.uiRefreshScheduled) return;
   state.uiRefreshScheduled = true;
   requestAnimationFrame(() => {
     state.uiRefreshScheduled = false;
-    renderLibrary();
-    renderStats();
+    const activeView = document.querySelector(".view.active")?.id || "";
+    if (activeView === "view-library") renderLibrary();
+    else if (activeView === "view-stats") renderStats();
+    updateNotifBellBadge();
   });
+}
+
+// עבודה כבדה שלא דחופה למסך (שמירות, מילוי חפיסה, בדיקת מעקב) רצה רק כשהדפדפן פנוי,
+// ולעולם לא באמצע גרירת כרטיס.
+function runWhenIdle(fn, timeoutMs = 1500) {
+  if (typeof window !== "undefined" && "requestIdleCallback" in window) {
+    window.requestIdleCallback(() => fn(), { timeout: timeoutMs });
+  } else {
+    setTimeout(fn, 60);
+  }
+}
+function isCardBeingDragged() {
+  return Boolean(document.querySelector(".tinder-card.dragging"));
 }
 
 // 🛡️ חוסם פרסומות וטרקרים מובנה (Ad-Shield + מנוע פילטרים בסגנון uBlock Origin)
@@ -876,7 +894,15 @@ function loadLocalLibrary() {
   }
 }
 
-function saveLocalLibrary() {
+// שמירת הספרייה מסדרת את כל הספרייה ל-JSON. בכל החלקה זה חסם את החוט הראשי
+// באמצע האנימציה, לכן שמירות רצופות מתאחדות לשמירה אחת קצרה אחרי ההחלקה,
+// עם שטיפה מיידית כשהדף מוסתר/נסגר כדי ששום דבר לא יאבד.
+let localLibrarySaveTimer = null;
+let localLibrarySavePending = false;
+function flushLocalLibrarySave() {
+  if (localLibrarySaveTimer) { clearTimeout(localLibrarySaveTimer); localLibrarySaveTimer = null; }
+  if (!localLibrarySavePending) return;
+  localLibrarySavePending = false;
   const compact = {};
   Object.entries(state.library).forEach(([k, v]) => {
     compact[k] = compactItemForLocalCache(v);
@@ -889,6 +915,26 @@ function saveLocalLibrary() {
     });
     safeStorageSet(STORAGE_KEYS.LIBRARY, JSON.stringify(essential));
   }
+}
+function cancelLocalLibrarySave() {
+  if (localLibrarySaveTimer) { clearTimeout(localLibrarySaveTimer); localLibrarySaveTimer = null; }
+  localLibrarySavePending = false;
+}
+function saveLocalLibrary(immediate = false) {
+  localLibrarySavePending = true;
+  if (immediate) { flushLocalLibrarySave(); return; }
+  if (localLibrarySaveTimer) return;
+  localLibrarySaveTimer = setTimeout(() => {
+    localLibrarySaveTimer = null;
+    if (isCardBeingDragged()) { saveLocalLibrary(); return; }
+    flushLocalLibrarySave();
+  }, 450);
+}
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flushLocalLibrarySave);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushLocalLibrarySave();
+  });
 }
 
 let pendingRestoreScrollY = 0;
@@ -1034,6 +1080,13 @@ function attachSwipeToDismiss(el, onDismiss, opts = {}) {
   const ignoreSelector = opts.ignoreSelector || "button, a, input, textarea, select";
 
   let startX = 0, startY = 0, startTs = 0, dx = 0, active = false, captured = false;
+  let rafId = null;
+  const applyDismissFrame = () => {
+    rafId = null;
+    if (!active || !captured) return;
+    el.style.transform = `translate3d(${dx}px, 0, 0)`;
+    el.style.opacity = String(Math.max(0.12, 1 - Math.abs(dx) / 180));
+  };
 
   el.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
@@ -1062,13 +1115,13 @@ function attachSwipeToDismiss(el, onDismiss, opts = {}) {
         return;
       }
     }
-    el.style.transform = `translate3d(${dx}px, 0, 0)`;
-    el.style.opacity = String(Math.max(0.12, 1 - Math.abs(dx) / 180));
-  });
+    if (!rafId) rafId = requestAnimationFrame(applyDismissFrame);
+  }, { passive: true });
 
   const finish = (e) => {
     if (!active) return;
     active = false;
+    if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
     try { if (captured && e?.pointerId !== undefined) el.releasePointerCapture(e.pointerId); } catch {}
     if (!captured) { el.style.transition = ""; return; }
     captured = false;
@@ -1198,6 +1251,7 @@ function claimLocalCache(user){
   const actor=`${getActiveFirebaseConfig().projectId}:${user.uid}`;
   const previous=localStorage.getItem(STORAGE_KEYS.CACHE_ACTOR);
   if(previous && previous!==actor){
+    flushLocalLibrarySave();
     const projectConfig=state.settings.firebaseConfig;
     const record={};
     for(const key of actorCacheParts)record[key]=localStorage.getItem(STORAGE_KEYS[key]);
@@ -2271,6 +2325,7 @@ async function signOutAndClean() {
     stopSharedSite?.();stopSharedSite=null;
     await signOut(state.auth);
     if (approvedAccount) {
+      cancelLocalLibrarySave();
       localStorage.removeItem(STORAGE_KEYS.CACHE_ACTOR);
       localStorage.removeItem(STORAGE_KEYS.LIBRARY);
       localStorage.removeItem(STORAGE_KEYS.FEED_MEMORY);
@@ -2309,7 +2364,7 @@ function tmdbLang() {
   return state.settings.lang === "he" ? "he-IL" : "en-US";
 }
 
-async function tmdbFetch(path, params = {}, timeoutMs = 0) {
+async function tmdbFetch(path, params = {}, timeoutMs = 0, opts = {}) {
   const key = state.settings.tmdbKey.trim();
   if (!key) return null;
   const url = new URL(`https://api.themoviedb.org/3${path}`);
@@ -2319,8 +2374,10 @@ async function tmdbFetch(path, params = {}, timeoutMs = 0) {
     if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, v);
   });
   const urlStr = url.toString();
-  const cached = cacheGet(apiMemCache, urlStr);
-  if (cached) return cached;
+  if (!opts.fresh) {
+    const cached = cacheGet(apiMemCache, urlStr);
+    if (cached) return cached;
+  }
 
   if (timeoutMs) return fetchJsonWithTimeout(urlStr, {}, timeoutMs);
   const res = await fetch(urlStr);
@@ -4551,14 +4608,28 @@ async function refillDeckIfNeeded() {
     state.deck.push(...firstBatch, ...chosen.slice(2));
     renderDeck();
 
-    chosen.slice(2).forEach(async (raw) => {
-      const rich = await enrichMediaItem(raw);
-      const idx = state.deck.findIndex(d => d.id === raw.id && d.media_type === raw.media_type);
-      if (idx !== -1) {
-        state.deck[idx] = rich;
-        if (idx === 0 && !document.querySelector(".tinder-card.dragging")) renderDeck();
+    // העשרת שאר החפיסה אחת-אחת בזמן פנוי, עם עצירה בזמן גרירה — לא 8 העשרות במקביל
+    // שמתחרות עם האנימציה על החוט הראשי והרשת.
+    (async () => {
+      for (const raw of chosen.slice(2)) {
+        while (isCardBeingDragged()) await new Promise(r => setTimeout(r, 220));
+        const rich = await enrichMediaItem(raw).catch(() => null);
+        if (!rich) continue;
+        const idx = state.deck.findIndex(d => d.id === raw.id && d.media_type === raw.media_type);
+        if (idx !== -1) {
+          state.deck[idx] = rich;
+          if (idx <= 1) {
+            const key = rich.key || itemKey(rich.media_type, rich.id);
+            prebuiltCardCache.delete(key);
+            if (idx === 0 && !isCardBeingDragged()) runWhenIdle(() => {
+              if (!isCardBeingDragged() && state.deck[0] && (state.deck[0].key || itemKey(state.deck[0].media_type, state.deck[0].id)) === key) renderDeck();
+            }, 900);
+          }
+        }
+        await new Promise(r => setTimeout(r, 90));
       }
-    });
+      schedulePrebuildNextCard();
+    })();
   } catch (err) {
     console.error("Deck refill error:", err);
     showToast("שגיאה בטעינת המלצות מ-TMDB — בדוק חיבור או מפתח API", "error");
@@ -4593,7 +4664,7 @@ function buildCardInnerHtml(item) {
   const providersHtml = renderProvidersHtml(item, true);
   const genresHtml = renderGenresHtml(item, 4);
   return `
-    <img class="card-poster-bg" data-title-poster src="${posterUrl(item.poster_path)}" alt="${escapeHtml(titleParts.primary)}" draggable="false" />
+    <img class="card-poster-bg" data-title-poster src="${posterUrl(item.poster_path)}" alt="${escapeHtml(titleParts.primary)}" draggable="false" decoding="async" />
     <div class="card-gradient-overlay"></div>
 
     <!-- חותמות זוהרות ל-4 כיוונים -->
@@ -4650,15 +4721,27 @@ function buildCardInnerHtml(item) {
   `;
 }
 
+// פוסטרים נטענים פעם אחת בלבד ורק לכרטיסים הקרובים, בזמן פנוי — לא בכל החלקה מחדש.
+const preloadedPosterUrls = new Set();
 function preloadUpcomingPosters() {
-  state.deck.slice(0, 5).forEach(it => {
-    if (it && it.poster_path) {
+  runWhenIdle(() => {
+    if (isCardBeingDragged()) { preloadUpcomingPosters(); return; }
+    state.deck.slice(0, 3).forEach((it, idx) => {
+      if (!it?.poster_path) return;
+      const url = posterUrl(it.poster_path);
+      if (preloadedPosterUrls.has(url)) return;
+      preloadedPosterUrls.add(url);
+      if (preloadedPosterUrls.size > 120) {
+        preloadedPosterUrls.delete(preloadedPosterUrls.values().next().value);
+      }
       const img = new Image();
       img.decoding = "async";
-      img.src = posterUrl(it.poster_path);
-      if (img.decode) img.decode().catch(() => {});
-    }
-  });
+      if ("fetchPriority" in img) img.fetchPriority = idx === 0 ? "high" : "low";
+      img.src = url;
+      // פענוח מוקדם רק לכרטיס הבא, כדי שהחלפת הכרטיס לא תיתקע על decode באמצע אנימציה.
+      if (idx <= 1 && img.decode) img.decode().catch(() => {});
+    });
+  }, 900);
 }
 
 function createDeckCardElement(item, isTop) {
@@ -4667,6 +4750,8 @@ function createDeckCardElement(item, isTop) {
   card.dataset.key = item.key || itemKey(item.media_type, item.id);
   card.dataset.titleItem=titleKey(item);
   card.innerHTML = buildCardInnerHtml(item);
+  const posterImg = card.querySelector(".card-poster-bg");
+  if (posterImg && "fetchPriority" in posterImg) posterImg.fetchPriority = isTop ? "high" : "low";
   card.querySelectorAll(".genre-pill[data-genre-id]").forEach(btn => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -4717,73 +4802,140 @@ function createDeckCardElement(item, isTop) {
   return card;
 }
 
+// הכרטיס שמתחת לכרטיס הבא נבנה מראש בזמן פנוי, כך שברגע ההחלקה לא בונים DOM חדש
+// באמצע האנימציה — רק מכניסים אלמנט מוכן.
+const prebuiltCardCache = new Map();
+function schedulePrebuildNextCard() {
+  runWhenIdle(() => {
+    if (isCardBeingDragged()) { schedulePrebuildNextCard(); return; }
+    const upcoming = state.deck[2];
+    const deckKeys = new Set(state.deck.slice(0, 4).map(d => d.key || itemKey(d.media_type, d.id)));
+    for (const k of Array.from(prebuiltCardCache.keys())) {
+      if (!deckKeys.has(k)) prebuiltCardCache.delete(k);
+    }
+    if (!upcoming) return;
+    const key = upcoming.key || itemKey(upcoming.media_type, upcoming.id);
+    if (!prebuiltCardCache.has(key)) {
+      prebuiltCardCache.set(key, createDeckCardElement(upcoming, false));
+    }
+  }, 1200);
+}
+function takePrebuiltCard(item) {
+  if (!item) return null;
+  const key = item.key || itemKey(item.media_type, item.id);
+  const el = prebuiltCardCache.get(key);
+  if (!el || el.dataset.key !== key) return null;
+  prebuiltCardCache.delete(key);
+  try { updateTitleNodes(el, item); } catch {}
+  return el;
+}
+
+let lastSavedTopCardKey = "";
 function renderDeck() {
   const stack = document.getElementById("cardStack");
   stack.innerHTML = "";
+  prebuiltCardCache.clear();
   const visible = state.deck.slice(0, 2);
   if (visible.length === 0) {
     refillDeckIfNeeded();
     return;
   }
 
-  if (visible[0]) {
+  const topKey = visible[0].key || itemKey(visible[0].media_type, visible[0].id);
+  if (topKey !== lastSavedTopCardKey) {
+    lastSavedTopCardKey = topKey;
     saveSessionState({ topCard: compactItemForLocalCache(visible[0]) });
   }
-  preloadUpcomingPosters();
   visible.slice().reverse().forEach((item, revIdx) => {
     const isTop = revIdx === visible.length - 1;
     stack.appendChild(createDeckCardElement(item, isTop));
   });
+  preloadUpcomingPosters();
+  schedulePrebuildNextCard();
 
   document.getElementById("btnUndoSwipe").disabled = state.swipeHistory.length === 0;
 }
 
+// =========================================================================
+// 👆 מנוע החלקה מקצועי: מעקב 1:1 אחרי האצבע, מהירות/פליק, סף יחסי לגודל הכרטיס,
+// פרלקס לכרטיס שמתחת, ויציאה שממשיכה את תנועת היד. כל העדכונים הם transform/opacity
+// בלבד בתוך requestAnimationFrame אחד — בלי layout, בלי ציור מחדש של תוכן הכרטיס.
+// =========================================================================
 function attachSwipeHandlers(card, item) {
+  if (card.dataset.swipeBound === "1") return;
+  card.dataset.swipeBound = "1";
+
   let startX = 0, startY = 0, dx = 0, dy = 0, dragging = false;
   let rafId = null;
   let activeStamp = null;
+  let lastStampOpacity = -1;
+  let underCard = null;
+  let cardWidth = 360, cardHeight = 560;
+  let samples = [];
 
   const stampLike = card.querySelector(".stamp-like");
   const stampNope = card.querySelector(".stamp-nope");
   const stampWatched = card.querySelector(".stamp-watched");
   const stampHide = card.querySelector(".stamp-hide");
 
-  const clearStamps = () => {
-    if (activeStamp) { activeStamp.style.opacity = "0"; activeStamp = null; }
+  const setStamp = (stamp, opacity) => {
+    if (activeStamp && activeStamp !== stamp) {
+      activeStamp.style.opacity = "0";
+      lastStampOpacity = -1;
+    }
+    activeStamp = stamp;
+    if (stamp && Math.abs(opacity - lastStampOpacity) >= 0.02) {
+      stamp.style.opacity = opacity.toFixed(2);
+      lastStampOpacity = opacity;
+    }
   };
+  const clearStamps = (animate = false) => {
+    [stampLike, stampNope, stampWatched, stampHide].forEach(stamp => {
+      if (!stamp) return;
+      stamp.style.transition = animate ? "opacity 0.18s ease" : "";
+      stamp.style.opacity = "0";
+    });
+    activeStamp = null;
+    lastStampOpacity = -1;
+  };
+
+  const thresholds = () => ({
+    x: Math.min(105, Math.max(64, cardWidth * 0.24)),
+    y: Math.min(110, Math.max(64, cardHeight * 0.18))
+  });
 
   const applyFrame = () => {
     rafId = null;
     if (!dragging) return;
-    const rot = dx * 0.055;
+    const rot = Math.max(-14, Math.min(14, (dx / Math.max(1, cardWidth)) * 18));
     card.style.transform = `translate3d(${dx}px, ${dy}px, 0) rotate(${rot}deg)`;
+
+    // הכרטיס שמתחת מתקרב לגודל מלא ככל שמתקרבים לסף — תחושת עומק בלי שום layout.
+    if (underCard) {
+      const th = thresholds();
+      const progress = Math.min(1, Math.max(Math.abs(dx) / th.x, Math.abs(dy) / th.y));
+      underCard.style.transform = `translate3d(0, ${(12 * (1 - progress)).toFixed(2)}px, 0) scale(${(0.95 + 0.05 * progress).toFixed(4)})`;
+      underCard.style.setProperty("--under-dim", String(1 - progress));
+    }
 
     let nextStamp = null, op = 0;
     if (Math.abs(dx) >= Math.abs(dy)) {
-      if (dx > 18) { nextStamp = stampLike; op = Math.min(1, dx / 95); }
-      else if (dx < -18) { nextStamp = stampNope; op = Math.min(1, -dx / 95); }
+      if (dx > 16) { nextStamp = stampLike; op = Math.min(1, dx / 90); }
+      else if (dx < -16) { nextStamp = stampNope; op = Math.min(1, -dx / 90); }
     } else {
-      if (dy < -18) { nextStamp = stampWatched; op = Math.min(1, -dy / 95); }
-      else if (dy > 18) { nextStamp = stampHide; op = Math.min(1, dy / 95); }
+      if (dy < -16) { nextStamp = stampWatched; op = Math.min(1, -dy / 90); }
+      else if (dy > 16) { nextStamp = stampHide; op = Math.min(1, dy / 90); }
     }
-
-    if (activeStamp && activeStamp !== nextStamp) {
-      activeStamp.style.opacity = "0";
-    }
-    if (nextStamp) {
-      nextStamp.style.opacity = op.toFixed(2);
-      activeStamp = nextStamp;
-    } else {
-      activeStamp = null;
-    }
+    setStamp(nextStamp, op);
   };
 
   const INTERACTIVE_SEL = "a, button, .genre-pill, .rating-chip, .provider-chip, .universe-link-btn";
-  const DRAG_SLOP = 10;
+  const DRAG_SLOP = 8;
   let pointerActive = false;
   let activePointerId = null;
   let startedOnInteractive = false;
   let suppressNextClick = false;
+  let downAt = 0;
 
   card.addEventListener("dragstart", (e) => e.preventDefault());
 
@@ -4797,6 +4949,7 @@ function attachSwipeHandlers(card, item) {
   }, true);
 
   card.addEventListener("pointerdown", (e) => {
+    if (pointerActive) return;
     if (e.button !== 0 && e.pointerType === "mouse") return;
     if (e.target.closest(".live-edit-pencil")) return;
     pointerActive = true;
@@ -4807,23 +4960,57 @@ function attachSwipeHandlers(card, item) {
     startX = e.clientX;
     startY = e.clientY;
     dx = 0; dy = 0;
-  });
+    downAt = performance.now();
+    samples = [{ x: e.clientX, y: e.clientY, t: downAt }];
+    cardWidth = card.offsetWidth || cardWidth;
+    cardHeight = card.offsetHeight || cardHeight;
+    underCard = card.parentElement?.querySelector(".tinder-card.under-card") || null;
+  }, { passive: true });
 
   card.addEventListener("pointermove", (e) => {
     if (!pointerActive || e.pointerId !== activePointerId) return;
-    dx = e.clientX - startX;
-    dy = e.clientY - startY;
+    // הנקודה האחרונה מכל האירועים שהדפדפן איחד — הכרטיס לא מפגר אחרי האצבע.
+    const points = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : null;
+    const last = points && points.length ? points[points.length - 1] : e;
+    dx = last.clientX - startX;
+    dy = last.clientY - startY;
+
+    const now = performance.now();
+    samples.push({ x: last.clientX, y: last.clientY, t: now });
+    while (samples.length > 2 && now - samples[0].t > 110) samples.shift();
 
     if (!dragging) {
       if (Math.hypot(dx, dy) < DRAG_SLOP) return;
       dragging = true;
       suppressNextClick = true;
       card.classList.add("dragging");
+      clearStamps(false);
+      if (underCard) underCard.style.transition = "none";
       try { card.setPointerCapture(e.pointerId); } catch {}
     }
 
     if (!rafId) rafId = requestAnimationFrame(applyFrame);
-  });
+  }, { passive: true });
+
+  const releaseUnderCard = (animateBack) => {
+    if (!underCard) return;
+    underCard.style.transition = animateBack ? "" : "none";
+    underCard.style.transform = "";
+    underCard.style.removeProperty("--under-dim");
+    if (!animateBack) {
+      // מחזיר את המעבר הרגיל רק אחרי שהמצב החדש כבר צויר, בלי קפיצה.
+      requestAnimationFrame(() => { if (underCard) underCard.style.transition = ""; });
+    }
+    underCard = null;
+  };
+
+  const snapBack = () => {
+    card.style.transition = "transform 0.3s cubic-bezier(.2,.9,.25,1.12)";
+    card.style.transform = "";
+    clearStamps(true);
+    releaseUnderCard(true);
+    setTimeout(() => { card.style.transition = ""; }, 320);
+  };
 
   const endDrag = (e) => {
     if (!pointerActive) return;
@@ -4840,40 +5027,119 @@ function attachSwipeHandlers(card, item) {
     const dist = Math.hypot(dx, dy);
     if (!wasDragging || dist < DRAG_SLOP) {
       card.style.transform = "";
-      clearStamps();
+      clearStamps(false);
+      releaseUnderCard(false);
       suppressNextClick = false;
       // If user tapped a button/link/rating/provider, let its native click handler run normally!
-      if (!wasInteractive && e?.type === "pointerup") {
+      if (!wasInteractive && e?.type === "pointerup" && performance.now() - downAt < 600) {
         openDetailModal(item);
       }
       return;
     }
 
-    // Reset suppressNextClick shortly after in case the browser doesn't emit a follow-up click event
-    setTimeout(() => { suppressNextClick = false; }, 120);
-
-    const threshold = 85;
-    if (Math.abs(dx) >= Math.abs(dy)) {
-      if (dx > threshold) return commitSwipe("like", card, item);
-      if (dx < -threshold) return commitSwipe("nope", card, item);
-    } else {
-      if (dy < -threshold) return commitSwipe("watched", card, item);
-      if (dy > threshold) return commitSwipe("hide", card, item);
+    // ביטול של המערכת (שיחה נכנסת, מחווה של הדפדפן) לעולם לא מבצע פעולה.
+    if (e?.type === "pointercancel") {
+      suppressNextClick = false;
+      snapBack();
+      return;
     }
 
-    // חזרה חלקה למרכז
-    card.style.transform = "";
-    clearStamps();
+    setTimeout(() => { suppressNextClick = false; }, 120);
+
+    // מהירות היד בסוף התנועה — פליק מהיר וקצר מבצע פעולה כמו גרירה ארוכה.
+    let vx = 0, vy = 0;
+    if (samples.length >= 2) {
+      const first = samples[0];
+      const lastS = samples[samples.length - 1];
+      const dt = Math.max(1, lastS.t - first.t);
+      vx = (lastS.x - first.x) / dt;
+      vy = (lastS.y - first.y) / dt;
+    }
+    const th = thresholds();
+    const horizontal = Math.abs(dx) >= Math.abs(dy);
+    const flickX = Math.abs(vx) >= 0.5 && Math.abs(dx) >= 28 && Math.sign(vx) === Math.sign(dx) && Math.abs(vx) >= Math.abs(vy);
+    const flickY = Math.abs(vy) >= 0.5 && Math.abs(dy) >= 28 && Math.sign(vy) === Math.sign(dy) && Math.abs(vy) > Math.abs(vx);
+
+    let action = null;
+    if (horizontal || flickX) {
+      if (dx > th.x || (flickX && dx > 0)) action = "like";
+      else if (dx < -th.x || (flickX && dx < 0)) action = "nope";
+    }
+    if (!action && (!horizontal || flickY)) {
+      if (dy < -th.y || (flickY && dy < 0)) action = "watched";
+      else if (dy > th.y || (flickY && dy > 0)) action = "hide";
+    }
+
+    if (action) {
+      releaseUnderCard(false);
+      return commitSwipe(action, card, item, { dx, dy, vx, vy, cardWidth, cardHeight });
+    }
+    snapBack();
   };
 
-  card.addEventListener("pointerup", endDrag);
-  card.addEventListener("pointercancel", endDrag);
+  card.addEventListener("pointerup", endDrag, { passive: true });
+  card.addEventListener("pointercancel", endDrag, { passive: true });
 }
 
-async function commitSwipe(action, cardEl = null, itemObj = null) {
+// שמירת החלקה ברקע: הספרייה מתעדכנת מיד במצב אופטימי, וההעשרה/ענן רצים בזמן פנוי
+// בלי לחסום את ההחלקה הבאה. ביטול (Undo) מבטל גם שמירה שטרם רצה.
+const pendingSwipeSaves = new Map();
+function queueSwipeSave(item, action, optimisticEntry) {
+  const token = { cancelled: false };
+  pendingSwipeSaves.set(item.key, token);
+  const run = async () => {
+    if (token.cancelled) return;
+    try {
+      const richItem = item.enriched ? item : await enrichMediaItem(item).catch(() => item);
+      if (token.cancelled) return;
+      const current = state.library[item.key];
+      if (!current) return;
+      const entry = {
+        ...richItem,
+        category: current.category ?? action,
+        watchedAt: current.watchedAt ?? optimisticEntry.watchedAt ?? null,
+        tracked: Boolean(current.tracked),
+        trackMutedByUser: Boolean(current.trackMutedByUser),
+        trackMeta: current.trackMeta || richItem.trackMeta || null,
+        notes: current.notes || "",
+        userRating: current.userRating ?? null,
+        watchedEpisodes: current.watchedEpisodes || {},
+        lastWatchedEp: current.lastWatchedEp || "",
+        links: current.links || [],
+        createdAt: current.createdAt || richItem.createdAt,
+        updatedAt: new Date().toISOString()
+      };
+      await saveItemToCloud(entry);
+    } catch (err) {
+      console.warn("Swipe save failed, keeping optimistic entry:", err);
+    } finally {
+      if (pendingSwipeSaves.get(item.key) === token) pendingSwipeSaves.delete(item.key);
+    }
+  };
+  runWhenIdle(() => {
+    if (isCardBeingDragged()) { setTimeout(() => runWhenIdle(run, 2000), 250); return; }
+    run();
+  }, 1600);
+  return token;
+}
+
+let refillScheduled = false;
+function scheduleRefillDeck() {
+  if (refillScheduled || state.deck.length >= 6) return;
+  refillScheduled = true;
+  runWhenIdle(() => {
+    refillScheduled = false;
+    if (isCardBeingDragged()) { scheduleRefillDeck(); return; }
+    refillDeckIfNeeded();
+  }, 1800);
+}
+
+async function commitSwipe(action, cardEl = null, itemObj = null, gesture = null) {
   const item = itemObj || state.deck[0];
   if (!item) return;
-  if (navigator.vibrate) navigator.vibrate(14);
+  // הגנה מפני ביצוע כפול של אותו כרטיס (לחיצה כפולה/מקלדת+גרירה באותו רגע).
+  if (state.deck[0] && (state.deck[0].key || itemKey(state.deck[0].media_type, state.deck[0].id)) !== (item.key || itemKey(item.media_type, item.id))) return;
+  if (navigator.vibrate) navigator.vibrate(10);
 
   const stack = document.getElementById("cardStack");
   const card = cardEl || stack.querySelector(".tinder-card.top-card");
@@ -4883,56 +5149,88 @@ async function commitSwipe(action, cardEl = null, itemObj = null) {
     card.classList.add("exiting-card");
     const stampMap = { like: ".stamp-like", nope: ".stamp-nope", watched: ".stamp-watched", hide: ".stamp-hide" };
     const stamp = card.querySelector(stampMap[action]);
-    if (stamp) stamp.style.opacity = 1;
+    if (stamp) { stamp.style.transition = ""; stamp.style.opacity = 1; }
 
+    // היציאה ממשיכה בדיוק מהמקום ומהמהירות שהיד שחררה — לא קופצת למסלול קבוע.
+    const gw = gesture?.cardWidth || card.offsetWidth || 360;
+    const gh = gesture?.cardHeight || card.offsetHeight || 560;
+    const startDx = gesture?.dx || 0;
+    const startDy = gesture?.dy || 0;
+    const speed = Math.hypot(gesture?.vx || 0, gesture?.vy || 0);
+    const duration = Math.round(Math.min(330, Math.max(190, 330 - speed * 90)));
+    const exitX = Math.max(window.innerWidth * 0.62, gw * 0.85);
+    const exitY = Math.max(window.innerHeight * 0.62, gh * 0.85);
     const vectors = {
-      like: "translate3d(520px, -40px, 0) rotate(24deg)",
-      nope: "translate3d(-520px, -40px, 0) rotate(-24deg)",
-      watched: "translate3d(0, -620px, 0) scale(0.95)",
-      hide: "translate3d(0, 620px, 0) scale(0.92)"
+      like: `translate3d(${exitX}px, ${startDy + (gesture?.vy || 0) * duration - 24}px, 0) rotate(18deg)`,
+      nope: `translate3d(${-exitX}px, ${startDy + (gesture?.vy || 0) * duration - 24}px, 0) rotate(-18deg)`,
+      watched: `translate3d(${startDx + (gesture?.vx || 0) * duration}px, ${-exitY}px, 0) scale(0.96)`,
+      hide: `translate3d(${startDx + (gesture?.vx || 0) * duration}px, ${exitY}px, 0) scale(0.94)`
     };
-    card.style.transition = "transform 0.32s cubic-bezier(.22,.61,.36,1), opacity 0.28s ease";
+    card.style.transition = `transform ${duration}ms cubic-bezier(.22,.61,.36,1), opacity ${Math.round(duration * 0.85)}ms ease`;
+    // מאלץ את הדפדפן לרשום את מיקום ההתחלה לפני שינוי היעד, אחרת האנימציה עלולה לקפוץ.
+    void card.offsetWidth;
     card.style.transform = vectors[action];
     card.style.opacity = "0";
-    setTimeout(() => card.remove(), 330);
+    setTimeout(() => card.remove(), duration + 40);
   }
 
   // מקדם מיד את הכרטיס שכבר קיים מתחת — בלי למחוק ולהבהב
   state.deck.shift();
-  state.swipeHistory.push({ item, previousEntry: state.library[item.key] ? { ...state.library[item.key] } : null });
+  const previousEntry = state.library[item.key] ? { ...state.library[item.key] } : null;
+  state.swipeHistory.push({ item, previousEntry });
+  if (state.swipeHistory.length > 30) state.swipeHistory.shift();
   document.getElementById("btnUndoSwipe").disabled = state.swipeHistory.length === 0;
 
   const promoted = stack.querySelector(".tinder-card.under-card");
   if (promoted && state.deck[0]) {
     promoted.classList.remove("under-card");
     promoted.classList.add("top-card");
+    promoted.style.transform = "";
+    promoted.style.removeProperty("--under-dim");
+    const posterImg = promoted.querySelector(".card-poster-bg");
+    if (posterImg && "fetchPriority" in posterImg) posterImg.fetchPriority = "high";
     attachSwipeHandlers(promoted, state.deck[0]);
     if (state.deck[1]) {
-      stack.insertBefore(createDeckCardElement(state.deck[1], false), promoted);
+      const under = takePrebuiltCard(state.deck[1]) || createDeckCardElement(state.deck[1], false);
+      stack.insertBefore(under, promoted);
     }
+    lastSavedTopCardKey = state.deck[0].key || itemKey(state.deck[0].media_type, state.deck[0].id);
+    runWhenIdle(() => saveSessionState({ topCard: compactItemForLocalCache(state.deck[0]) }), 1200);
     preloadUpcomingPosters();
+    schedulePrebuildNextCard();
   } else if (state.deck.length > 0) {
     renderDeck();
   }
 
-  refillDeckIfNeeded();
+  scheduleRefillDeck();
 
-  const richItem = item.enriched ? item : await enrichMediaItem(item);
-  const entry = {
-    ...richItem,
+  // עדכון אופטימי מיידי של הספרייה; העשרה וסנכרון ענן ברקע בזמן פנוי.
+  const nowIso = new Date().toISOString();
+  const shouldTrack = action === "watched" && !item.trackMutedByUser;
+  const optimisticEntry = {
+    ...item,
     category: action,
-    watchedAt: action === "watched" ? new Date().toISOString() : (richItem.watchedAt || null),
-    updatedAt: new Date().toISOString()
+    watchedAt: action === "watched" ? nowIso : (item.watchedAt || null),
+    tracked: shouldTrack ? true : Boolean(item.tracked),
+    trackMeta: item.trackMeta || (shouldTrack || item.tracked ? buildTrackMeta(item) : null),
+    createdAt: previousEntry?.createdAt || item.createdAt || nowIso,
+    updatedAt: nowIso
   };
-
-  await saveItemToCloud(entry);
-  if (document.getElementById("view-library")?.classList.contains("active")) renderLibrary();
-  if (document.getElementById("view-stats")?.classList.contains("active")) renderStats();
+  state.library[item.key] = optimisticEntry;
+  state.seenKeys.add(item.key);
+  state.syncQueue.upserts[item.key] = nowIso;
+  delete state.syncQueue.deletes[item.key];
+  saveSyncQueue();
+  saveLocalLibrary();
+  queueSwipeSave(item, action, optimisticEntry);
 }
 
 async function undoLastSwipe() {
   const last = state.swipeHistory.pop();
   if (!last) return;
+  const pending = pendingSwipeSaves.get(last.item.key);
+  if (pending) { pending.cancelled = true; pendingSwipeSaves.delete(last.item.key); }
+  document.getElementById("btnUndoSwipe").disabled = state.swipeHistory.length === 0;
   if (last.previousEntry) {
     await saveItemToCloud(last.previousEntry);
   } else {
@@ -4940,8 +5238,8 @@ async function undoLastSwipe() {
   }
   state.deck.unshift(last.item);
   renderDeck();
-  renderLibrary();
-  renderStats();
+  if (document.getElementById("view-library")?.classList.contains("active")) renderLibrary();
+  if (document.getElementById("view-stats")?.classList.contains("active")) renderStats();
   showToast(searchLanguage(`בוטלה הפעולה עבור ${mediaDisplayTitle(last.item)}`,`Undid the action for ${mediaDisplayTitle(last.item)}`), "info");
 }
 
@@ -5310,7 +5608,7 @@ function renderDetailModal(item, opts = {}) {
     scheduleUiRefresh();
     showToast(
       item.tracked
-        ? `🔔 הופעל מעקב מלא על "${mediaDisplayTitle(item)}" — תקבל התראה על כל פרק, עונה, סרט המשך או טריילר חדש!`
+        ? `🔔 הופעל מעקב על "${mediaDisplayTitle(item)}" — התראה רק כשפרק חדש או סרט המשך יהיו זמינים לצפייה מחוץ ליפן או במיינסטרים.`
         : `🔕 המעקב על "${mediaDisplayTitle(item)}" בוטל`,
       item.tracked ? "success" : "info"
     );
@@ -9165,28 +9463,46 @@ function isAutoTrackedByWatched(item) {
 function getTrackAlerts() {
   try {
     const arr = JSON.parse(localStorage.getItem(STORAGE_KEYS.TRACK_ALERTS) || "[]");
-    return Array.isArray(arr) ? arr : [];
+    return Array.isArray(arr) ? arr.filter(isValidTrackAlert) : [];
   } catch { return []; }
 }
 
 function saveTrackAlerts(alerts) {
-  const safe = Array.isArray(alerts) ? alerts.slice(0, 150) : [];
+  const safe = (Array.isArray(alerts) ? alerts : []).filter(isValidTrackAlert).slice(0, 80);
   safeStorageSet(STORAGE_KEYS.TRACK_ALERTS, JSON.stringify(safe));
+}
+
+// התראות מהמנגנון הישן (סטטוס/טריילר/ספירת פרקים) נמחקות לצמיתות ולא חוזרות מהענן.
+function purgeLegacyTrackAlerts() {
+  let raw = [];
+  try { raw = JSON.parse(localStorage.getItem(STORAGE_KEYS.TRACK_ALERTS) || "[]"); } catch { raw = []; }
+  if (!Array.isArray(raw)) raw = [];
+  const valid = raw.filter(isValidTrackAlert);
+  if (valid.length !== raw.length) {
+    saveTrackAlerts(valid);
+    scheduleUserProfileCloudSave();
+    updateNotifBellBadge();
+    return raw.length - valid.length;
+  }
+  return 0;
 }
 
 function mergeCloudTrackAlerts(cloudAlerts) {
   if (!Array.isArray(cloudAlerts) || !cloudAlerts.length) return;
   const byId = new Map();
   getTrackAlerts().forEach(a => { if (a?.id) byId.set(a.id, a); });
+  let droppedLegacy = false;
   cloudAlerts.forEach(a => {
-    if (a?.id && !byId.has(a.id)) byId.set(a.id, a);
+    if (!isValidTrackAlert(a)) { droppedLegacy = true; return; }
+    if (!byId.has(a.id)) byId.set(a.id, a);
   });
   const merged = Array.from(byId.values()).sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
   saveTrackAlerts(merged);
+  if (droppedLegacy) scheduleUserProfileCloudSave();
 }
 
 function addTrackAlert(alert) {
-  if (!alert?.id) return false;
+  if (!isValidTrackAlert(alert)) return false;
   const existing = getTrackAlerts();
   if (existing.some(a => a.id === alert.id)) return false;
   existing.unshift({ ...alert, createdAt: alert.createdAt || new Date().toISOString() });
@@ -9197,222 +9513,817 @@ function addTrackAlert(alert) {
 function ensureWatchedTrackingMigration() {
   let changed = 0;
   Object.values(state.library).forEach(item => {
-    if (isAutoTrackedByWatched(item) && (!item.tracked || !item.trackMeta)) {
+    if (isAutoTrackedByWatched(item) && (!item.tracked || item.trackMeta?.v !== TRACK_META_VERSION)) {
       item.tracked = true;
-      if (!item.trackMeta) item.trackMeta = buildTrackMeta(item);
+      if (item.trackMeta?.v !== TRACK_META_VERSION) item.trackMeta = buildTrackMeta(item);
       changed++;
     }
   });
-  if (changed > 0) {
-    saveLocalLibrary();
-  }
+  if (changed > 0) saveLocalLibrary();
   return changed;
 }
 
+// מטא-מעקב v2: נקודת בסיס שקטה. שום דבר שכבר קיים ברגע הפעלת המעקב לא מייצר התראה.
 function buildTrackMeta(item) {
+  if (item?.trackMeta?.v === TRACK_META_VERSION) return item.trackMeta;
   return {
-    status: item.status || "",
-    seasons: Number(item.number_of_seasons || 0),
-    episodes: Number(item.number_of_episodes || 0),
-    collectionCount: Number(item.collection_count || 1),
-    trailerKey: item.trailer_key || "",
-    nextAirDate: item.next_episode_to_air?.air_date ? String(item.next_episode_to_air.air_date).slice(0, 10) : ""
+    v: TRACK_META_VERSION,
+    baselinePending: true,
+    createdAt: new Date().toISOString(),
+    baselineAt: "",
+    lastAlertedOrdinal: 0,
+    lastAlerted: null,
+    lastSeenOrdinal: 0,
+    pendingEpisode: null,
+    providerSeen: false,
+    status: item?.status || "",
+    seasons: Number(item?.number_of_seasons || 0),
+    episodes: Number(item?.number_of_episodes || 0),
+    collectionId: item?.collection_id || null,
+    collectionCount: Number(item?.collection_count || 1),
+    collectionParts: {},
+    nextAirDate: item?.next_episode_to_air?.air_date ? String(item.next_episode_to_air.air_date).slice(0, 10) : ""
   };
 }
 
-async function checkNewEpisodeNotifications(isManualTest = false) {
-  const today = new Date().toISOString().slice(0, 10);
-  const notified = JSON.parse(localStorage.getItem(STORAGE_KEYS.NOTIFIED_EPS) || "{}");
-  let alertsSent = 0;
+// === TRACK ENGINE PURE START ===
+// מנוע החלטות טהור (בלי DOM/אחסון/רשת) כדי שאפשר יהיה לבדוק אותו בתרחישים.
+// כלל ברזל: התראה רק על פרק חדש ששודר וזמין מחוץ ליפן/במיינסטרים, או סרט המשך
+// חדש שיצא וזמין מחוץ ליפן/במיינסטרים. לעולם לא על סטטוס, טריילר, הכרזת עונה,
+// ספירת פרקים עתידיים או תוכן שטרם יצא.
+const TRACK_META_VERSION = 2;
+const TRACK_MAINSTREAM_REGIONS = ["IL", "US", "GB", "CA", "AU", "IE", "NZ", "DE", "FR", "IT", "ES", "NL", "BE", "CH", "AT", "SE", "NO", "DK", "FI", "PL"];
+const TRACK_SIMULCAST_PROVIDERS = ["crunchyroll", "hidive", "hulu", "disney plus", "amazon prime video", "prime video", "bilibili", "muse asia", "ani-one"];
 
-  if (isManualTest) setGlobalBusy(true);
-
+function trackTodayIL(now = new Date()) {
   try {
-    // Ensure all existing "watched" items are tracked automatically (unless manually muted)
-    ensureWatchedTrackingMigration();
+    return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jerusalem", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+  } catch {
+    return now.toISOString().slice(0, 10);
+  }
+}
+function trackDateOnly(value) {
+  const s = String(value || "").slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : "";
+}
+function trackDaysBetween(fromDate, toDate) {
+  const a = Date.parse(`${trackDateOnly(fromDate)}T00:00:00Z`);
+  const b = Date.parse(`${trackDateOnly(toDate)}T00:00:00Z`);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
+  return Math.round((b - a) / 86400000);
+}
+function episodeOrdinal(season, episode) {
+  return Number(season || 0) * 10000 + Number(episode || 0);
+}
+function isJapaneseTitle(src) {
+  if (!src) return false;
+  const countries = src.origin_country || src.originCountry || [];
+  if (Array.isArray(countries) && countries.includes("JP")) return true;
+  const lang = String(src.original_language || src.originalLanguage || "").toLowerCase();
+  const genreIds = (src.genres || []).map(g => (typeof g === "object" ? g.id : g));
+  return lang === "ja" && genreIds.includes(16);
+}
+function isValidTrackAlert(alert) {
+  if (!alert || alert.v !== TRACK_META_VERSION) return false;
+  if (!["episode", "sequel"].includes(alert.kind)) return false;
+  if (!alert.id || !alert.itemKey || !alert.message) return false;
+  if (/סטטוס עודכן|טריילר|status updated|trailer/i.test(String(alert.message))) return false;
+  return true;
+}
 
-    // 1) בדיקת שידור פרק היום לסדרות במעקב פעיל, ב״נצפה״ או בצפייה פעילה
-    const dismissedMap = getDismissedNotifs();
-    for (const item of Object.values(state.library)) {
-      const isWatching = Boolean(getTvWatchingProgress(item));
-      const isTracked = Boolean(item.tracked || isAutoTrackedByWatched(item));
-      if (item.media_type === "tv" && (isTracked || isWatching) && item.next_episode_to_air?.air_date) {
-        const airDay = String(item.next_episode_to_air.air_date).slice(0, 10);
-        const dismissKey = `${item.key}_S${item.next_episode_to_air.season_number}E${item.next_episode_to_air.episode_number}_${airDay}`;
-        if (dismissedMap[dismissKey]) continue;
-        const ep = item.next_episode_to_air;
-        const stamp = `${item.key}_S${ep.season_number}E${ep.episode_number}`;
-        if (String(ep.air_date).slice(0, 10) <= today && !notified[stamp]) {
-          alertsSent++;
-          notified[stamp] = true;
-          const title = `🎬 פרק חדש זמין: ${item.title}!`;
-          const body = `עונה ${ep.season_number} פרק ${ep.episode_number}${ep.name ? ` (${ep.name})` : ""} יצא היום!`;
-          showToast(`${title} ${body}`, "success");
-          await sendLocalNotification(title, body);
+// ראיות הפצה מחוץ ליפן מתוך watch/providers של TMDB.
+function mainstreamProviderEvidence(providersResults) {
+  const results = providersResults || {};
+  let best = null;
+  for (const region of TRACK_MAINSTREAM_REGIONS) {
+    const block = results[region];
+    if (!block) continue;
+    const offers = [...(block.flatrate || []), ...(block.free || []), ...(block.ads || []), ...(block.rent || []), ...(block.buy || [])];
+    if (!offers.length) continue;
+    const names = offers.map(o => String(o.provider_name || "")).filter(Boolean);
+    const simulcastName = names.find(n => TRACK_SIMULCAST_PROVIDERS.some(p => n.toLowerCase().includes(p)));
+    const candidate = {
+      hasProvider: true,
+      region,
+      providerName: simulcastName || names[0] || "",
+      simulcast: Boolean(simulcastName),
+      regions: TRACK_MAINSTREAM_REGIONS.filter(r => {
+        const b = results[r];
+        return b && [...(b.flatrate || []), ...(b.free || []), ...(b.ads || []), ...(b.rent || []), ...(b.buy || [])].length > 0;
+      })
+    };
+    if (!best) best = candidate;
+    if (region === "IL") { best = candidate; break; }
+    if (candidate.simulcast && !best.simulcast) best = candidate;
+  }
+  return best || { hasProvider: false, region: "", providerName: "", simulcast: false, regions: [] };
+}
+
+function tvEvidenceDecision({ japanese, snapshot, meta, lastEpisode, today }) {
+  const ageDays = trackDaysBetween(lastEpisode.airDate, today);
+  const ext = snapshot.externalEvidence;
+  if (ext?.level === "strong") return { ok: true, label: ext.label || "זמין לצפייה מחוץ ליפן" };
+  if (!japanese) return { ok: true, label: "שודר וזמין לצפייה" };
+  const prov = snapshot.providerEvidence || {};
+  if (prov.simulcast && ["IL", "US", "GB"].includes(prov.region) && ageDays >= 1) {
+    return { ok: true, label: `זמין מחוץ ליפן${prov.providerName ? ` (${prov.providerName})` : ""}` };
+  }
+  // ספק בינלאומי הופיע לראשונה מאז הבסיס = השקה מחוץ ליפן.
+  if (prov.hasProvider && meta && meta.providerSeen === false && meta.baselineAt && ageDays >= 2) {
+    return { ok: true, label: `הגיע להפצה מחוץ ליפן${prov.providerName ? ` (${prov.providerName})` : ""}` };
+  }
+  // עונה שהסתיימה + ספק בינלאומי + שבועיים מהפרק האחרון = שחרור עונה מלאה במיינסטרים.
+  const seasonMeta = (snapshot.seasons || []).find(s => Number(s.season_number) === Number(lastEpisode.season));
+  const seasonComplete = Boolean(seasonMeta && Number(seasonMeta.episode_count) > 0 &&
+    Number(lastEpisode.episode) >= Number(seasonMeta.episode_count));
+  if (prov.hasProvider && seasonComplete && ageDays >= 14) {
+    return { ok: true, label: `העונה זמינה במלואה מחוץ ליפן${prov.providerName ? ` (${prov.providerName})` : ""}` };
+  }
+  return { ok: false, label: "" };
+}
+
+function evaluateTvTracking({ item, meta, snapshot, today, watchedEpisodes = {} }) {
+  const japanese = isJapaneseTitle(snapshot) || isJapaneseTitle(item);
+  const last = snapshot.lastEpisode && trackDateOnly(snapshot.lastEpisode.airDate)
+    ? { season: Number(snapshot.lastEpisode.season || 0), episode: Number(snapshot.lastEpisode.episode || 0), airDate: trackDateOnly(snapshot.lastEpisode.airDate), name: snapshot.lastEpisode.name || "" }
+    : null;
+  const lastOrdinal = last ? episodeOrdinal(last.season, last.episode) : 0;
+  const prov = snapshot.providerEvidence || { hasProvider: false };
+
+  const baseMeta = (overrides = {}) => ({
+    v: TRACK_META_VERSION,
+    baselinePending: false,
+    createdAt: meta?.createdAt || "",
+    baselineAt: meta?.baselineAt || today,
+    lastAlertedOrdinal: Number(meta?.lastAlertedOrdinal || 0),
+    lastAlerted: meta?.lastAlerted || null,
+    lastSeenOrdinal: Math.max(Number(meta?.lastSeenOrdinal || 0), lastOrdinal),
+    pendingEpisode: meta?.pendingEpisode || null,
+    providerSeen: Boolean(meta?.providerSeen || prov.hasProvider),
+    status: snapshot.status || item?.status || "",
+    seasons: Number(snapshot.seasonsCount ?? item?.number_of_seasons ?? 0),
+    episodes: Number(snapshot.episodesCount ?? item?.number_of_episodes ?? 0),
+    collectionId: meta?.collectionId ?? item?.collection_id ?? null,
+    collectionCount: Number(meta?.collectionCount ?? item?.collection_count ?? 1),
+    collectionParts: meta?.collectionParts || {},
+    nextAirDate: trackDateOnly(snapshot.nextEpisode?.airDate) || "",
+    lastCheckedAt: today,
+    ...overrides
+  });
+
+  const isBaseline = !meta || meta.v !== TRACK_META_VERSION || meta.baselinePending;
+  if (isBaseline) {
+    const createdDate = trackDateOnly(meta?.createdAt);
+    // פרק ששודר אחרי שהמעקב הופעל, עוד לפני הבדיקה הראשונה — זה פרק חדש אמיתי.
+    const airedAfterTrackingStarted = Boolean(meta?.baselinePending && createdDate && last && last.airDate > createdDate && last.airDate <= today);
+    if (!airedAfterTrackingStarted) {
+      // נקודת בסיס שקטה: שום דבר קיים לא מתריע. פרק יפני טרי בלי ראיות מיינסטרים
+      // נשמר כממתין, כדי להתריע בדיוק כשהוא יגיע מחוץ ליפן.
+      let pendingEpisode = null;
+      let lastAlertedOrdinal = lastOrdinal;
+      if (last && japanese && last.airDate <= today && trackDaysBetween(last.airDate, today) <= 45) {
+        const decision = tvEvidenceDecision({ japanese, snapshot, meta: { providerSeen: prov.hasProvider, baselineAt: today }, lastEpisode: last, today });
+        if (!decision.ok) {
+          pendingEpisode = { ...last, firstPendingAt: today };
+          lastAlertedOrdinal = Math.max(0, lastOrdinal - 1);
+        }
+      }
+      return {
+        alerts: [],
+        pending: Boolean(pendingEpisode),
+        baseline: true,
+        nextMeta: baseMeta({ baselineAt: today, lastAlertedOrdinal, lastAlerted: last, pendingEpisode })
+      };
+    }
+    // ממשיך להערכה רגילה עם בסיס וירטואלי מרגע הפעלת המעקב.
+    meta = {
+      v: TRACK_META_VERSION,
+      baselineAt: createdDate,
+      createdAt: meta.createdAt,
+      lastAlertedOrdinal: Math.max(0, lastOrdinal - 1),
+      lastAlerted: null,
+      lastSeenOrdinal: 0,
+      pendingEpisode: null,
+      providerSeen: prov.hasProvider,
+      collectionParts: {}
+    };
+  }
+
+  const nextMeta = baseMeta();
+  if (!last || lastOrdinal <= Number(meta.lastAlertedOrdinal || 0)) {
+    if (nextMeta.pendingEpisode && episodeOrdinal(nextMeta.pendingEpisode.season, nextMeta.pendingEpisode.episode) <= Number(meta.lastAlertedOrdinal || 0)) {
+      nextMeta.pendingEpisode = null;
+    }
+    return { alerts: [], pending: Boolean(nextMeta.pendingEpisode), baseline: false, nextMeta };
+  }
+  if (last.airDate > today) {
+    // פרק עתידי — לא יצא, לא מתריעים, לא מקדמים בסיס.
+    return { alerts: [], pending: Boolean(nextMeta.pendingEpisode), baseline: false, nextMeta };
+  }
+  // תיקון נתונים של פרק ישן מלפני הבסיס — מתקדמים בשקט, לא מתריעים על העבר.
+  if (meta.baselineAt && trackDaysBetween(last.airDate, meta.baselineAt) > 3 && !meta.pendingEpisode) {
+    nextMeta.lastAlertedOrdinal = lastOrdinal;
+    nextMeta.lastAlerted = last;
+    nextMeta.pendingEpisode = null;
+    return { alerts: [], pending: false, baseline: false, nextMeta };
+  }
+  // המשתמש כבר סימן את הפרק כנצפה — אין טעם להתריע.
+  if (watchedEpisodes[`S${last.season}E${last.episode}`]) {
+    nextMeta.lastAlertedOrdinal = lastOrdinal;
+    nextMeta.lastAlerted = last;
+    nextMeta.pendingEpisode = null;
+    return { alerts: [], pending: false, baseline: false, nextMeta };
+  }
+
+  const decision = tvEvidenceDecision({ japanese, snapshot, meta, lastEpisode: last, today });
+  if (!decision.ok) {
+    const prevPending = meta.pendingEpisode;
+    nextMeta.pendingEpisode = {
+      ...last,
+      firstPendingAt: prevPending && episodeOrdinal(prevPending.season, prevPending.episode) === lastOrdinal
+        ? (prevPending.firstPendingAt || today)
+        : today
+    };
+    return { alerts: [], pending: true, baseline: false, nextMeta };
+  }
+
+  const prev = meta.lastAlerted;
+  let extra = "";
+  if (prev && Number(prev.season) === last.season && last.episode - Number(prev.episode) > 1) {
+    extra = ` (+${last.episode - Number(prev.episode) - 1} פרקים נוספים)`;
+  } else if (prev && Number(prev.season) < last.season) {
+    extra = " (כולל פרקים נוספים מהעונה החדשה)";
+  }
+  nextMeta.lastAlertedOrdinal = lastOrdinal;
+  nextMeta.lastAlerted = last;
+  nextMeta.pendingEpisode = null;
+  return {
+    alerts: [{
+      kind: "episode",
+      season: last.season,
+      episode: last.episode,
+      airDate: last.airDate,
+      message: `עונה ${last.season} פרק ${last.episode} זמין עכשיו לצפייה${extra} • ${decision.label} • ${last.airDate}`
+    }],
+    pending: false,
+    baseline: false,
+    nextMeta
+  };
+}
+
+// מצב סרט בודד: mainstream / released (יצא אבל בלי ראיות מחוץ ליפן) / unreleased.
+function moviePartState(detail, today) {
+  const releaseDate = trackDateOnly(detail?.release_date || detail?.releaseDate);
+  const japanese = isJapaneseTitle(detail);
+  const prov = mainstreamProviderEvidence(detail?.["watch/providers"]?.results || detail?.providersResults);
+  let evidenceLabel = "";
+  if (prov.hasProvider) {
+    evidenceLabel = `זמין לצפייה${prov.region === "IL" ? " בישראל" : " מחוץ ליפן"}${prov.providerName ? ` (${prov.providerName})` : ""}`;
+  }
+  if (!evidenceLabel) {
+    const releaseResults = detail?.release_dates?.results || detail?.releaseDatesResults || [];
+    outer: for (const entry of releaseResults) {
+      const region = String(entry.iso_3166_1 || "").toUpperCase();
+      if (region === "JP") continue;
+      if (!TRACK_MAINSTREAM_REGIONS.includes(region) && japanese) continue;
+      for (const rel of entry.release_dates || []) {
+        const relDate = trackDateOnly(rel.release_date);
+        if (!relDate || relDate > today) continue;
+        // 3=קולנוע, 4=דיגיטלי, 5=פיזי, 6=טלוויזיה. 2=הקרנה מוגבלת רק ב-IL/US/GB.
+        if ([3, 4, 5, 6].includes(Number(rel.type)) || (Number(rel.type) === 2 && ["IL", "US", "GB"].includes(region))) {
+          evidenceLabel = region === "IL" ? "יצא בישראל" : "יצא מחוץ ליפן";
+          break outer;
         }
       }
     }
+  }
+  const released = Boolean(releaseDate && releaseDate <= today && detail?.status !== "Planned" && detail?.status !== "In Production" && detail?.status !== "Post Production");
+  if (!released) return { state: "unreleased", releaseDate, evidenceLabel: "" };
+  if (evidenceLabel) return { state: "mainstream", releaseDate, evidenceLabel };
+  // גיבוי לסרט לא-יפני ותיק עם קהל רחב: הפצה רחבה מזמן.
+  if (!japanese && trackDaysBetween(releaseDate, today) >= 30 && Number(detail?.vote_count || 0) >= 100) {
+    return { state: "mainstream", releaseDate, evidenceLabel: "זמין בהפצה רחבה" };
+  }
+  return { state: "released", releaseDate, evidenceLabel: "" };
+}
 
-    // 2) בדיקה חיה מול TMDB / TVMaze לכל הסרטים והסדרות ב-"🔔 במעקב" וב-"נצפה"
-    const trackedItems = Object.values(state.library).filter(i => i.tracked || isAutoTrackedByWatched(i));
-    const hasTmdbKey = Boolean(state.settings.tmdbKey.trim());
-    const lastCheckTs = Number(localStorage.getItem(STORAGE_KEYS.LAST_TRACK_CHECK) || 0);
-    const shouldPollLive = trackedItems.length > 0 && navigator.onLine &&
-      (isManualTest || (Date.now() - lastCheckTs > 2 * 60 * 60 * 1000));
+function evaluateMovieTracking({ item, meta, snapshot, today }) {
+  const parts = Array.isArray(snapshot.parts) ? snapshot.parts : [];
+  const isBaseline = !meta || meta.v !== TRACK_META_VERSION || meta.baselinePending;
+  const createdDate = trackDateOnly(meta?.createdAt);
+  const nextParts = { ...(meta?.collectionParts || {}) };
+  const alerts = [];
+  let pendingMainstream = 0;
+  let futureCount = 0;
 
-    if (shouldPollLive) {
-      localStorage.setItem(STORAGE_KEYS.LAST_TRACK_CHECK, String(Date.now()));
-      if (isManualTest) showToast(`🔔 בודק עדכונים חיים עבור ${trackedItems.length} תכנים במעקב...`, "info");
+  for (const part of parts) {
+    const partId = String(part.id);
+    const prev = nextParts[partId];
+    const isSelf = String(item?.id) === partId;
+    if (part.state === "released") pendingMainstream++;
+    if (part.state === "unreleased") futureCount++;
 
-      const chunkSize = 4;
-      for (let i = 0; i < trackedItems.length; i += chunkSize) {
-        await Promise.all(trackedItems.slice(i, i + chunkSize).map(async (item) => {
-          try {
-            const oldMeta = item.trackMeta || buildTrackMeta(item);
-            // Fix: actually clear enrichMemCache for this item so polling fetches live server data!
-            const prefix = `${item.key}_`;
-            for (const ck of enrichMemCache.keys()) {
-              if (ck.startsWith(prefix)) enrichMemCache.delete(ck);
-            }
-
-            if (hasTmdbKey) {
-              const fresh = await enrichMediaItem({ id: item.id, media_type: item.media_type, title: item.title });
-              const newMeta = buildTrackMeta(fresh);
-              const updates = [];
-              let alertKind = "update";
-
-              if (item.media_type === "tv") {
-                if (newMeta.seasons > oldMeta.seasons) {
-                  updates.push(`עונה חדשה (${newMeta.seasons}) נוספה!`);
-                  alertKind = "episode";
-                }
-                const hasOnlyFutureBump = newMeta.episodes - oldMeta.episodes === 1 && isFutureReleaseDate(newMeta.nextAirDate);
-                if (newMeta.episodes > oldMeta.episodes && !hasOnlyFutureBump) {
-                  updates.push(`נוספו פרקים חדשים (סה״כ ${newMeta.episodes} פרקים)`);
-                  alertKind = "episode";
-                }
-                if (newMeta.nextAirDate && newMeta.nextAirDate !== oldMeta.nextAirDate && !isFutureReleaseDate(newMeta.nextAirDate)) {
-                  updates.push(`יצא פרק חדש: ${fresh.next_episode_to_air?.air_date || newMeta.nextAirDate}`);
-                  alertKind = "episode";
-                }
-              } else {
-                if (newMeta.collectionCount > oldMeta.collectionCount) {
-                  updates.push(`סרט המשך חדש נוסף לעולם התוכן (${newMeta.collectionCount} סרטים)!`);
-                  alertKind = "sequel";
-                }
-              }
-
-              if (oldMeta.status && newMeta.status && newMeta.status !== oldMeta.status) {
-                updates.push(`סטטוס עודכן: ${newMeta.status}`);
-              }
-              if (newMeta.trailerKey && newMeta.trailerKey !== oldMeta.trailerKey) {
-                updates.push("יצא טריילר רשמי חדש!");
-              }
-
-              const updatedEntry = {
-                ...item,
-                status: fresh.status || item.status,
-                number_of_seasons: fresh.number_of_seasons ?? item.number_of_seasons,
-                number_of_episodes: fresh.number_of_episodes ?? item.number_of_episodes,
-                collection_count: fresh.collection_count ?? item.collection_count,
-                collection_id: fresh.collection_id ?? item.collection_id,
-                collection_name: fresh.collection_name || item.collection_name,
-                next_episode_to_air: fresh.next_episode_to_air || item.next_episode_to_air,
-                trailer_key: fresh.trailer_key || item.trailer_key,
-                ratings: fresh.ratings || item.ratings,
-                tracked: true,
-                trackMeta: newMeta
-              };
-
-              if (updates.length > 0) {
-                const stamp = `${item.key}_UPD_${JSON.stringify(newMeta)}`;
-                if (!notified[stamp]) {
-                  notified[stamp] = true;
-                  alertsSent++;
-                  const notifTitle = alertKind === "sequel" ? `🎬 סרט המשך חדש: ${item.title}` : `🔔 עדכון חדש: ${item.title}`;
-                  const notifBody = updates.join(" • ");
-                  addTrackAlert({
-                    id: stamp,
-                    itemKey: item.key,
-                    title: item.title,
-                    poster_path: fresh.poster_path || item.poster_path || "",
-                    media_type: item.media_type,
-                    kind: alertKind,
-                    message: notifBody,
-                    airDate: newMeta.nextAirDate || today
-                  });
-                  showToast(`${notifTitle} — ${notifBody}`, "success");
-                  await sendLocalNotification(notifTitle, notifBody);
-                }
-                await saveItemToCloud(updatedEntry);
-              } else if (!item.trackMeta || !item.tracked) {
-                await saveItemToCloud(updatedEntry);
-              }
-            } else if (item.media_type === "tv") {
-              // Keyless TVMaze fallback for watched/tracked series
-              const nextEp = await fetchTvMazeNextEpisode(item.imdb_id || "", item.original_title || item.title);
-              if (nextEp?.air_date) {
-                const newAir = String(nextEp.air_date).slice(0, 10);
-                if (newAir !== oldMeta.nextAirDate) {
-                  if (!isFutureReleaseDate(newAir)) {
-                    const stamp = `${item.key}_TVM_${nextEp.season_number}E${nextEp.episode_number}_${newAir}`;
-                    const msg = `עונה ${nextEp.season_number} פרק ${nextEp.episode_number}${nextEp.name ? ` (${nextEp.name})` : ""} — ${newAir}`;
-                    if (!notified[stamp]) {
-                      notified[stamp] = true;
-                      alertsSent++;
-                      addTrackAlert({
-                        id: stamp,
-                        itemKey: item.key,
-                        title: item.title,
-                        poster_path: item.poster_path || "",
-                        media_type: "tv",
-                        kind: "episode",
-                        message: msg,
-                        airDate: newAir
-                      });
-                      showToast(`🔔 פרק חדש יצא: ${item.title} — ${msg}`, "success");
-                      await sendLocalNotification(`🔔 פרק חדש יצא: ${item.title}`, msg);
-                    }
-                  }
-                  await saveItemToCloud({
-                    ...item,
-                    next_episode_to_air: nextEp,
-                    tracked: true,
-                    trackMeta: buildTrackMeta({ ...item, next_episode_to_air: nextEp })
-                  });
-                }
-              }
-            }
-          } catch (err) {
-            console.warn("Track poll error:", item.key, err);
-          }
-        }));
+    if (isBaseline) {
+      const releasedAfterTrackingStarted = Boolean(meta?.baselinePending && createdDate && part.state === "mainstream" &&
+        part.releaseDate && part.releaseDate > createdDate && !isSelf);
+      nextParts[partId] = {
+        state: part.state,
+        releaseDate: part.releaseDate || "",
+        title: part.title || "",
+        firstSeenAt: prev?.firstSeenAt || today,
+        alerted: true,
+        everMainstream: part.state === "mainstream"
+      };
+      if (releasedAfterTrackingStarted) {
+        alerts.push({
+          kind: "sequel",
+          partId,
+          airDate: part.releaseDate,
+          message: `סרט ההמשך "${part.title}" זמין עכשיו לצפייה • ${part.evidenceLabel || "יצא מחוץ ליפן"} • ${part.releaseDate}`
+        });
       }
+      continue;
     }
 
-    localStorage.setItem(STORAGE_KEYS.NOTIFIED_EPS, JSON.stringify(notified));
-    if (alertsSent > 0) scheduleUserProfileCloudSave();
-
-    if (isManualTest && alertsSent === 0) {
-      if (Notification.permission === "granted") {
-        await sendLocalNotification(
-          "Meir Director's Cut 🔔",
-          trackedItems.length > 0
-            ? `נבדקו ${trackedItems.length} תכנים במעקב — הכל מעודכן! תקבל התראה מיד כשייצא עדכון חדש.`
-            : "מערכת ההתראות פעילה! סמן 🔔 'עקוב לעדכונים' על כל סרט או סדרה כדי לקבל התראות."
-        );
+    if (!prev) {
+      // סרט חדש בעולם התוכן: מתריעים רק אם הוא באמת חדש וזמין. סרט ישן שנוסף
+      // רטרואקטיבית לקטלוג נכנס לבסיס בשקט.
+      const baselineAt = meta.baselineAt || today;
+      const isRecent = part.releaseDate && trackDaysBetween(baselineAt, part.releaseDate) >= -60;
+      nextParts[partId] = {
+        state: part.state,
+        releaseDate: part.releaseDate || "",
+        title: part.title || "",
+        firstSeenAt: today,
+        alerted: true,
+        everMainstream: part.state === "mainstream"
+      };
+      if (!isSelf && part.state === "mainstream" && isRecent) {
+        alerts.push({
+          kind: "sequel",
+          partId,
+          airDate: part.releaseDate,
+          message: `סרט ההמשך "${part.title}" זמין עכשיו לצפייה • ${part.evidenceLabel || "יצא מחוץ ליפן"} • ${part.releaseDate}`
+        });
       }
-      showToast(
-        trackedItems.length > 0
-          ? `✅ נבדקו ${trackedItems.length} תכנים במעקב — אין עדכון חדש כרגע.`
-          : "🔔 מערכת ההתראות פעילה! פתח סרט או סדרה ולחץ 'עקוב לעדכונים'.",
-        "info"
-      );
+      continue;
+    }
+
+    const wasMainstream = prev.state === "mainstream" || Boolean(prev.everMainstream);
+    nextParts[partId] = {
+      ...prev,
+      everMainstream: wasMainstream || part.state === "mainstream",
+      state: part.state,
+      releaseDate: part.releaseDate || prev.releaseDate || "",
+      title: part.title || prev.title || ""
+    };
+    // מעבר נצפה ממצב "טרם יצא/יצא רק ביפן" ל"זמין מחוץ ליפן" — בדיוק הרגע להתריע.
+    if (!isSelf && part.state === "mainstream" && prev.state !== "mainstream" && !wasMainstream) {
+      nextParts[partId].alerted = true;
+      alerts.push({
+        kind: "sequel",
+        partId,
+        airDate: part.releaseDate || today,
+        message: `סרט ההמשך "${part.title}" זמין עכשיו לצפייה • ${part.evidenceLabel || "יצא מחוץ ליפן"} • ${part.releaseDate || today}`
+      });
+    }
+  }
+
+  return {
+    alerts,
+    pending: pendingMainstream > 0,
+    pendingMainstream,
+    futureCount,
+    baseline: isBaseline,
+    nextMeta: {
+      v: TRACK_META_VERSION,
+      baselinePending: false,
+      createdAt: meta?.createdAt || "",
+      baselineAt: isBaseline ? today : (meta.baselineAt || today),
+      lastAlertedOrdinal: Number(meta?.lastAlertedOrdinal || 0),
+      lastAlerted: meta?.lastAlerted || null,
+      lastSeenOrdinal: Number(meta?.lastSeenOrdinal || 0),
+      pendingEpisode: meta?.pendingEpisode || null,
+      providerSeen: Boolean(meta?.providerSeen),
+      status: snapshot.status || item?.status || "",
+      seasons: Number(meta?.seasons ?? item?.number_of_seasons ?? 0),
+      episodes: Number(meta?.episodes ?? item?.number_of_episodes ?? 0),
+      collectionId: snapshot.collectionId ?? meta?.collectionId ?? item?.collection_id ?? null,
+      collectionCount: parts.length || Number(meta?.collectionCount ?? item?.collection_count ?? 1),
+      collectionParts: nextParts,
+      nextAirDate: meta?.nextAirDate || "",
+      lastCheckedAt: today
+    }
+  };
+}
+// === TRACK ENGINE PURE END ===
+
+// --- שליפת נתוני מעקב חיים (קלילה: בלי העשרת דירוגים/תרגומים/שחקנים) ---
+async function fetchAniListStreamingEvidence(item, snapshot) {
+  const malId = Number(item?.ratings?.malId || 0);
+  if (!malId || !snapshot.lastEpisode) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const res = await fetch("https://graphql.anilist.co", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        query: "query($idMal:Int){Media(idMal:$idMal,type:ANIME){seasonYear startDate{year} streamingEpisodes{title site}}}",
+        variables: { idMal: malId }
+      })
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const media = data?.data?.Media;
+    const eps = media?.streamingEpisodes || [];
+    if (!eps.length) return null;
+    const seasonMeta = (snapshot.seasons || []).find(s => Number(s.season_number) === Number(snapshot.lastEpisode.season));
+    const seasonYear = Number(String(seasonMeta?.air_date || snapshot.lastEpisode.airDate || "").slice(0, 4));
+    const mediaYear = Number(media.seasonYear || media.startDate?.year || 0);
+    if (seasonYear && mediaYear && Math.abs(seasonYear - mediaYear) > 1) return null;
+    let maxEp = 0;
+    let site = "";
+    eps.forEach(ep => {
+      const m = String(ep.title || "").match(/episode\s*(\d+)/i);
+      if (m && Number(m[1]) > maxEp) { maxEp = Number(m[1]); site = ep.site || site; }
+    });
+    const epCount = Number(seasonMeta?.episode_count || 0);
+    if (maxEp >= Number(snapshot.lastEpisode.episode) && (!epCount || maxEp <= epCount + 2)) {
+      return { level: "strong", label: `זמין בסטרימינג בינלאומי${site ? ` (${site})` : ""}` };
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchTvMazeShow(item) {
+  let show = null;
+  if (item.imdb_id) show = await fetchJsonWithTimeout(`https://api.tvmaze.com/lookup/shows?imdb=${encodeURIComponent(item.imdb_id)}`, {}, 3500);
+  if (!show) {
+    const title = item.en_title || item.original_title || item.title;
+    if (title) show = await fetchJsonWithTimeout(`https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(title)}`, {}, 3500);
+  }
+  return show;
+}
+
+async function fetchTvMazeTrackingEvidence(item, snapshot) {
+  if (!snapshot.lastEpisode) return null;
+  const show = await fetchTvMazeShow(item);
+  if (!show) return null;
+  const channel = show.webChannel || show.network || null;
+  const country = String(channel?.country?.code || "").toUpperCase();
+  if (!country || country === "JP") return null;
+  const prevHref = show._links?.previousepisode?.href;
+  if (!prevHref) return null;
+  const ep = await fetchJsonWithTimeout(prevHref.replace(/^http:\/\//i, "https://"), {}, 3500);
+  if (!ep) return null;
+  const epOrdinal = episodeOrdinal(ep.season || 0, ep.number || 0);
+  const lastOrdinal = episodeOrdinal(snapshot.lastEpisode.season, snapshot.lastEpisode.episode);
+  if (epOrdinal >= lastOrdinal) {
+    return { level: "strong", label: `זמין מחוץ ליפן${channel?.name ? ` (${channel.name})` : ""}` };
+  }
+  return null;
+}
+
+async function fetchTvTrackingSnapshot(item, meta, today) {
+  const detail = await tmdbFetch(`/tv/${item.id}`, {
+    append_to_response: "watch/providers,external_ids"
+  }, 0, { fresh: true });
+  if (!detail) return null;
+  const snapshot = {
+    status: detail.status || "",
+    original_language: detail.original_language || "",
+    origin_country: detail.origin_country || [],
+    genres: detail.genres || [],
+    seasonsCount: Number(detail.number_of_seasons || 0),
+    episodesCount: Number(detail.number_of_episodes || 0),
+    seasons: (detail.seasons || []).filter(s => Number(s.season_number) > 0).map(s => ({
+      season_number: Number(s.season_number),
+      episode_count: Number(s.episode_count || 0),
+      air_date: trackDateOnly(s.air_date)
+    })),
+    lastEpisode: detail.last_episode_to_air ? {
+      season: Number(detail.last_episode_to_air.season_number || 0),
+      episode: Number(detail.last_episode_to_air.episode_number || 0),
+      airDate: trackDateOnly(detail.last_episode_to_air.air_date),
+      name: detail.last_episode_to_air.name || ""
+    } : null,
+    nextEpisode: detail.next_episode_to_air ? {
+      season: Number(detail.next_episode_to_air.season_number || 0),
+      episode: Number(detail.next_episode_to_air.episode_number || 0),
+      airDate: trackDateOnly(detail.next_episode_to_air.air_date),
+      name: detail.next_episode_to_air.name || ""
+    } : null,
+    providerEvidence: mainstreamProviderEvidence(detail["watch/providers"]?.results),
+    externalEvidence: null,
+    poster_path: detail.poster_path ? posterUrl(detail.poster_path, "w500") : item.poster_path
+  };
+  // ראיות חיצוניות ברמת הפרק רק כשבאמת צריך: כותר יפני עם פרק חדש מהבסיס.
+  const japanese = isJapaneseTitle(snapshot) || isJapaneseTitle(item);
+  const lastOrdinal = snapshot.lastEpisode ? episodeOrdinal(snapshot.lastEpisode.season, snapshot.lastEpisode.episode) : 0;
+  const needsEvidence = japanese && snapshot.lastEpisode && snapshot.lastEpisode.airDate <= today &&
+    lastOrdinal > Number(meta?.lastAlertedOrdinal || 0);
+  if (needsEvidence) {
+    snapshot.externalEvidence =
+      await fetchAniListStreamingEvidence(item, snapshot).catch(() => null) ||
+      await fetchTvMazeTrackingEvidence(item, snapshot).catch(() => null);
+  }
+  return snapshot;
+}
+
+async function fetchMovieTrackingSnapshot(item, meta, today) {
+  const detail = await tmdbFetch(`/movie/${item.id}`, {
+    append_to_response: "watch/providers,release_dates,external_ids"
+  }, 0, { fresh: true });
+  if (!detail) return null;
+  const collectionId = detail.belongs_to_collection?.id || item.collection_id || null;
+  const snapshot = {
+    status: detail.status || "",
+    original_language: detail.original_language || "",
+    origin_country: (detail.production_countries || []).map(c => c.iso_3166_1).filter(Boolean),
+    genres: detail.genres || [],
+    collectionId,
+    collectionName: detail.belongs_to_collection?.name || item.collection_name || "",
+    parts: [],
+    poster_path: detail.poster_path ? posterUrl(detail.poster_path, "w500") : item.poster_path
+  };
+  const selfPart = () => {
+    const st = moviePartState(detail, today);
+    return { id: detail.id, title: detail.title || item.title, poster_path: snapshot.poster_path, ...st };
+  };
+  if (!collectionId) {
+    snapshot.parts = [selfPart()];
+    return snapshot;
+  }
+  const col = await tmdbFetch(`/collection/${collectionId}`, {}, 0, { fresh: true }).catch(() => null);
+  const colParts = Array.isArray(col?.parts) ? col.parts : [];
+  if (!colParts.length) {
+    snapshot.parts = [selfPart()];
+    return snapshot;
+  }
+  snapshot.collectionName = col.name || snapshot.collectionName;
+  const knownParts = meta?.collectionParts || {};
+  const isBaseline = !meta || meta.v !== TRACK_META_VERSION || meta.baselinePending;
+  // פרטי סרט נשלפים רק כשצריך: סרט חדש בעולם, סרט ממתין, או סרט עדכני בבסיס.
+  const candidates = colParts.filter(part => {
+    if (String(part.id) === String(item.id)) return false;
+    const prev = knownParts[String(part.id)];
+    if (prev && prev.state === "mainstream") return false;
+    if (isBaseline) {
+      const rel = trackDateOnly(part.release_date);
+      return !rel || trackDaysBetween(rel, today) <= 730;
+    }
+    return true;
+  }).sort((a, b) => String(b.release_date || "").localeCompare(String(a.release_date || ""))).slice(0, 6);
+  const candidateIds = new Set(candidates.map(c => String(c.id)));
+
+  const detailed = new Map();
+  for (const part of candidates) {
+    const partDetail = await tmdbFetch(`/movie/${part.id}`, {
+      append_to_response: "watch/providers,release_dates"
+    }, 0, { fresh: true }).catch(() => null);
+    if (partDetail) {
+      const st = moviePartState(partDetail, today);
+      detailed.set(String(part.id), {
+        id: part.id,
+        title: partDetail.title || part.title || "",
+        poster_path: partDetail.poster_path ? posterUrl(partDetail.poster_path, "w500") : posterUrl(part.poster_path),
+        ...st
+      });
+    }
+  }
+
+  snapshot.parts = colParts.map(part => {
+    const pid = String(part.id);
+    if (pid === String(item.id)) return selfPart();
+    if (detailed.has(pid)) return detailed.get(pid);
+    const prev = knownParts[pid];
+    if (prev && prev.state === "mainstream") {
+      return { id: part.id, title: part.title || prev.title || "", state: "mainstream", releaseDate: trackDateOnly(part.release_date) || prev.releaseDate || "", evidenceLabel: "", poster_path: posterUrl(part.poster_path) };
+    }
+    if (candidateIds.has(pid)) return null; // שליפה נכשלה — לא מנחשים, ייבדק שוב
+    if (!isBaseline) return null; // מעבר למכסת הבדיקה — נדחה לבדיקה הבאה, לא נרשם בשקט
+    // סרט ישן בבסיס שלא נשלף: נרשם בשקט כזמין, בלי התראה על העבר.
+    return { id: part.id, title: part.title || "", state: "mainstream", releaseDate: trackDateOnly(part.release_date), evidenceLabel: "", poster_path: posterUrl(part.poster_path) };
+  }).filter(Boolean);
+  return snapshot;
+}
+
+async function fetchKeylessTvTrackingSnapshot(item, today) {
+  const show = await fetchTvMazeShow(item);
+  if (!show) return null;
+  const channel = show.webChannel || show.network || null;
+  const country = String(channel?.country?.code || "").toUpperCase();
+  const prevHref = show._links?.previousepisode?.href;
+  const nextHref = show._links?.nextepisode?.href;
+  const [prevEp, nextEp] = await Promise.all([
+    prevHref ? fetchJsonWithTimeout(prevHref.replace(/^http:\/\//i, "https://"), {}, 3500) : Promise.resolve(null),
+    nextHref ? fetchJsonWithTimeout(nextHref.replace(/^http:\/\//i, "https://"), {}, 3500) : Promise.resolve(null)
+  ]);
+  const japanese = country === "JP" || String(show.language || "").toLowerCase() === "japanese";
+  return {
+    status: show.status || "",
+    original_language: japanese ? "ja" : "",
+    origin_country: country ? [country] : [],
+    genres: japanese ? [{ id: 16 }] : [],
+    seasonsCount: Number(item.number_of_seasons || 0),
+    episodesCount: Number(item.number_of_episodes || 0),
+    seasons: [],
+    lastEpisode: prevEp?.airdate ? {
+      season: Number(prevEp.season || 0),
+      episode: Number(prevEp.number || 0),
+      airDate: trackDateOnly(prevEp.airdate),
+      name: prevEp.name || ""
+    } : null,
+    nextEpisode: nextEp?.airdate ? {
+      season: Number(nextEp.season || 0),
+      episode: Number(nextEp.number || 0),
+      airDate: trackDateOnly(nextEp.airdate),
+      name: nextEp.name || ""
+    } : null,
+    providerEvidence: { hasProvider: false, region: "", providerName: "", simulcast: false, regions: [] },
+    externalEvidence: !japanese && country && prevEp
+      ? { level: "strong", label: `זמין מחוץ ליפן${channel?.name ? ` (${channel.name})` : ""}` }
+      : null,
+    poster_path: item.poster_path
+  };
+}
+
+let trackCheckRunning = false;
+async function checkNewEpisodeNotifications(isManualTest = false) {
+  if (trackCheckRunning) {
+    if (isManualTest) showToast("🔔 בדיקת המעקב כבר רצה — רגע אחד", "info");
+    return;
+  }
+  purgeLegacyTrackAlerts();
+  ensureWatchedTrackingMigration();
+  const trackedItems = Object.values(state.library).filter(i => i.tracked || isAutoTrackedByWatched(i));
+  const today = trackTodayIL();
+  const hasTmdbKey = Boolean(state.settings.tmdbKey.trim());
+
+  if (!trackedItems.length) {
+    if (isManualTest) showToast("🔔 אין כרגע תכנים במעקב. סמן 🔔 על סרט/סדרה או סמן כ״נצפה״.", "info");
+    return;
+  }
+  if (!navigator.onLine) {
+    if (isManualTest) showToast("🔔 אין חיבור לאינטרנט — בדיקת המעקב תרוץ כשהחיבור יחזור.", "error");
+    return;
+  }
+
+  const lastCheckTs = Number(localStorage.getItem(STORAGE_KEYS.LAST_TRACK_CHECK) || 0);
+  const hasBaselinePending = trackedItems.some(i => i.trackMeta?.baselinePending || i.trackMeta?.v !== TRACK_META_VERSION);
+  const hasPendingMainstream = trackedItems.some(i => i.trackMeta?.pendingEpisode ||
+    Object.values(i.trackMeta?.collectionParts || {}).some(p => p.state === "released"));
+  const minIntervalMs = hasPendingMainstream ? 3 * 60 * 60 * 1000 : 6 * 60 * 60 * 1000;
+  if (!isManualTest && Date.now() - lastCheckTs < (hasBaselinePending ? 10 * 60 * 1000 : minIntervalMs)) return;
+  if (!isManualTest && isCardBeingDragged()) {
+    setTimeout(() => checkNewEpisodeNotifications(false), 4000);
+    return;
+  }
+
+  trackCheckRunning = true;
+  if (isManualTest) setGlobalBusy(true);
+  const collectedAlerts = [];
+  let checked = 0;
+  let baselineCount = 0;
+  let pendingCount = 0;
+  let failedCount = 0;
+
+  try {
+    localStorage.setItem(STORAGE_KEYS.LAST_TRACK_CHECK, String(Date.now()));
+    if (isManualTest) showToast(`🔔 בודק ${trackedItems.length} תכנים במעקב — רק פרקים/המשכים שזמינים לצפייה מחוץ ליפן או במיינסטרים...`, "info");
+
+    const notified = (() => {
+      try { return JSON.parse(localStorage.getItem(STORAGE_KEYS.NOTIFIED_EPS) || "{}"); } catch { return {}; }
+    })();
+    const dismissed = getDismissedNotifs();
+    let notifiedChanged = false;
+
+    const processItem = async (item) => {
+      const meta = item.trackMeta?.v === TRACK_META_VERSION ? item.trackMeta : buildTrackMeta(item);
+      let snapshot = null;
+      let result = null;
+      if (hasTmdbKey && /^\d+$/.test(String(item.id))) {
+        if (item.media_type === "tv") {
+          snapshot = await fetchTvTrackingSnapshot(item, meta, today);
+          if (snapshot) result = evaluateTvTracking({ item, meta, snapshot, today, watchedEpisodes: item.watchedEpisodes || {} });
+        } else {
+          snapshot = await fetchMovieTrackingSnapshot(item, meta, today);
+          if (snapshot) result = evaluateMovieTracking({ item, meta, snapshot, today });
+        }
+      } else if (item.media_type === "tv") {
+        snapshot = await fetchKeylessTvTrackingSnapshot(item, today);
+        if (snapshot) result = evaluateTvTracking({ item, meta, snapshot, today, watchedEpisodes: item.watchedEpisodes || {} });
+      }
+      if (!snapshot || !result) { failedCount++; return; }
+      checked++;
+      if (result.baseline) baselineCount++;
+      if (result.pending) pendingCount++;
+
+      for (const alert of result.alerts) {
+        const alertId = alert.kind === "episode"
+          ? `${item.key}_v2_ep_S${alert.season}E${alert.episode}`
+          : `${item.key}_v2_seq_${alert.partId}`;
+        if (notified[alertId] || dismissed[alertId]) continue;
+        notified[alertId] = true;
+        notifiedChanged = true;
+        const stored = {
+          v: TRACK_META_VERSION,
+          id: alertId,
+          itemKey: item.key,
+          title: item.title,
+          poster_path: snapshot.poster_path || item.poster_path || "",
+          media_type: item.media_type,
+          kind: alert.kind,
+          message: alert.message,
+          airDate: alert.airDate || today,
+          createdAt: new Date().toISOString()
+        };
+        if (addTrackAlert(stored)) collectedAlerts.push(stored);
+      }
+
+      // שומרים רק כשמשהו מהותי השתנה — לא כותבים לענן בכל בדיקה.
+      const stripVolatile = (m) => {
+        if (!m) return "";
+        const { lastCheckedAt, ...rest } = m;
+        return JSON.stringify(rest);
+      };
+      const updatedEntry = {
+        ...item,
+        status: snapshot.status || item.status,
+        number_of_seasons: snapshot.seasonsCount ?? item.number_of_seasons,
+        number_of_episodes: snapshot.episodesCount ?? item.number_of_episodes,
+        next_episode_to_air: snapshot.nextEpisode
+          ? { air_date: snapshot.nextEpisode.airDate, season_number: snapshot.nextEpisode.season, episode_number: snapshot.nextEpisode.episode, name: snapshot.nextEpisode.name || "" }
+          : (item.media_type === "tv" ? null : item.next_episode_to_air),
+        collection_id: snapshot.collectionId ?? item.collection_id ?? null,
+        collection_name: snapshot.collectionName || item.collection_name || "",
+        collection_count: result.nextMeta.collectionCount ?? item.collection_count ?? 1,
+        tracked: true,
+        trackMeta: result.nextMeta
+      };
+      const materialChange =
+        stripVolatile(item.trackMeta) !== stripVolatile(result.nextMeta) ||
+        updatedEntry.status !== item.status ||
+        updatedEntry.number_of_seasons !== item.number_of_seasons ||
+        updatedEntry.number_of_episodes !== item.number_of_episodes ||
+        JSON.stringify(updatedEntry.next_episode_to_air || null) !== JSON.stringify(item.next_episode_to_air || null) ||
+        updatedEntry.collection_count !== item.collection_count ||
+        !item.tracked;
+      if (materialChange) {
+        await saveItemToCloud(updatedEntry);
+      } else {
+        state.library[item.key] = { ...item, trackMeta: result.nextMeta, tracked: true };
+      }
+    };
+
+    const chunkSize = 3;
+    for (let i = 0; i < trackedItems.length; i += chunkSize) {
+      await Promise.all(trackedItems.slice(i, i + chunkSize).map(item =>
+        processItem(item).catch(err => { failedCount++; console.warn("Track poll error:", item.key, err); })
+      ));
+    }
+
+    if (notifiedChanged) {
+      const keys = Object.keys(notified);
+      if (keys.length > 600) keys.slice(0, keys.length - 500).forEach(k => delete notified[k]);
+      safeStorageSet(STORAGE_KEYS.NOTIFIED_EPS, JSON.stringify(notified));
+      scheduleUserProfileCloudSave();
+    }
+
+    if (collectedAlerts.length === 1) {
+      const a = collectedAlerts[0];
+      const title = a.kind === "sequel" ? `🎬 סרט המשך חדש זמין: ${a.title}` : `🔔 פרק חדש זמין: ${a.title}`;
+      showToast(`${title} — ${a.message}`, "success");
+      await sendLocalNotification(title, a.message);
+    } else if (collectedAlerts.length > 1) {
+      const body = collectedAlerts.slice(0, 4).map(a => `${a.title}: ${a.message}`).join("\n");
+      showToast(`🔔 ${collectedAlerts.length} עדכונים חדשים שזמינים לצפייה מחכים בפעמון`, "success");
+      await sendLocalNotification(`🔔 ${collectedAlerts.length} עדכונים חדשים זמינים לצפייה`, body);
+    }
+
+    updateNotifBellBadge();
+    if (!document.getElementById("notifModalOverlay")?.classList.contains("hidden")) renderNotifCenter();
+
+    if (isManualTest && collectedAlerts.length === 0) {
+      const parts = [`✅ נבדקו ${checked} תכנים במעקב — אין פרק/המשך חדש שזמין לצפייה כרגע.`];
+      if (pendingCount > 0) parts.push(`${pendingCount} ממתינים להגעה מחוץ ליפן/למיינסטרים — תישלח התראה רק כשיהיו זמינים באמת.`);
+      if (baselineCount > 0) parts.push(`נקבעה נקודת בסיס שקטה ל-${baselineCount} תכנים (בלי התראות על העבר).`);
+      if (failedCount > 0) parts.push(`${failedCount} לא נבדקו כרגע (חיבור/מקור נתונים) וייבדקו שוב.`);
+      if (!hasTmdbKey) parts.push("בלי מפתח TMDB נבדקות סדרות בלבד דרך TVMaze; סרטי המשך דורשים מפתח TMDB.");
+      showToast(parts.join(" "), "info");
     }
   } finally {
+    trackCheckRunning = false;
     if (isManualTest) setGlobalBusy(false);
   }
 }
+
 // =========================================================================
 // 🔔 מרכז התראות ועדכונים (נפתח מהפעמון העליון: פרקים חדשים + התקנת אפליקציה)
 // =========================================================================
@@ -9437,69 +10348,33 @@ function dismissNotificationIds(ids = []) {
 }
 
 function collectNotificationCenterItems() {
-  const today = new Date().toISOString().slice(0, 10);
-  const twoWeeksAgo = new Date(Date.now() - 14 * 86400000).toISOString().slice(0, 10);
+  // רק התראות v2 מאומתות: פרק חדש שזמין לצפייה או סרט המשך חדש שזמין לצפייה.
+  // אין יותר התראות סטטוס/טריילר/עונה שהוכרזה, ואין פרקים עתידיים או יפניים בלבד.
+  const today = trackTodayIL();
   const dismissed = getDismissedNotifs();
-  const newOrUpcoming = [];
   const seenIds = new Set();
-
-  // 1) התראות קבועות על סרטי המשך, עונות/פרקים חדשים, שינוי סטטוס וטריילרים
+  const items = [];
   getTrackAlerts().forEach(alert => {
-    if (!alert?.id || dismissed[alert.id] || seenIds.has(alert.id)) return;
-    if (alert.airDate && isFutureReleaseDate(alert.airDate)) return;
+    if (dismissed[alert.id] || seenIds.has(alert.id)) return;
+    const airDate = trackDateOnly(alert.airDate) || trackDateOnly(alert.createdAt) || today;
+    if (airDate > today) return;
     const item = state.library[alert.itemKey];
     if (!item) return;
     seenIds.add(alert.id);
-    newOrUpcoming.push({
+    items.push({
       notifId: alert.id,
       item,
-      airDate: alert.airDate || String(alert.createdAt || today).slice(0, 10),
-      airDisplay: alert.airDate || today,
-      kind: alert.kind || "update",
+      airDate,
+      airDisplay: airDate,
+      createdAt: alert.createdAt || "",
+      kind: alert.kind,
       customMessage: alert.message || "",
       isNew: true,
       isWatching: Boolean(getTvWatchingProgress(item))
     });
   });
-
-  // 2) פרקים חדשים וקרובים בסדרות ב״נצפה״, במעקב פעיל או בצפייה פעילה
-  Object.values(state.library).forEach(item => {
-    const isWatching = Boolean(getTvWatchingProgress(item));
-    const isTracked = Boolean(item.tracked || isAutoTrackedByWatched(item));
-    if (!isTracked && !isWatching) return;
-
-    if (item.media_type === "tv" && item.next_episode_to_air?.air_date) {
-      const airDate = String(item.next_episode_to_air.air_date).slice(0, 10);
-      const season = item.next_episode_to_air.season_number || 1;
-      const ep = item.next_episode_to_air.episode_number || 1;
-      const notifId = `${item.key}_S${season}E${ep}_${airDate}`;
-      if (dismissed[notifId] || seenIds.has(notifId)) return;
-
-      // Show ONLY episodes that have actually aired (never future unreleased episodes!)
-      const isNew = airDate <= today && airDate >= twoWeeksAgo;
-      if (isNew) {
-        seenIds.add(notifId);
-        newOrUpcoming.push({
-          notifId,
-          item,
-          airDate,
-          airDisplay: item.next_episode_to_air.air_date,
-          season,
-          ep,
-          epName: item.next_episode_to_air.name || "",
-          kind: "episode",
-          isNew,
-          isWatching
-        });
-      }
-    }
-  });
-
-  newOrUpcoming.sort((a, b) => {
-    if (a.isNew !== b.isNew) return a.isNew ? -1 : 1;
-    return a.airDate.localeCompare(b.airDate);
-  });
-  return newOrUpcoming;
+  items.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)) || b.airDate.localeCompare(a.airDate));
+  return items;
 }
 
 function updateNotifBellBadge() {
@@ -9546,7 +10421,7 @@ function renderNotifCenter() {
   if (epItems.length === 0) {
     listEl.innerHTML = `
       <div class="empty-state" style="padding:26px 16px;">
-        🔔 אין כרגע התראות חדשות לסדרות שאתה צופה בהן או עוקב אחריהן.<br/>
+        🔔 אין כרגע פרקים או סרטי המשך חדשים שזמינים לצפייה מחוץ ליפן או במיינסטרים.<br/>
         <span style="font-size:0.78rem;opacity:0.85;">(${shownValue('count',trackedCount,'',{slot:'notification-tracked'})} ${copyCaption('notifications-tracked-label','תכנים במעקב פעיל • לחץ „🔄 בדוק עכשיו” לבדיקה חיה')})</span>
       </div>
     `;
@@ -9564,10 +10439,8 @@ function renderNotifCenter() {
             <div class="notif-ep-sub">${x.customMessage ? escapeHtml(x.customMessage) : `${shownEpisode(x,{slot:'notification-episode'})}${x.epName ? ` — ${escapeHtml(x.epName)}` : ""}`}</div>
             <div class="badge-cluster" style="margin-top:2px;">
               ${x.kind === "sequel"
-                ? `<span class="badge badge-sequel">🎬 סרט המשך!</span>`
-                : x.customMessage
-                  ? `<span class="badge badge-update">🆕 עדכון חדש!</span>`
-                  : `<span class="badge ${x.isNew ? "badge-ongoing" : "badge-next-ep"}">${x.isNew ? "🆕 יצא חדש!" : `📅 ${shownValue('date',x.airDisplay,'',{slot:'notification-date'})}`}</span>`}
+                ? `<span class="badge badge-sequel">🎬 סרט המשך זמין לצפייה!</span>`
+                : `<span class="badge badge-ongoing">🆕 פרק חדש זמין לצפייה!</span>`}
               ${x.item.tracked ? `<span class="badge">🔔 במעקב</span>` : ""}
               ${x.isWatching ? `<span class="badge">▶️ בצפייה</span>` : ""}
             </div>
@@ -11614,14 +12487,15 @@ function initDiscoverKeyboardShortcuts() {
 
   switchView(startView, { skipSave: !isShortcutLaunch, preserveScroll: !isShortcutLaunch });
   if (startView === "discover") renderDeck();
-  if (startView !== "library") renderLibrary();
-  if (startView !== "stats") renderStats();
   refillDeckIfNeeded();
+  purgeLegacyTrackAlerts();
+  updateNotifBellBadge();
 
   // אם הייתה פתוחה בועת סרט/סדרה בזמן הרענון — פותח אותה מחדש אוטומטית
   if (!isShortcutLaunch && savedSession.openModalItem?.id && savedSession.openModalItem?.media_type) {
     setTimeout(() => openDetailModal(savedSession.openModalItem, { fromRestore: true }), 120);
   }
 
-  setTimeout(() => checkNewEpisodeNotifications(false), 4500);
+  // בדיקת מעקב לא מתחרה עם ההחלקות הראשונות: אחרי שהמסך נרגע ובזמן פנוי.
+  setTimeout(() => runWhenIdle(() => checkNewEpisodeNotifications(false), 8000), 20000);
 })();
